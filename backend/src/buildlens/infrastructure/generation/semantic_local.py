@@ -20,6 +20,7 @@ from buildlens.application.outbound_gate import (
     ProviderResult,
     canonical_json,
 )
+from buildlens.application.tracing import metered, traced
 from buildlens.domain.semantic_generation import ProviderConfig
 from buildlens.infrastructure.generation.semantic_common import (
     SCHEMA_NAME,
@@ -122,6 +123,7 @@ class LoopbackGenerator:
             )
         return self._client
 
+    @traced("semantic_local.send")
     async def send(
         self, canonical: CanonicalOutbound, ticket: GateTicket, timeout_seconds: float
     ) -> ProviderResult:
@@ -167,6 +169,7 @@ class LoopbackGenerator:
             raise ProviderCallError("provider_unavailable", status=200, error=error) from error
         finish = choice.get("finish_reason")
         usage = parsed.get("usage") or {}
+        metered("local", parsed, usage)
         state: Literal["completed", "incomplete", "refused"] = (
             "completed"
             if finish == "stop"

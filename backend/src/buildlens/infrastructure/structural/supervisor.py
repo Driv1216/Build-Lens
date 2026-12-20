@@ -347,6 +347,13 @@ def _worker(connection: Connection, progress: Any, max_rss_bytes: int = 0) -> No
                     if max_rss_bytes and _peak_rss_bytes() > max_rss_bytes:
                         connection.send((False, ("RESOURCE_LIMIT", int(progress.value))))
                         continue
+                elif operation == "candidate_declarations":
+                    from buildlens.infrastructure.build_candidate_parser import declarations
+
+                    result = declarations(*args)
+                    if max_rss_bytes and _peak_rss_bytes() > max_rss_bytes:
+                        connection.send((False, ("RESOURCE_LIMIT", int(progress.value))))
+                        continue
                 elif operation == "flow_versions":
                     result = _versions(reader, args)
                 elif operation == "process":
@@ -613,6 +620,9 @@ class SupervisedSourceReader(SecureSourceReader):
     def extract_impact(self, locator: str, raw: bytes, timeout: float) -> dict[str, Any]:
         return cast(dict[str, Any], self._run("impact_syntax", (locator, raw), timeout))
 
+    def candidate_declarations(self, locator: str, raw: bytes, timeout: float) -> dict[str, Any]:
+        return cast(dict[str, Any], self._run("candidate_declarations", (locator, raw), timeout))
+
     def read_version_file(
         self,
         root: str,
@@ -639,6 +649,11 @@ class SupervisedSourceReader(SecureSourceReader):
             if self._process.is_alive():
                 self._process.kill()
                 self._process.join(0.2)
+            if self._process.is_alive():
+                # A kill request is not a reap observation. Keep the owning
+                # thread (and its physical capacity) until the worker exits;
+                # this cleanup may exceed the caller's logical deadline.
+                self._process.join()
             self._process.close()
             self._process = None
 

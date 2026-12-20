@@ -41,6 +41,7 @@ from buildlens.application.semantic_catalog import (
     SemanticCatalogRequiredError,
     SemanticCatalogService,
 )
+from buildlens.application.tracing import traced
 from buildlens.domain.architecture import (
     CLASS_SET_NAMES,
     CLASS_SETS,
@@ -393,6 +394,7 @@ class ArchitectureService:
             catalog.freshness == "fresh",
         )
 
+    @traced("architecture.build")
     def build(self, project_id: UUID, snapshot_id: UUID) -> ArchitectureRun:
         if not self._lock.acquire(blocking=False):
             raise ArchitectureBusyError("An architecture build is already running.")
@@ -496,6 +498,7 @@ class ArchitectureService:
 
     # ----------------------------------------------------------------- verified access
 
+    @traced("architecture.graph")
     def graph(
         self, project_id: UUID, snapshot_id: UUID, run_id: UUID | None
     ) -> tuple[ArchitectureRun, tuple[str, ...], LoadedGraph]:
@@ -522,6 +525,7 @@ class ArchitectureService:
         self._cache.put(value)
         return run, reasons, value
 
+    @traced("architecture.verify_assertion")
     def verify_assertion(
         self,
         run: ArchitectureRun,

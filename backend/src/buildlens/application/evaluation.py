@@ -21,6 +21,7 @@ from buildlens.application.evaluation_binding import (
 )
 from buildlens.application.evaluation_metrics import coverage, score_result
 from buildlens.application.observation import observing
+from buildlens.application.tracing import Sink, evaluation_cell
 from buildlens.domain.ask import AskRequest, GroundedAskResult, GroundedPrompt
 from buildlens.domain.context import ContextResult, RankingObservation
 from buildlens.domain.evaluation import (
@@ -268,9 +269,11 @@ class EvaluationRunner:
         store: RunStore,
         *,
         progress: Callable[[str], None] | None = None,
+        trace_sink: Sink | None = None,
     ) -> None:
         self.corpus, self.context, self.ask, self.store = corpus, context, ask, store
         self.progress = progress
+        self.trace_sink = trace_sink
 
     async def run(
         self,
@@ -349,7 +352,10 @@ class EvaluationRunner:
                     else:
                         try:
                             self.corpus.verify(corpus)
-                            with observing(collector):
+                            with evaluation_cell(
+                                self.trace_sink, project_id, snapshot_id,
+                                manifest["id"], case.id, variant
+                            ), observing(collector):
                                 if answers:
                                     answer = await self.ask.ask(
                                         AskRequest(

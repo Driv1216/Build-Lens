@@ -4,6 +4,19 @@ from sqlalchemy import engine_from_config, pool
 
 from alembic import context
 from buildlens.core.config import get_settings
+from buildlens.infrastructure.persistence import agent_runtime as runtime_records
+from buildlens.infrastructure.persistence import build_agent as agent_records
+from buildlens.infrastructure.persistence import build_intelligence as candidate_records
+from buildlens.infrastructure.persistence import build_verification as verification_records
+from buildlens.infrastructure.persistence import (
+    external_schema,
+    knowledge_schema,
+    media_schema,
+    observability_schema,
+    reviews_schema,
+    skills_schema,
+)
+from buildlens.infrastructure.persistence.builds import EVENTS, RUNS
 from buildlens.infrastructure.persistence.models import Base
 
 config = context.config
@@ -13,6 +26,17 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
+assert observability_schema.TRACES.metadata is target_metadata
+assert knowledge_schema.MANIFESTS.metadata is target_metadata
+assert RUNS.metadata is target_metadata and EVENTS.metadata is target_metadata
+assert verification_records.SESSIONS.metadata is target_metadata
+assert candidate_records.FACTS.metadata is target_metadata
+assert agent_records.RETURNS.metadata is target_metadata
+assert runtime_records.RUNS.metadata is target_metadata
+assert media_schema.GROUPS.metadata is target_metadata
+assert external_schema.ATTEMPTS.metadata is target_metadata
+assert skills_schema.RUNS.metadata is target_metadata
+assert reviews_schema.RUNS.metadata is target_metadata
 
 
 def run_migrations_offline() -> None:

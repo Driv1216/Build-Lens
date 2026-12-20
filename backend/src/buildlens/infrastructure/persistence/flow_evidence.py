@@ -702,20 +702,22 @@ class SqlAlchemyFlowEvidenceStore:
         with self._session_factory() as session:
             return self._texts(session, run_id, artifact_analysis_id)
 
-    def module_facts(self, run_id: UUID) -> list[ModuleFact]:
+    def module_facts(self, run_id: UUID, locator: str | None = None) -> list[ModuleFact]:
         with self._session_factory() as session:
             records = session.scalars(
                 select(FlowModuleFactRecord)
                 .where(FlowModuleFactRecord.flow_evidence_run_id == run_id)
+                .where(FlowModuleFactRecord.locator == locator if locator is not None else True)
                 .order_by(FlowModuleFactRecord.ordinal)
             ).all()
             return [_module_fact(r) for r in records]
 
-    def framework_facts(self, run_id: UUID) -> list[FrameworkFact]:
+    def framework_facts(self, run_id: UUID, locator: str | None = None) -> list[FrameworkFact]:
         with self._session_factory() as session:
             records = session.scalars(
                 select(FlowFrameworkFactRecord)
                 .where(FlowFrameworkFactRecord.flow_evidence_run_id == run_id)
+                .where(FlowFrameworkFactRecord.locator == locator if locator is not None else True)
                 .order_by(FlowFrameworkFactRecord.ordinal)
             ).all()
             return [

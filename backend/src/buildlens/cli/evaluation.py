@@ -181,6 +181,7 @@ async def _run(
             ask_service(runtime),
             LocalRunStore(destination),
             progress=typer.echo,
+            trace_sink=getattr(runtime, "trace_writer", None),
         )
         manifest = await runner.run(
             definition,

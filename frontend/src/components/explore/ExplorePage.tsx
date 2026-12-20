@@ -109,7 +109,7 @@ export function ExplorePage() {
   const scopeLabel = useMemo(() => projects.find(item => item.id === projectId)?.name ?? '', [projects, projectId])
   return <main className="explore-shell">
     <p className="eyebrow">Phase 2 · Stage 13 · Semantic model</p>
-    <h1 className="lab-title">Explore</h1>
+    <h1 className="lab-title">Explore</h1><p className="note">Generated interpretations require independent evidence. <Link to={`/claims?project=${projectId}&snapshot=${snapshotId}`}>Check a claim</Link></p>
     <p className="subtitle">Deterministic entities, parsed facts and labelled pattern matches, each cited to the structural rows it was rendered from. AI interpretations are separate, plan-authorised and shown only as cited claims.</p>
     <div className="lab-scope card">
       <label>Project
@@ -117,7 +117,7 @@ export function ExplorePage() {
           {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </label>
-      <p className="note">{scopeLabel} · snapshot <code>{snapshotId || 'none'}</code> · <Link to="/">Back to projects</Link> · <Link to={`/impact?project=${projectId}&snapshot=${snapshotId}&entity=${entityKey}`}>Impact</Link></p>
+      <p className="note">{scopeLabel} · snapshot <code>{snapshotId || 'none'}</code> · <Link to="/investigate">Investigate →</Link> <Link to="/">Back to projects</Link> · <Link to={`/impact?project=${projectId}&snapshot=${snapshotId}&entity=${entityKey}`}>Impact</Link></p>
     </div>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="explore-grid">

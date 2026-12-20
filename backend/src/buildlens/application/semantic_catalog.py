@@ -22,6 +22,7 @@ from uuid import UUID, uuid4
 from buildlens.application.fact_renderer import rendered_fact
 from buildlens.application.processing import ProcessingService
 from buildlens.application.recognizers import ArtifactView, Match, recognize
+from buildlens.application.tracing import traced
 from buildlens.domain.extractors import PYTHON_FACTS
 from buildlens.domain.processing import ProcessingRun
 from buildlens.domain.semantic import (
@@ -1401,7 +1402,7 @@ class SemanticCatalogStore(Protocol):
     def facts(self, run_id: UUID, digests: Sequence[str]) -> list[SemanticFact]: ...
     def subject_facts(self, run_id: UUID, entity_key: str) -> list[SemanticFact]: ...
     def relations(
-        self, run_id: UUID, entity_key: str, limit: int
+        self, run_id: UUID, entity_key: str, limit: int, *, after: int | None = None
     ) -> tuple[list[SemanticRelation], list[SemanticRelation]]: ...
     def verify_facts(self, facts: Sequence[SemanticFact]) -> dict[str, str]: ...
     def labels(self, run_id: UUID, entity_keys: Sequence[str]) -> dict[str, str]: ...
@@ -1478,6 +1479,7 @@ class SemanticCatalogService:
         )
         return CatalogStatus(latest, active, state, reasons, catalog_contract())
 
+    @traced("semantic_catalog.build")
     def build(self, project_id: UUID, snapshot_id: UUID) -> SemanticCatalogRun:
         self.require_snapshot(project_id, snapshot_id)
         if not self._lock.acquire(False):
@@ -1590,7 +1592,14 @@ class SemanticCatalogService:
         return run, reasons, values, total
 
     def entity(
-        self, project_id: UUID, snapshot_id: UUID, entity_key: str, run_id: UUID | None = None
+        self,
+        project_id: UUID,
+        snapshot_id: UUID,
+        entity_key: str,
+        run_id: UUID | None = None,
+        *,
+        relation_limit: int = 500,
+        relation_after: int | None = None,
     ) -> EntityDetail:
         run, reasons = self.select(project_id, snapshot_id, run_id)
         entity = self._store.entity(run.id, entity_key)
@@ -1624,7 +1633,11 @@ class SemanticCatalogService:
             for chunk in evidence
             if chunk.verified is False
         ]
-        outgoing, incoming = self._store.relations(run.id, entity_key, 500)
+        outgoing, incoming = (
+            self._store.relations(run.id, entity_key, relation_limit)
+            if relation_after is None
+            else self._store.relations(run.id, entity_key, relation_limit, after=relation_after)
+        )
         named = {
             key
             for item in [*outgoing, *incoming]

@@ -19,6 +19,7 @@ from buildlens.application.grounded_prompt import (
     validate_output,
 )
 from buildlens.application.observation import capture, emit
+from buildlens.application.tracing import traced
 from buildlens.domain.ask import (
     AskRequest,
     GenerationPolicy,
@@ -171,6 +172,7 @@ class AskService:
             ),
         }
 
+    @traced("ask._count")
     async def _count(self, prompt: GroundedPrompt, deadline: float) -> PromptMeasurement:
         call_deadline = min(deadline, time.monotonic() + self._policy.count_call_timeout_seconds)
         try:
@@ -189,6 +191,7 @@ class AskService:
         emit("count_measurement", value)
         return value
 
+    @traced("ask.ask")
     async def ask(self, request: AskRequest) -> GroundedAskResult:
         started = time.monotonic()
         deadline = started + self._policy.ask_timeout_seconds
@@ -404,6 +407,7 @@ class AskService:
             time.monotonic() - started,
         )
 
+    @traced("ask._verify")
     async def _verify(
         self, context: object, items: tuple[ContextEvidenceItem, ...], deadline: float
     ) -> None:

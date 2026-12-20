@@ -41,6 +41,7 @@ from buildlens.application.outbound_gate import (
     canonical_json,
 )
 from buildlens.application.semantic_generation import RETENTION_NOTES, GenerationSettings
+from buildlens.application.tracing import traced
 from buildlens.domain.flow_explanation import (
     FLOW_OUTBOUND_VERSION,
     FLOW_VALIDATOR_VERSION,
@@ -187,6 +188,7 @@ class FlowExplanationService:
 
     # ----------------------------------------------------------------- confirm and run
 
+    @traced("flow_explanation.execute")
     def execute(
         self, project_id: UUID, snapshot_id: UUID, plan_id: UUID, plan_digest: str, confirm: bool
     ) -> ExplanationRun:

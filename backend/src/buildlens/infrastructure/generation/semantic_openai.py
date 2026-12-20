@@ -16,6 +16,7 @@ from buildlens.application.outbound_gate import (
     ProviderCallError,
     ProviderResult,
 )
+from buildlens.application.tracing import metered, traced
 from buildlens.domain.semantic_generation import SCHEMA_VERSION, ProviderConfig
 from buildlens.infrastructure.generation.semantic_common import (
     SCHEMA_NAME,
@@ -109,6 +110,7 @@ class OpenAISemanticGenerator:
             )
         return self._client
 
+    @traced("semantic_openai.send")
     async def send(
         self, canonical: CanonicalOutbound, ticket: GateTicket, timeout_seconds: float
     ) -> ProviderResult:
@@ -130,6 +132,7 @@ class OpenAISemanticGenerator:
             for part in (getattr(message, "content", ()) or ())
         )
         usage = getattr(result, "usage", None)
+        metered("openai", result, usage)
         return ProviderResult(
             getattr(result, "output_text", "") or "",
             "refused"

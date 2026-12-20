@@ -18,6 +18,7 @@ from buildlens.application.outbound_gate import (
     ProviderCallError,
     ProviderResult,
 )
+from buildlens.application.tracing import metered, traced
 from buildlens.domain.semantic_generation import ProviderConfig
 from buildlens.infrastructure.generation.semantic_common import (
     UNTRUSTED_PREFIX,
@@ -38,9 +39,12 @@ class GeminiSemanticGenerator:
         max_output_tokens: int,
         http_client: httpx.AsyncClient | None = None,
         base_url: str | None = None,
+        *,
+        inline_schema: bool = True,
     ) -> None:
         self._key, self._model, self._max_output_tokens = key, model, max_output_tokens
         self._http_client, self._base_url = http_client, base_url
+        self._inline_schema = inline_schema
         self._client: Any = None
 
     @property
@@ -64,13 +68,17 @@ class GeminiSemanticGenerator:
     def render(
         self, instructions: str, data: str, schema: dict[str, Any], max_output_tokens: int
     ) -> CanonicalOutbound:
-        schema_text = json.dumps(schema, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        if self._inline_schema:
+            schema_text = json.dumps(
+                schema, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            )
+            instructions += "\nOutput JSON schema:\n" + schema_text
         return CanonicalOutbound(
             "gemini",
             self._model,
             {
                 "contents": [
-                    instructions + "\nOutput JSON schema:\n" + schema_text,
+                    instructions,
                     UNTRUSTED_PREFIX + data,
                 ]
             },
@@ -103,6 +111,7 @@ class GeminiSemanticGenerator:
             )
         return self._client
 
+    @traced("semantic_gemini.send")
     async def send(
         self, canonical: CanonicalOutbound, ticket: GateTicket, timeout_seconds: float
     ) -> ProviderResult:
@@ -129,6 +138,7 @@ class GeminiSemanticGenerator:
         parts = getattr(getattr(candidate, "content", None), "parts", None) or ()
         text = "".join(part.text for part in parts if isinstance(getattr(part, "text", None), str))
         usage = getattr(result, "usage_metadata", None)
+        metered("gemini", result, usage)
         return ProviderResult(
             text,
             "completed"

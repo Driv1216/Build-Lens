@@ -10,4 +10,5 @@ export const processArtifacts=(projectId:string,snapshotId:string)=>request<Proc
 export const getProcessing=(projectId:string,snapshotId:string)=>request<ProcessingStatus>(base(projectId,snapshotId))
 export const processingArtifacts=(projectId:string,snapshotId:string)=>request<Page<ArtifactOutcome>>(`${base(projectId,snapshotId)}/artifacts?limit=100`)
 export const processingChunks=(projectId:string,snapshotId:string)=>request<Page<Chunk>>(`${base(projectId,snapshotId)}/chunks?limit=100`)
-export const processingChunk=(projectId:string,snapshotId:string,id:string)=>request<Chunk>(`${base(projectId,snapshotId)}/chunks/${id}`)
+export const processingChunk=(projectId:string,snapshotId:string,id:string,runId?:string,signal?:AbortSignal)=>
+  request<Chunk>(`${base(projectId,snapshotId)}/chunks/${id}${runId ? `?run_id=${encodeURIComponent(runId)}` : ''}`, { signal })

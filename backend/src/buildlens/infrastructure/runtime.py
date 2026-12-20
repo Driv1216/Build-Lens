@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import AsyncExitStack
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -13,6 +15,7 @@ from buildlens.application.architecture_evaluation import ArchitectureEvaluation
 from buildlens.application.architecture_queries import ArchitectureQueries
 from buildlens.application.architecture_rules import ArchitectureRulesService
 from buildlens.application.ask import AskService
+from buildlens.application.build_sessions import BuildSessions
 from buildlens.application.context import ContextService, RerankerRuntime
 from buildlens.application.embeddings import EmbeddingRuntime
 from buildlens.application.flow import FlowService
@@ -56,6 +59,7 @@ from buildlens.infrastructure.reranking.supervisor import SupervisedCrossEncoder
 from buildlens.infrastructure.structural.impact import syntax_contract
 from buildlens.infrastructure.structural.supervisor import SupervisedSourceReader
 from buildlens.infrastructure.structural.worker import DEFAULT_MAX_RSS_BYTES
+from buildlens.infrastructure.trace_writer import TraceWriter
 
 
 def processing_service(state: Any) -> ProcessingService:
@@ -167,7 +171,12 @@ def semantic_generator(settings: Settings) -> StructuredGenerator:
         from buildlens.infrastructure.generation.semantic_gemini import GeminiSemanticGenerator
 
         key = settings.gemini_api_key.get_secret_value() if settings.gemini_api_key else None
-        return GeminiSemanticGenerator(key, settings.semantic_model or GEMINI_MODEL, tokens)
+        return GeminiSemanticGenerator(
+            key,
+            settings.semantic_model or GEMINI_MODEL,
+            tokens,
+            inline_schema=settings.semantic_inline_schema,
+        )
     if settings.semantic_provider == "openai":
         from buildlens.infrastructure.generation.semantic_openai import (
             DEFAULT_MODEL as OPENAI_MODEL,
@@ -257,6 +266,9 @@ class LocalRuntime:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self.workflow_jobs: set[asyncio.Task[Any]] = set()
+        self.workflow_slots = asyncio.Semaphore(2)
+        self.build_sessions = BuildSessions()
         self.engine = create_database_engine(settings)
         self.impact_engine = create_engine(
             settings.database_url,
@@ -270,6 +282,8 @@ class LocalRuntime:
         self.session_factory = create_session_factory_from_engine(self.engine)
         self.scan_lock = Lock()
         self.analysis_lock = Lock()
+        self.planning_runtime_lock = Lock()
+        self.planning_runtime_instance: Any = None
         self.processing_lock = Lock()
         self.semantic_lock = Lock()
         self.architecture_lock = Lock()
@@ -297,6 +311,16 @@ class LocalRuntime:
                 max_rss_bytes=settings.reranker_worker_max_rss_bytes,
             )
         )
+        # Milestone G Stage 35: guarded integrations are composed lazily on first use.
+        # A shared box (not a rebound attribute) so shutdown sees what app.state created.
+        self.external_lock = Lock()
+        self.external_runtime_box: list[Any] = []
+        # Milestone G Stage 36: the native skill service is composed lazily on first use.
+        self.skills_lock = Lock()
+        self.skills_runtime_box: list[Any] = []
+        # Milestone G Stage 37: the semantic review service is composed lazily on first use.
+        self.reviews_lock = Lock()
+        self.reviews_runtime_box: list[Any] = []
         # Stage 12: the lab store and framework workers are created lazily on first lab use.
         self.lab_workers: Any = None
         self.lab_service_instance: Any = None
@@ -310,23 +334,28 @@ class LocalRuntime:
             )
         )
 
+        self.trace_writer = (
+            TraceWriter(settings.database_url, settings.trace_max_records_per_project)
+            if settings.observability_enabled else None
+        )
+
     async def close(self) -> None:
-        # Release every owner even when one cleanup fails.
         try:
-            if self.lab_workers is not None:
-                self.lab_workers.close()
-        except Exception:
-            pass
-        try:
-            self.embedding_runtime.close()
+            if self.workflow_jobs:
+                await asyncio.gather(*self.workflow_jobs, return_exceptions=True)
         finally:
-            try:
-                self.reranker_runtime.close()
-            finally:
-                try:
-                    await self.generation_provider.close()
-                finally:
-                    try:
-                        self.impact_engine.dispose()
-                    finally:
-                        self.engine.dispose()
+            # Register in reverse shutdown order after jobs finish creating lazy owners.
+            async with AsyncExitStack() as cleanup:
+                cleanup.callback(self.engine.dispose)
+                cleanup.callback(self.impact_engine.dispose)
+                cleanup.push_async_callback(self.generation_provider.close)
+                cleanup.callback(self.reranker_runtime.close)
+                cleanup.callback(self.embedding_runtime.close)
+                if self.lab_workers is not None:
+                    cleanup.callback(self.lab_workers.close)
+                for external in getattr(self, "external_runtime_box", ()):
+                    cleanup.push_async_callback(external.close)
+                for reviews in getattr(self, "reviews_runtime_box", ()):
+                    cleanup.push_async_callback(reviews.close)
+                if self.trace_writer is not None:
+                    cleanup.push_async_callback(asyncio.to_thread, self.trace_writer.close)

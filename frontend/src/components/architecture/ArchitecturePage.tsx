@@ -84,7 +84,7 @@ export function ArchitecturePage() {
 
   return <main className="explore-shell">
     <p className="eyebrow">Phase 3 · Stage 14 · Architecture intelligence</p>
-    <h1 className="lab-title">Architecture</h1>
+    <h1 className="lab-title">Architecture</h1><p className="note">Encoded relationships describe the selected snapshot. <Link to={`/claims?project=${projectId}&snapshot=${snapshotId}`}>Check a claim</Link></p>
     <p className="subtitle">The module dependency graph and API connections projected from the semantic catalog and sanitised literal evidence. Every element is evidence-linked and re-verified on each request; derived, inferred and unknown parts are labelled.</p>
     <div className="lab-scope card">
       <label>Project

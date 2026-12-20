@@ -3,6 +3,21 @@ from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import Engine, text
 
+# Register every Table-based schema module exactly as alembic/env.py does, so the
+# comparison does not depend on another import having loaded them first.
+from buildlens.infrastructure.persistence import (  # noqa: F401
+    agent_runtime,
+    build_agent,
+    build_intelligence,
+    build_verification,
+    builds,
+    external_schema,
+    knowledge_schema,
+    media_schema,
+    observability_schema,
+    reviews_schema,
+    skills_schema,
+)
 from buildlens.infrastructure.persistence.models import Base
 
 pytestmark = pytest.mark.integration

@@ -1,10 +1,26 @@
 # BuildLens
 
-BuildLens is a local engineering-intelligence application, implemented through **Phase 3,
-Stage 14 — Architecture Intelligence**. It uses a modular Python backend, a React/Vite UI and
-PostgreSQL. Operations start only when you explicitly request them.
+BuildLens is a local engineering-intelligence application with a modular Python backend,
+a React/Vite UI and PostgreSQL. **Milestone E (Stages 29–31) is complete by owner direction.**
+See the [Milestone E record](docs/MILESTONE_E_IMPLEMENTATION.md) and the
+[Milestone D record](docs/MILESTONE_D_IMPLEMENTATION.md).
+You start each operation explicitly; an open Investigator workspace or CLI then advances its
+authorized local work within the selected limits and pauses for each exact model approval.
 
 Status at a glance:
+
+- **Stages 19–20** (shared authorization and work budgets, automatic read-only investigation,
+  exact model approvals, retained reports, replay and Plan handoff) are implemented and locally
+  verified. The founder accepted the delivered scope on **2026-12-06**. Independent technical
+  re-review and transformation sealing remain open; the live-provider comparison requires
+  separate authorization and has not run. See [Investigator](docs/INVESTIGATIONS.md) and the
+  [implementation report](docs/STAGES19_20_IMPLEMENTATION_REPORT.md).
+- **Stages 17–18** add Engineering Planning and native tools through the `/plan` workspace,
+  API and CLI. Independent review and quality qualifications remain documented in
+  [Engineering Planning](docs/ENGINEERING_PLANNING.md).
+- **Stages 15–16** add [Flow tracing](docs/FLOW_TRACING.md) and
+  [Impact analysis](docs/IMPACT_ANALYSIS.md). Stage 16's broader C5 scope decision and earlier
+  quality and performance qualifications retain their recorded status.
 - **Stage 13** (multi-language structure, deterministic semantic catalog, controlled AI
   interpretations, evaluation tooling) is implemented. Its real-model quality evaluation is
   **deferred, not passed**: no real-model output has been produced or judged.
@@ -32,9 +48,10 @@ validated statement citations. Interactive Ask data stays in memory; explicitly 
 evaluation runs retain local observations and review artifacts. Stage 11 adds a CLI evaluation
 layer over the production services, with no new HTTP routes, frontend features, database tables,
 or migrations. Retained history endpoints are metadata-only. Stage 13 adds the semantic catalog
-(with import resolution) and controlled interpretations, described below. No ANN index,
-cross-file call graph, agents, authentication, background job platform, or automatic history
-deletion are included. See
+(with import resolution) and controlled interpretations, described below. Later stages add bounded
+Flow, Impact, Planning and Investigator capabilities. The Investigator does not execute or modify
+target code; unrestricted execution, multi-agent orchestration and hosted scheduling remain outside
+its scope. Authentication, an ANN index and automatic history deletion are not included. See
 [current verification](CURRENT_STATE.md) and [architecture](docs/ARCHITECTURE.md).
 
 ## Local setup
@@ -149,6 +166,11 @@ All paths below are under `/api/v1`. Mutations use JSON, including `{}` for expl
 | Generation status | `GET /generation` (configuration inspection; no paid call) |
 | Reranker status | `GET /reranker` (cache/dependency inspection only; does not load the model) |
 | Semantic compatibility | `POST .../{snapshot_id}/semantic-search` |
+| Investigations | `GET, POST /projects/{project_id}/investigations`; `GET .../{run}`, `/events`, `/preview`, `/report`, `/evidence/{reference}`; `POST .../{run}/slice`, `/approve`, `/pause`, `/resume`, `/skip`, `/cancel`, `/handoff` |
+
+See [Engineering Planning](docs/ENGINEERING_PLANNING.md) for Plan APIs and
+[Investigator](docs/INVESTIGATIONS.md) for request bodies, expected checkpoint versions,
+single-use approvals and loopback CLI commands.
 
 Pages accept `limit` and `offset`. Evidence endpoints accept an explicit `run_id` for compatible
 retained history. Default chunk access requires fresh, compatible active evidence. Chunk lists
@@ -197,6 +219,10 @@ Migrations `0001`–`0005` retain their upgrade semantics. Forward migrations `0
 quarantine old derived runs and repair ownership. Migration `0008` requires pgvector 0.8.6 in
 `public` and creates persistent embedding evidence. Migration `0009` adds the immutable lexical
 normalizer and GIN expression indexes without regenerating evidence. Test upgrades in disposable databases first.
+Migration `0022_engineering_plans` adds the Plan and native-tool records; additive migration
+`0023_investigations` adds investigations, leases, events, previews, policy decisions and scoped
+graph indexes. Populated upgrades and historical receipt/revision preservation have local
+verification receipts in the [Stages 19–20 report](docs/STAGES19_20_IMPLEMENTATION_REPORT.md).
 For a real installation, stop the API and **take and verify a backup before migration**:
 
 ```sh
@@ -226,6 +252,14 @@ verified evidence can be reused. If old snapshot bytes no longer exist, preserve
 and create a new one. Never relabel current bytes as an old snapshot.
 
 ## Verification
+
+**Stages 19–20 local closure, 2026-12-06:** the affected backend suite passed 172 tests on
+Python 3.11. Python 3.14 passed the earlier 171-test affected suite and 16 final policy, agenda,
+approval and investigation checks after the final schema correction. The frontend passed 63
+tests, lint and production build; backend type, lint and formatting checks passed. The real
+browser and installed CLI exercised the isolated local API with a provider stub. These results
+support the delivered implementation; independent review and live-model quality remain open.
+Exact scope and receipts are in the [implementation report](docs/STAGES19_20_IMPLEMENTATION_REPORT.md).
 
 From `backend/`, use a disposable PostgreSQL service whose administrative role may create and
 drop test databases. Fixtures generate a unique database per test and apply actual migrations;
@@ -473,3 +507,23 @@ architecture build.
 The evaluation (`buildlens architecture eval …`) is pre-registered and scored mechanically. See
 [docs/ARCHITECTURE_INTELLIGENCE.md](docs/ARCHITECTURE_INTELLIGENCE.md) for contracts, results,
 deviations and limits.
+
+
+## Milestone B: private coding and verified application
+
+The essential local Build workflow is implemented behind explicit operator configuration. It uses
+private candidate checkpoints, confined Apple Silicon VM jobs, owner-approved verification cases
+and separately accepted direct APFS checkout application with retained displaced versions and
+crash recovery. Open `/build` after pairing with `buildlens build pair PROJECT`.
+
+See [setup, supported interfaces, verification evidence and limits](docs/MILESTONE_B_IMPLEMENTATION.md).
+The runtime is operator-installed; live-model assessment was excluded from this finish at the
+owner's request. Existing milestone acceptance qualifications remain in force.
+
+## Milestone C runtime foundation
+
+The optional embedded LangGraph workflow runtime has project-paired API/CLI/workbench controls,
+native effect journals, PostgreSQL checkpoints, approval interruption and recovery. It remains
+opt-in. The owner accepted Milestone C's delivered scope. See the
+[implementation record](docs/MILESTONE_C_IMPLEMENTATION.md) and
+[operator guide](docs/RUNTIME_OPERATOR_GUIDE.md).

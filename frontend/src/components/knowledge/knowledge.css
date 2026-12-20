@@ -1,0 +1,18 @@
+.shell.knowledge { max-width: 1120px; line-height: 1.55; overflow-wrap: anywhere; }
+.knowledge h1 {font-size:clamp(2.2rem,6vw,3.8rem)}
+.knowledge h2 {font-size:1.22rem}
+.knowledge article { margin-top: 18px; border-top: 1px solid #314562; padding-top: 18px; }
+.knowledge article p { white-space:pre-wrap }
+.knowledge button {margin:4px 6px 4px 0}
+.knowledge summary {cursor:pointer;color:#aec8ff;margin:12px 0}
+.knowledge textarea {background:#101722;color:inherit;border:1px solid #425878;border-radius:8px;padding:12px;font:inherit;min-height:5rem}
+.knowledge pre {overflow:auto;max-height:28rem;white-space:pre-wrap;background:#0e1521;padding:14px;border-radius:8px}
+.knowledge :is(article,section,label,select,input,textarea,div,nav) { min-width:0;max-width:100% }
+.knowledge blockquote {border-left:3px solid #80ddbe;padding:8px 18px;margin:20px 0;background:#153138}
+.learning-grid,.code-pair {display:grid;gap:18px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.learning-grid {grid-template-columns:minmax(200px, 28%) minmax(0,1fr)}
+.learning-grid nav {max-height:36rem;overflow:auto;padding-right:6px}
+.learning-grid nav button {display:block;text-align:left;width:100%;font-weight:550}
+.learning-grid nav button[aria-current] {color:#9ff8da;background:#183e3b;border-color:#63c6ab}
+.learning-grid article.card {margin:0}
+@media(max-width:720px){.learning-grid,.code-pair{grid-template-columns:1fr}.learning-grid nav{max-height:12rem}}

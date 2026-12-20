@@ -1,8 +1,12 @@
+import re
 from functools import lru_cache
 from typing import Literal, Self
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from buildlens.domain.build_budget import STANDARD, BuildBudget
+from buildlens.domain.telemetry import Tariff
 
 
 class Settings(BaseSettings):
@@ -71,6 +75,7 @@ class Settings(BaseSettings):
     semantic_provider: Literal["local", "gemini", "openai"] = "local"
     semantic_model: str | None = None
     semantic_base_url: str | None = None
+    semantic_inline_schema: bool = True
     semantic_max_output_tokens: int = 2048
     semantic_request_byte_ceiling: int = 64_000
     semantic_max_outbound_requests: int = 10
@@ -80,6 +85,76 @@ class Settings(BaseSettings):
     semantic_plan_ttl_seconds: float = 1800
     semantic_request_timeout_seconds: float = 60
     semantic_retain_rejected_output: bool = False
+    # Stages 17–18: native tools and controlled engineering planning.
+    tool_max_concurrency: int = 4
+    tool_max_result_bytes: int = 65_536
+    investigation_generation_enabled: bool = False
+    plan_generation_enabled: bool = False
+    knowledge_generation_enabled: bool = False
+    observability_enabled: bool = False
+    trace_max_records_per_project: int = Field(default=10000, ge=100, le=1000000)
+    trace_tariffs: dict[str, Tariff] = Field(default_factory=dict)
+    langsmith_metadata_projects: set[str] = Field(default_factory=set)
+    langsmith_export_enabled: bool = False
+    langsmith_api_key: SecretStr | None = None
+    langsmith_region: Literal["us", "eu"] = "us"
+    langsmith_workspace: str | None = None
+    langsmith_project: str | None = None
+    evaluation_archive_root: str | None = None
+    knowledge_enabled: bool = False
+    media_decoder_image: str | None = None
+    media_encoder_path: str | None = None
+    media_vision_model: str | None = None
+    build_enabled: bool = False
+    runtime_enabled: bool = False
+    runtime_database_url: SecretStr | None = None
+    runtime_installation_threads: int = Field(default=128, ge=1, le=1024)
+    runtime_project_threads: int = Field(default=32, ge=1, le=128)
+    runtime_installation_checkpoint_bytes: int = Field(default=4 * 1024**3, ge=32 * 1024**2)
+    runtime_project_checkpoint_bytes: int = Field(default=1024**3, ge=32 * 1024**2)
+    runtime_invocation_seconds: int = Field(default=150, ge=10, le=180)
+    runtime_terminal_history_days: int = Field(default=7, ge=1, le=90)
+    build_generation_enabled: bool = False
+    build_max_output_tokens: int = Field(default=2048, ge=256, le=8192)
+    build_decision_ttl_seconds: int = Field(default=600, ge=30, le=3600)
+    build_context_source_bytes: int = Field(default=1024**2, ge=1024, le=16 * 1024**2)
+    build_operation_timeout_seconds: float = Field(default=60, ge=5, le=600)
+    build_model_timeout_seconds: float = Field(default=120, ge=5, le=1800)
+    build_operator_token: SecretStr | None = None
+    build_workspace_root: str | None = None
+    build_runtime_root: str | None = None
+    build_budget_ceiling: BuildBudget = STANDARD
+    build_workspace_quota_bytes: int = Field(default=2 * 1024**3, ge=64 * 1024**2, le=64 * 1024**3)
+    plan_max_invocations: int = 24
+    plan_max_projected_bytes: int = 524_288
+    plan_max_source_bytes: int = 8_388_608
+    plan_max_evidence_bytes: int = 49_152
+    plan_max_revision_bytes: int = 262_144
+    plan_max_input_tokens: int = 12_000
+    plan_max_request_bytes: int = 65_536
+    plan_max_output_tokens: int = 6_000
+    plan_max_concurrency: int = 2
+    plan_timeout_seconds: float = 120
+    plan_decision_ttl_seconds: float = Field(default=1800, gt=0)
+    # Milestone G (Stages 35-37). Every control is independently disabled by default and none
+    # of them enables Build, knowledge, observability or generation controls.
+    external_connections_enabled: bool = False
+    external_writes_enabled: bool = False
+    external_ci_enabled: bool = False
+    external_review_publication_enabled: bool = False
+    skill_imports_enabled: bool = False
+    # Stage 36: the skills workspace (discovery, built-in procedures and native skill runs).
+    # Imports additionally require ``skill_imports_enabled``; neither needs external access.
+    skills_enabled: bool = False
+    skill_artifact_root: str = "~/.buildlens/skills/quarantine"
+    # Stage 37: local semantic review and project policy enforcement. Local reviews need no
+    # external access; GitHub pull request intake and publication additionally go through the
+    # Stage 35 connection, write and review-publication controls.
+    reviews_enabled: bool = False
+    review_matcher_mode: Literal["exact", "calibrated"] = "calibrated"
+    external_secret_store: Literal["macos_keychain", "test"] = "macos_keychain"
+    external_terminal_confirmation_seconds: int = Field(default=600, ge=60, le=3600)
+    external_oauth_callback_base: str = "http://127.0.0.1:8000"
     # Stage 12 framework laboratory. Lab state defaults to <repo>/.buildlens-eval/lab.
     lab_root: str | None = None
     lab_database_url: SecretStr | None = None
@@ -120,8 +195,41 @@ class Settings(BaseSettings):
             raise ValueError("Reranker revision must be a full lowercase commit SHA")
         if self.context_max_bytes > self.context_max_response_bytes:
             raise ValueError("Context payload budget exceeds response budget")
+        if (
+            self.external_writes_enabled
+            or self.external_ci_enabled
+            or self.external_review_publication_enabled
+        ) and not self.external_connections_enabled:
+            raise ValueError("External writes, CI and publication require enabled connections")
+        if self.external_ci_enabled and not self.external_writes_enabled:
+            raise ValueError("CI dispatch and rerun are external writes")
+        if self.skill_imports_enabled and not self.skills_enabled:
+            raise ValueError("Skill imports require the skills workspace")
+        if self.external_secret_store == "test" and self.environment not in {"test", "testing"}:
+            raise ValueError("The synthetic test secret store is only allowed in tests")
+        if not re.fullmatch(
+            r"http://(127\.0\.0\.1|localhost):[0-9]{2,5}", self.external_oauth_callback_base
+        ):
+            raise ValueError("The OAuth callback base must be an explicit loopback origin")
         if not self.database_url.startswith("postgresql+psycopg://"):
             raise ValueError("A PostgreSQL psycopg database URL is required")
+        if self.runtime_enabled:
+            from sqlalchemy.engine import make_url
+
+            if self.runtime_database_url is None:
+                raise ValueError("Production runtime requires a dedicated saver role")
+            saver = make_url(self.runtime_database_url.get_secret_value())
+            native = make_url(self.database_url)
+            if (
+                not saver.drivername.startswith("postgresql")
+                or (saver.host, saver.port, saver.database)
+                != (native.host, native.port, native.database)
+                or not saver.username
+                or saver.username == native.username
+            ):
+                raise ValueError(
+                    "Saver must use the local native database and a separate scoped role"
+                )
         if self.lab_database_url is not None:
             from sqlalchemy.engine import make_url
 

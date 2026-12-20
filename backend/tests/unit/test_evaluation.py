@@ -782,40 +782,54 @@ def test_provider_reported_settings_do_not_infer_sdk_defaults() -> None:
     }
 
 
+@pytest.mark.parametrize("failing_owner", ["embedding", "trace_writer", "lab_workers"])
 def test_shared_runtime_cleans_every_owner_when_one_close_fails(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, failing_owner: str
 ) -> None:
+    from functools import partial
     from types import SimpleNamespace
 
     from buildlens.infrastructure.runtime import LocalRuntime
 
-    closed = []
+    closed: list[str] = []
 
-    def embedding_close() -> None:
-        closed.append("embedding")
-        raise RuntimeError("synthetic close failure")
+    def close(owner: str) -> None:
+        closed.append(owner)
+        if owner == failing_owner:
+            raise RuntimeError(f"{owner} close failure")
 
     async def provider_close() -> None:
-        closed.append("provider")
+        close("provider")
+
+    async def workflow() -> None:
+        await asyncio.sleep(0)
+        closed.append("workflow")
 
     runtime = LocalRuntime.__new__(LocalRuntime)
-    monkeypatch.setattr(
-        runtime, "embedding_runtime", SimpleNamespace(close=embedding_close), raising=False
-    )
-    monkeypatch.setattr(
-        runtime,
-        "reranker_runtime",
-        SimpleNamespace(close=lambda: closed.append("reranker")),
-        raising=False,
-    )
+    for attribute, name in (
+        ("trace_writer", "trace_writer"),
+        ("lab_workers", "lab_workers"),
+        ("embedding_runtime", "embedding"),
+        ("reranker_runtime", "reranker"),
+    ):
+        owner = SimpleNamespace(close=partial(close, name))
+        monkeypatch.setattr(runtime, attribute, owner, raising=False)
     monkeypatch.setattr(
         runtime, "generation_provider", SimpleNamespace(close=provider_close), raising=False
     )
-    runtime.impact_engine = SimpleNamespace(dispose=lambda: closed.append("impact"))
-    runtime.engine = SimpleNamespace(dispose=lambda: closed.append("engine"))
-    with pytest.raises(RuntimeError, match="synthetic close failure"):
-        asyncio.run(runtime.close())
-    assert closed == ["embedding", "reranker", "provider", "impact", "engine"]
+    runtime.impact_engine = SimpleNamespace(dispose=lambda: close("impact"))
+    runtime.engine = SimpleNamespace(dispose=lambda: close("engine"))
+
+    async def shutdown() -> None:
+        runtime.workflow_jobs = {asyncio.create_task(workflow())}
+        await runtime.close()
+
+    with pytest.raises(RuntimeError, match=f"{failing_owner} close failure"):
+        asyncio.run(shutdown())
+    assert closed == [
+        "workflow", "trace_writer", "lab_workers", "embedding", "reranker", "provider",
+        "impact", "engine",
+    ]
 
 
 def test_independent_verification_record_is_explicit_and_digest_checked(

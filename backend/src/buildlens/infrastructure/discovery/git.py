@@ -7,18 +7,23 @@ import selectors
 import signal
 import subprocess
 import time
+from threading import Event
 
 
-def _git_output(
+def _git_bytes(
     root: str,
     arguments: list[str],
     timeout: float,
-    input_text: str | None = None,
+    input_data: bytes | None = None,
     max_output: int = 8 * 1024 * 1024,
     configuration: tuple[str, ...] = (),
-) -> str | None:
+    *,
+    executable: str = "git",
+    cancelled: Event | None = None,
+    metadata: tuple[str, str] | None = None,
+) -> bytes | None:
     command = [
-        "git",
+        executable,
         "-c",
         f"core.excludesFile={os.devnull}",
         "-c",
@@ -39,9 +44,17 @@ def _git_output(
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_OPTIONAL_LOCKS": "0",
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_NO_REPLACE_OBJECTS": "1",
         "GIT_TERMINAL_PROMPT": "0",
         "LC_ALL": "C",
     }
+    if cancelled is not None:
+        env["GIT_LITERAL_PATHSPECS"] = "1"
+        env["PATH"] = "/usr/bin:/bin"
+    if metadata is not None:
+        env["GIT_DIR"], env["GIT_OBJECT_DIRECTORY"] = metadata
+        env["GIT_WORK_TREE"] = root
     process = None
     try:
         process = subprocess.Popen(
@@ -53,7 +66,7 @@ def _git_output(
             start_new_session=True,
         )
         assert process.stdin and process.stdout
-        payload = (input_text or "").encode("utf-8")
+        payload = input_data or b""
         sent = 0
         chunks: list[bytes] = []
         size = 0
@@ -68,7 +81,7 @@ def _git_output(
                 process.stdin.close()
             while selector.get_map():
                 remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                if remaining <= 0 or (cancelled is not None and cancelled.is_set()):
                     return None
                 for key, _ in selector.select(min(remaining, 0.1)):
                     if key.fileobj is process.stdin:
@@ -89,7 +102,7 @@ def _git_output(
         if process.returncode == 0 or (
             arguments[0] in {"check-ignore", "config"} and process.returncode == 1
         ):
-            return b"".join(chunks).decode("utf-8")
+            return b"".join(chunks)
         return None
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         return None
@@ -104,6 +117,41 @@ def _git_output(
                 process.stdin.close()
             if process.stdout:
                 process.stdout.close()
+
+
+def _git_output(
+    root: str,
+    arguments: list[str],
+    timeout: float,
+    input_text: str | None = None,
+    max_output: int = 8 * 1024 * 1024,
+    configuration: tuple[str, ...] = (),
+    *,
+    executable: str = "git",
+    cancelled: Event | None = None,
+    metadata: tuple[str, str] | None = None,
+) -> str | None:
+    try:
+        input_data = input_text.encode("utf-8") if input_text is not None else None
+    except UnicodeError:
+        return None
+    result = _git_bytes(
+        root,
+        arguments,
+        timeout,
+        input_data,
+        max_output,
+        configuration,
+        executable=executable,
+        cancelled=cancelled,
+        metadata=metadata,
+    )
+    if result is None:
+        return None
+    try:
+        return result.decode("utf-8")
+    except UnicodeError:
+        return None
 
 
 def git_output(

@@ -15,6 +15,7 @@ from uuid import UUID
 from buildlens.application.embeddings import EmbeddingConflictError, ModelCacheStatus
 from buildlens.application.observation import capture, emit
 from buildlens.application.retrieval import RetrievalService
+from buildlens.application.tracing import traced
 from buildlens.domain.context import (
     CONTEXT_BYTE_LIMIT,
     CONTEXT_ITEM_LIMIT,
@@ -225,6 +226,7 @@ class ContextService:
     def status(self) -> tuple[ModelCacheStatus, RerankerContract]:
         return self._runtime.provider.status(), self._runtime.provider.contract
 
+    @traced("context.verify_result")
     def verify_result(
         self,
         result: ContextResult,
@@ -246,6 +248,7 @@ class ContextService:
             deadline or time.monotonic() + 10,
         )
 
+    @traced("context.repack")
     async def repack(
         self,
         result: ContextResult,
@@ -284,6 +287,7 @@ class ContextService:
             )
         return tuple(selected), tuple(decisions)
 
+    @traced("context.build")
     def build(
         self,
         project_id: UUID,
@@ -292,20 +296,24 @@ class ContextService:
         retrieval_mode: RetrievalMode,
         ranking_policy: RankingPolicy,
         filters: RetrievalFilters | None = None,
+        *,
+        parent_deadline: float | None = None,
     ) -> ContextResult:
         if ranking_policy not in {"local_cross_encoder", "retrieval_order"}:
             raise ContextInputError("Ranking policy is invalid.")
         if self._sizer.measure(query, []) > self._byte_limit:
             raise ContextInputError("Query cannot fit the context evidence allowance.")
-        deadline = time.monotonic() + self._request_timeout
+        deadline = min(parent_deadline or float("inf"), time.monotonic() + self._request_timeout)
         selected_filters = filters or RetrievalFilters()
         try:
+            retrieval_budget = {"deadline": parent_deadline} if parent_deadline is not None else {}
             retrieved = self._retrieval.context_candidates(
                 project_id,
                 snapshot_id,
                 retrieval_mode,
                 query,
                 selected_filters,
+                **retrieval_budget,
             )
         except EmbeddingConflictError as error:
             raise ContextConflictError("Retrieval evidence changed.") from error
@@ -537,6 +545,7 @@ class ContextService:
             )
         return RankingObservation("stage11.observation.v1", 100, 32, tuple(entries))
 
+    @traced("context._rerank")
     def _rerank(
         self,
         query: str,
@@ -549,6 +558,11 @@ class ContextService:
             decisions.append(
                 self._decision(candidate, "rerank_admission", "excluded", "outside_rerank_depth")
             )
+        from buildlens.application.tools import active_work
+
+        work = active_work.get()
+        if work is not None:
+            work.charge(reranked_items=len(admitted), worker_launches=1)
         if not self._runtime.lock.acquire(False):
             raise ContextBusyError("Another reranking operation is running.")
         try:
@@ -595,6 +609,7 @@ class ContextService:
             candidate.rerank_rank = rank
         return scored
 
+    @traced("context._expand")
     def _expand(
         self,
         project_id: UUID,

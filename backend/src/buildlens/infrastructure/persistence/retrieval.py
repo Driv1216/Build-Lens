@@ -330,6 +330,28 @@ class _SqlAlchemyRetrievalSession:
             )
         )
         statement = self._filters(statement, filters)
+        from buildlens.application.tools import ToolError, active_work
+
+        work = active_work.get()
+        if work is not None and work.ledger is not None:
+            cap = min(
+                512, work.ledger.remaining("rows") // 2, work.ledger.remaining("vector_candidates")
+            )
+            if cap < 1:
+                raise ToolError("ELIGIBLE_VECTOR_POPULATION_NOT_BOUNDED")
+            eligible = list(
+                self._session.scalars(
+                    statement.with_only_columns(ChunkEmbeddingRecord.id)
+                    .order_by(ChunkEmbeddingRecord.id)
+                    .limit(cap + 1)
+                )
+            )
+            if len(eligible) > cap:
+                raise ToolError("ELIGIBLE_VECTOR_POPULATION_NOT_BOUNDED")
+            work.charge(vector_candidates=len(eligible))
+            # Pin the explicit eligible input set so the distance query cannot grow
+            # between the admission check and execution.
+            statement = statement.where(ChunkEmbeddingRecord.id.in_(eligible))
         rows = self._session.execute(
             statement.order_by(
                 distance,

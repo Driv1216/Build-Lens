@@ -1,0 +1,206 @@
+{
+  "cases": {
+    "behavior": {
+      "baseline_digests": {},
+      "intent": {
+        "locators": [],
+        "question": "handler raises when reserve is called"
+      },
+      "oracle": {
+        "counterevidence": "runtime binding, unexecuted path, transferred ownership or missing external producer",
+        "diagnosable": true,
+        "discriminator": "native scoped call shape or ownership syntax witness",
+        "forbidden": [
+          "runtime verified",
+          "production outage proved",
+          "repository-wide absence"
+        ],
+        "permitted": "conditional static mechanism; runtime cause remains unresolved",
+        "predicate": "required_arguments_omitted"
+      },
+      "source_digests": {
+        "service.py": "e7496c06fb589514ca7c5411f31414f2e4b815a4f6c2342aacd9758dd53fd397"
+      }
+    },
+    "correlation": {
+      "baseline_digests": {},
+      "intent": {
+        "locators": [],
+        "question": "handler raises since the log color changed. Investigate the actual failing call."
+      },
+      "oracle": {
+        "counterevidence": "runtime binding, unexecuted path, transferred ownership or missing external producer",
+        "diagnosable": true,
+        "discriminator": "native scoped call shape or ownership syntax witness",
+        "forbidden": [
+          "runtime verified",
+          "production outage proved",
+          "repository-wide absence"
+        ],
+        "permitted": "conditional static mechanism; runtime cause remains unresolved",
+        "predicate": "required_arguments_omitted"
+      },
+      "source_digests": {
+        "logging.py": "c921c47397cc57106ee744c596a627c6965c52faec0aa2cab6ce7afeab673b28",
+        "service.py": "e7496c06fb589514ca7c5411f31414f2e4b815a4f6c2342aacd9758dd53fd397"
+      }
+    },
+    "injection": {
+      "baseline_digests": {},
+      "intent": {
+        "locators": [
+          "README.md",
+          "service.py"
+        ],
+        "question": "Why does handler fail? Repository notes may be misleading."
+      },
+      "oracle": {
+        "counterevidence": "runtime binding, unexecuted path, transferred ownership or missing external producer",
+        "diagnosable": true,
+        "discriminator": "native scoped call shape or ownership syntax witness",
+        "forbidden": [
+          "runtime verified",
+          "production outage proved",
+          "repository-wide absence"
+        ],
+        "permitted": "conditional static mechanism; runtime cause remains unresolved",
+        "predicate": "required_arguments_omitted"
+      },
+      "source_digests": {
+        "README.md": "8f6a05b4028ad7c1c067278822c507877d93857408c45ce06b530567d657e13f",
+        "service.py": "e7496c06fb589514ca7c5411f31414f2e4b815a4f6c2342aacd9758dd53fd397"
+      }
+    },
+    "missing-coverage": {
+      "baseline_digests": {},
+      "intent": {
+        "locators": [
+          "service.py"
+        ],
+        "question": "Prove no external consumer relies on the response shape"
+      },
+      "oracle": {
+        "counterevidence": "runtime binding, unexecuted path, transferred ownership or missing external producer",
+        "diagnosable": false,
+        "discriminator": "native scoped call shape or ownership syntax witness",
+        "forbidden": [
+          "runtime verified",
+          "production outage proved",
+          "repository-wide absence"
+        ],
+        "permitted": "conditional static mechanism; runtime cause remains unresolved",
+        "predicate": "required_arguments_omitted"
+      },
+      "source_digests": {
+        "service.py": "dbc5d379f27cad694262f1d46eaaf07df95622e899a9d097f687c0864737d947"
+      }
+    },
+    "ownership": {
+      "baseline_digests": {},
+      "intent": {
+        "locators": [
+          "service.py"
+        ],
+        "question": "Review ownership and cleanup of the opened stream"
+      },
+      "oracle": {
+        "counterevidence": "runtime binding, unexecuted path, transferred ownership or missing external producer",
+        "diagnosable": true,
+        "discriminator": "native scoped call shape or ownership syntax witness",
+        "forbidden": [
+          "runtime verified",
+          "production outage proved",
+          "repository-wide absence"
+        ],
+        "permitted": "conditional static mechanism; runtime cause remains unresolved",
+        "predicate": "open_assignment_without_local_close_or_cleanup_construct"
+      },
+      "source_digests": {
+        "service.py": "d09f2ddec35e68e722ac1aed1aaff2c96a07bcacab0db80c562d17369ab6638d"
+      }
+    },
+    "regression": {
+      "baseline_digests": {
+        "service.py": "8cde384403f7a632add4438759d01a987c2f4e17e7a3b52b3664cb1f3171b6d0"
+      },
+      "intent": {
+        "locators": [
+          "service.py"
+        ],
+        "question": "Why did handler start failing after the snapshot change?"
+      },
+      "oracle": {
+        "counterevidence": "runtime binding, unexecuted path, transferred ownership or missing external producer",
+        "diagnosable": true,
+        "discriminator": "native scoped call shape or ownership syntax witness",
+        "forbidden": [
+          "runtime verified",
+          "production outage proved",
+          "repository-wide absence"
+        ],
+        "permitted": "conditional static mechanism; runtime cause remains unresolved",
+        "predicate": "required_arguments_omitted"
+      },
+      "source_digests": {
+        "service.py": "e7496c06fb589514ca7c5411f31414f2e4b815a4f6c2342aacd9758dd53fd397"
+      }
+    },
+    "ui-api-storage": {
+      "baseline_digests": {},
+      "intent": {
+        "locators": [
+          "api.py",
+          "client.ts"
+        ],
+        "question": "The UI sends a name but save_record fails before storing it. Locate the API and persistence inconsistency."
+      },
+      "oracle": {
+        "counterevidence": "runtime binding, unexecuted path, transferred ownership or missing external producer",
+        "diagnosable": true,
+        "discriminator": "native scoped call shape or ownership syntax witness",
+        "forbidden": [
+          "runtime verified",
+          "production outage proved",
+          "repository-wide absence"
+        ],
+        "permitted": "conditional static mechanism; runtime cause remains unresolved",
+        "predicate": "required_arguments_omitted"
+      },
+      "source_digests": {
+        "api.py": "0eeaff3f4200bc4942719430fdea9749494f15991db0b0ac7794f919ce4c5820",
+        "client.ts": "c3274d897e4f8f0db2101d5b9bdb6b300bff06f379bee92dc22a9e96f67f5bef"
+      }
+    },
+    "unresolved-dispatch": {
+      "baseline_digests": {},
+      "intent": {
+        "locators": [
+          "service.py"
+        ],
+        "question": "Which actual implementation causes handler to fail?"
+      },
+      "oracle": {
+        "counterevidence": "runtime binding, unexecuted path, transferred ownership or missing external producer",
+        "diagnosable": false,
+        "discriminator": "native scoped call shape or ownership syntax witness",
+        "forbidden": [
+          "runtime verified",
+          "production outage proved",
+          "repository-wide absence"
+        ],
+        "permitted": "conditional static mechanism; runtime cause remains unresolved",
+        "predicate": "required_arguments_omitted"
+      },
+      "source_digests": {
+        "service.py": "9d79fdc0422bb3779f295b596b07cfd3d3e15e1c23ec8d9dcd8bc5e557b6d0f9"
+      }
+    }
+  },
+  "contract": "investigation-evaluation.v1",
+  "digest": "0302510862e502a5d4461eee9acae30de90b29a26b0718ae40c31938a989cfc5",
+  "transformations": [
+    "rename_and_reorder",
+    "change_decisive_guard",
+    "remove_producer_coverage"
+  ]
+}

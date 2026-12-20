@@ -14,7 +14,17 @@ import { LoaderLab } from './components/lab/LoaderLab'
 import { ProbeWorkbench } from './components/lab/ProbeWorkbench'
 
 // Charting/table libraries are only needed on the runs page: keep them out of the main bundle.
+const InvestigatePage = lazy(() => import('./components/investigate/InvestigatePage').then(module => ({ default: module.InvestigatePage })))
+const PlanPage = lazy(() => import('./components/plan/PlanPage').then((module) => ({ default: module.PlanPage })))
+const BuildPage = lazy(() => import('./components/build/BuildPage').then(module => ({ default: module.BuildPage })))
+const MediaWorkspace = lazy(() => import('./components/MediaWorkspace'))
+const Observatory = lazy(() => import('./components/Observatory'))
+const KnowledgePage = lazy(() => import('./components/knowledge/KnowledgePage'))
 const RunsBrowser = lazy(() => import('./components/lab/RunsBrowser').then((m) => ({ default: m.RunsBrowser })))
+// Milestone G workspaces (Stages 35-37): loaded only when opened.
+const IntegrationsPage = lazy(() => import('./components/integrations/IntegrationsPage'))
+const SkillsPage = lazy(() => import('./components/skills/SkillsPage'))
+const ReviewsPage = lazy(() => import('./components/reviews/ReviewsPage'))
 
 function Dashboard() {
   const [projects, setProjects] = useState<Project[]>([])
@@ -57,7 +67,7 @@ function Dashboard() {
         <p className="eyebrow">Phase 2 · Stage 12 · Evidence, retrieval and framework laboratory</p>
         <h1>BuildLens</h1>
         <p className="subtitle">Register local projects, capture snapshots, prepare local embeddings, and search exact source evidence.</p>
-        <nav className="app-nav"><Link to="/explore">Explore the semantic catalog →</Link> <Link to="/architecture">Architecture →</Link> <Link to="/flows">Flow traces →</Link> <Link to="/impact">Engineering impact →</Link> <Link to="/lab">Open the LangChain / LlamaIndex laboratory →</Link></nav>
+        <nav className="app-nav"><Link to="/explore">Explore the semantic catalog →</Link> <Link to="/architecture">Architecture →</Link> <Link to="/flows">Flow traces →</Link> <Link to="/impact">Engineering impact →</Link> <Link to="/plan">Engineering plans →</Link> <Link to="/investigate">Investigate →</Link> <Link to="/build">Build →</Link> <Link to="/claims">Claim evidence →</Link> <Link to="/memory">Project memory →</Link> <Link to="/explain">Explain My AI →</Link> <Link to="/artifacts">Artifacts →</Link> <Link to="/visual">Visual engineering →</Link> <Link to="/runs">Execution traces →</Link> <Link to="/evaluations">Evaluations →</Link> <Link to="/failures">Failure investigations →</Link> <Link to="/integrations">Integrations →</Link> <Link to="/skills">Skills →</Link> <Link to="/reviews">Reviews →</Link> <Link to="/lab">Open the LangChain / LlamaIndex laboratory →</Link></nav>
       </header>
 
       <section className="card" aria-labelledby="new-project-heading">
@@ -114,7 +124,16 @@ function App() {
         <Route path="/architecture" element={<ArchitecturePage />} />
         <Route path="/flows" element={<FlowsPage />} />
         <Route path="/impact" element={<ImpactPage />} />
-        <Route path="/lab" element={<LabLayout />}>
+        <Route path="/investigate" element={<Suspense fallback={<p role="status">Loading Investigator…</p>}><InvestigatePage /></Suspense>} />
+        <Route path="/plan" element={<Suspense fallback={<p role="status">Loading plans…</p>}><PlanPage /></Suspense>} />
+        <Route path="/build" element={<Suspense fallback={<p role="status">Loading Build…</p>}><BuildPage /></Suspense>} />
+        {['claims','memory','explain'].map(page => <Route key={page} path={'/' + page} element={<Suspense fallback={<p role="status">Loading knowledge…</p>}><KnowledgePage key={page} page={page} /></Suspense>} />)}
+        {['artifacts', 'visual'].map(page => <Route key={page} path={'/' + page} element={<Suspense fallback={<p role="status">Opening private evidence…</p>}><MediaWorkspace key={page} visual={page === 'visual'} /></Suspense>} />)}
+        {['runs', 'evaluations', 'failures'].map(page => <Route key={page} path={'/' + page} element={<Suspense fallback={<p role="status">Loading evidence…</p>}><Observatory key={page} page={page} /></Suspense>} />)}
+        <Route path="/integrations" element={<Suspense fallback={<p role="status">Loading integrations…</p>}><IntegrationsPage /></Suspense>} />
+        <Route path="/skills" element={<Suspense fallback={<p role="status">Loading skills…</p>}><SkillsPage /></Suspense>} />
+        <Route path="/reviews" element={<Suspense fallback={<p role="status">Loading reviews…</p>}><ReviewsPage /></Suspense>} />
+        <Route path="/lab"  element={<LabLayout />}>
           <Route index element={<LabOverview />} />
           <Route path="experiments" element={<ExperimentBuilder />} />
           <Route path="probe" element={<ProbeWorkbench />} />

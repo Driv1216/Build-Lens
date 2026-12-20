@@ -15,6 +15,7 @@ from threading import Lock
 from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
 
+from buildlens.application.tracing import traced
 from buildlens.domain.semantic_generation import OUTBOUND_VERSION, ProviderConfig
 
 
@@ -154,6 +155,7 @@ class OutboundGate:
             self.minted += 1
         return ticket
 
+    @traced("outbound.redeem")
     def redeem(self, ticket: GateTicket, canonical: CanonicalOutbound) -> None:
         with self._lock:
             if (
@@ -168,6 +170,7 @@ class OutboundGate:
             self._issued[ticket.secret] = True
             self.redeemed += 1
 
+    @traced("outbound.send")
     async def send(
         self,
         generator: StructuredGenerator,

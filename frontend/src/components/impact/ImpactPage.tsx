@@ -42,8 +42,8 @@ export function ImpactPage() {
 
   return <main className="shell">
     <header>
-      <h1>Engineering impact</h1>
-      <nav className="app-nav"><Link to="/">Projects</Link><Link to="/explore">Explore</Link><Link to="/flows">Flow traces</Link></nav>
+      <h1>Engineering impact</h1><p className="note">Predicted impact remains conditional on the proposed change. <Link to={`/claims?project=${project}&snapshot=${snapshot}`}>Check a claim</Link></p>
+      <nav className="app-nav"><Link to="/investigate">Investigate →</Link> <Link to="/">Projects</Link><Link to="/explore">Explore</Link><Link to="/flows">Flow traces</Link></nav>
     </header>
     <section className="card">
       <label>Project<select value={project} onChange={event => setParams({ project: event.target.value })}>

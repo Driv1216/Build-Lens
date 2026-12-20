@@ -1,0 +1,147 @@
+{
+  "output_bytes": 65536,
+  "profile": "template09",
+  "recipe": "browser_scenario",
+  "scenario": {
+    "actions": [
+      {
+        "id": "login",
+        "kind": "fixture_login",
+        "locator": null,
+        "value": ""
+      },
+      {
+        "id": "items",
+        "kind": "click",
+        "locator": {
+          "by": "role",
+          "count": 1,
+          "index": null,
+          "name": "Items",
+          "role": "link"
+        },
+        "value": ""
+      },
+      {
+        "id": "add",
+        "kind": "click",
+        "locator": {
+          "by": "role",
+          "count": 1,
+          "index": null,
+          "name": "Add Item",
+          "role": "button"
+        },
+        "value": ""
+      },
+      {
+        "id": "title",
+        "kind": "fill",
+        "locator": {
+          "by": "label",
+          "count": 1,
+          "index": null,
+          "name": "Title *",
+          "role": "button"
+        },
+        "value": "Frozen scenario item"
+      },
+      {
+        "id": "description",
+        "kind": "fill",
+        "locator": {
+          "by": "label",
+          "count": 1,
+          "index": null,
+          "name": "Description",
+          "role": "button"
+        },
+        "value": "Frozen scoped value"
+      },
+      {
+        "id": "save",
+        "kind": "click",
+        "locator": {
+          "by": "role",
+          "count": 1,
+          "index": null,
+          "name": "Save",
+          "role": "button"
+        },
+        "value": ""
+      },
+      {
+        "id": "visible",
+        "kind": "dom",
+        "locator": {
+          "by": "role",
+          "count": 4,
+          "index": 1,
+          "name": "",
+          "role": "cell"
+        },
+        "value": ""
+      },
+      {
+        "id": "adjacent",
+        "kind": "dom",
+        "locator": {
+          "by": "role",
+          "count": 4,
+          "index": 2,
+          "name": "",
+          "role": "cell"
+        },
+        "value": ""
+      }
+    ],
+    "fixture": "template09.synthetic-owner.v1",
+    "readback_title": "",
+    "restart": "none",
+    "traffic": [
+      {
+        "authenticated": true,
+        "body_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "method": "GET",
+        "path": "/api/v1/items/",
+        "query": "skip=0&limit=100",
+        "request_bytes": 0,
+        "requests": 4,
+        "response_bytes": 65536
+      },
+      {
+        "authenticated": false,
+        "body_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "method": "OPTIONS",
+        "path": "/api/v1/items/",
+        "query": "skip=0&limit=100",
+        "request_bytes": 0,
+        "requests": 4,
+        "response_bytes": 65536
+      },
+      {
+        "authenticated": true,
+        "body_digest": "edb949f79de6cbc6953a27121ccda4f38b053828dfbde1273b90dd397be84d7b",
+        "method": "POST",
+        "path": "/api/v1/items/",
+        "query": "",
+        "request_bytes": 4096,
+        "requests": 1,
+        "response_bytes": 65536
+      },
+      {
+        "authenticated": false,
+        "body_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "method": "OPTIONS",
+        "path": "/api/v1/items/",
+        "query": "",
+        "request_bytes": 0,
+        "requests": 4,
+        "response_bytes": 65536
+      }
+    ],
+    "version": "template09-browser-scenario.v1"
+  },
+  "seconds": 120,
+  "target": "backend/app/main.py"
+}

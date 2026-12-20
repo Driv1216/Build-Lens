@@ -499,3 +499,41 @@ deviations: [ARCHITECTURE_INTELLIGENCE.md](ARCHITECTURE_INTELLIGENCE.md).
   - a step inspector with stored source.
   State lives in URL parameters, and requests go through the same stale-safe `useRequest`/`useLatestRequest` hooks.
 - **Explanations (Milestone E).** `application/flow_explanation.py` explains a pinned trace through the unchanged Stage 13 outbound gate and generators: plan → confirm → one ticketed request. `flow-validator.v1` keeps only claims consistent with the trace's steps, tiers, lanes, effects and outcomes. Explanations live in `flow_explanation_*` tables (migration `0019`), never write the flow model and are never Ask evidence.
+
+## Stages 17–18 — Engineering Planning and Native Tools
+
+The provider-independent dispatcher admits versioned snapshot reads, analytical observations, and distinct live Git observations. Native services own evidence authority and verification. The planning application consumes those observations through the registered contracts and publishes bounded immutable `plan.v1` revisions. Its versioned deterministic obligation pass and typed sequencing checks run independently of model suggestions. Scoped analytical queries use existing directional relationships and verification paths. Local preparation, exact outbound authorization, confirmed Stage 16 analysis, and revision approval each have separate lifecycle states. See [Engineering Planning](ENGINEERING_PLANNING.md).
+
+
+## Stages 19 and 20 Investigator
+
+Implementation and local verification are complete, with founder acceptance recorded on
+2026-12-06 for the delivered scope. Independent re-review, transformation sealing and the
+separately authorized live-provider evaluation remain open.
+
+The request-driven Investigator shares the native dispatcher and disclosure boundary with Plan.
+`domain/investigation.py` defines the versioned contracts; `application/investigations.py` owns
+slices, exact previews, model admission, replay and handoff. `investigation_agenda.py` owns
+normalized probes and native assessments, independently of model interpretations.
+
+Migration `0023_investigations` adds runs, ordered events, previews, project leases, policy
+decisions, physical-return diagnostics and scoped keyset/proof indexes. PostgreSQL time and
+monotone fences protect publication. A shared ledger survives checkpoints and conservatively
+charges interrupted reservations. The API and loopback-only CLI use one server worker pool.
+The `/investigate` workspace requests slices while open and pauses for each exact model approval.
+
+See [Investigator](INVESTIGATIONS.md) and the [implementation report](STAGES19_20_IMPLEMENTATION_REPORT.md)
+for the bounded native subset, retention, verification evidence and recorded acceptance.
+
+## Milestone C production orchestration foundation (partial)
+
+The local FastAPI lifespan owns bounded `AgentRuntime` invocations. LangGraph runs in process;
+its dedicated PostgreSQL saver schema uses a separate role and session driver lock. Native
+workflow records map project ownership to internal opaque thread IDs. Native services retain
+all effect, grant, verification and checkout authority. Graph checkpoints contain bounded typed
+references and cannot issue grants. Direct native endpoints remain available.
+
+The source investigation and native Verify adapters are implemented; the verification-driven
+repair loop and adaptive browser runtime remain outstanding. Browser execution is disabled.
+See [the code walkthrough](RUNTIME_OPERATOR_GUIDE.md) and
+[implementation status](MILESTONE_C_IMPLEMENTATION.md) for exact boundaries and checked evidence.

@@ -230,3 +230,67 @@ pre.attributes { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.8r
 .impact-before-after > div {
   min-width: 0;
 }
+
+.plan-shell { max-width: 1380px; }
+.plan-hero { margin-bottom: 1.4rem; }
+.plan-hero h1 { margin-bottom: 0.35rem; }
+.plan-toolbar { display: flex; flex-wrap: wrap; gap: 0.75rem 1.1rem; align-items: end; margin-bottom: 1rem; }
+.plan-toolbar label { min-width: 12rem; max-width: 100%; flex: 1; }
+.plan-toolbar select { width: 100%; }
+.plan-columns { display: grid; grid-template-columns: minmax(0, 2.5fr) minmax(15rem, 1fr); gap: 1rem; align-items: start; }
+.plan-document h2 { overflow-wrap: anywhere; }
+.plan-tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 1rem 0; }
+.plan-tabs button[aria-pressed='true'] { outline: 2px solid currentColor; outline-offset: 2px; }
+.plan-section + .plan-section { border-top: 1px solid var(--border, #465575); }
+.plan-section { padding: 0.65rem 0; }
+.plan-section li, .plan-obligations li { margin-bottom: 0.65rem; }
+.plan-reference { margin: 0.25rem 0.3rem 0.25rem 0; padding: 0.2rem 0.45rem; text-align: left; overflow-wrap: anywhere; }
+.plan-inspector { position: sticky; top: 0.5rem; }
+.plan-inspector select { width: 100%; }
+.plan-code { max-height: 24rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plan-form textarea { width: 100%; }
+.plan-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.8rem; margin-top: 0.8rem; }
+.plan-inline { display: flex; gap: 0.5rem; align-items: center; }
+.plan-wrap { overflow-wrap: anywhere; }
+@media (max-width: 800px) {
+  .plan-columns, .plan-form-grid { grid-template-columns: 1fr; }
+  .plan-inspector { position: static; }
+}
+
+.investigation-workspace { display: grid; gap: 1rem; }
+.investigation-workspace pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 32rem; overflow: auto; }
+.investigation-hypothesis { border-top: 1px solid #d5deeb; padding: 1rem 0; }
+.investigation-workspace code { overflow-wrap: anywhere; }
+
+/* Milestone G workspaces (/integrations, /skills, /reviews) */
+.g-shell { max-width: 1080px; }
+.g-badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.g-badge { border-radius: 999px; display: inline-block; font-size: .74rem; font-weight: 700; padding: 2px 9px; }
+.g-ok { background: #173b32; color: #a1e8cd; }
+.g-warn { background: #3d3216; color: #ffe0a1; }
+.g-danger { background: #4a1d24; color: #ffc3c8; }
+.g-muted { background: #243149; color: #c6d1e6; }
+.g-callout { border: 1px solid #40516d; border-radius: 10px; margin: 10px 0; padding: 10px 12px; }
+.g-callout.g-danger { border-color: #8a3a44; }
+.g-callout.g-terminal { background: #1d2a44; border-color: #8ca9ff; color: #dfe6f7; }
+.g-digest, .g-command { overflow-wrap: anywhere; word-break: break-all; }
+.g-table { border-collapse: collapse; font-size: .84rem; width: 100%; }
+.g-table th, .g-table td { border-bottom: 1px solid #2b384e; padding: 6px 8px; text-align: left; vertical-align: top; }
+.g-table tr[aria-selected="true"] { background: #1d2a44; }
+.g-row-alert { background: #3a1c22; }
+.g-actions { align-items: end; display: flex; flex-wrap: wrap; gap: 8px; }
+.g-form { align-items: end; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); margin: 10px 0; }
+.g-form .g-wide { grid-column: 1 / -1; }
+.g-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.g-list { display: grid; gap: 10px; list-style: none; margin: 10px 0; padding: 0; }
+.g-list > li { border-top: 1px solid #2b384e; padding-top: 8px; }
+.g-detail { border: 1px solid #2b384e; border-radius: 10px; margin-top: 12px; padding: 12px; }
+.g-pre { background: #0e1521; border-radius: 8px; font-size: .78rem; max-height: 360px; overflow: auto; padding: 10px; white-space: pre-wrap; }
+.g-inline { align-items: center; display: inline-flex; gap: 6px; }
+.g-finding p { margin: 4px 0; }
+.g-shell textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; width: 100%; }
+@media (max-width: 620px) {
+  .g-shell { padding: 40px 16px; }
+  .g-form { grid-template-columns: 1fr; }
+  .section-heading { align-items: flex-start; flex-direction: column; gap: 8px; }
+}

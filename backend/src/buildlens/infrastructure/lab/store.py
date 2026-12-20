@@ -24,6 +24,10 @@ from buildlens.infrastructure.evaluation.local import atomic_write, read_json
 AREAS = ("experiments", "indexes", "runs", "sandboxes", "workers", "authorizations")
 
 
+def _hidden(path: Path) -> bool:
+    return any(part.startswith(".") and part not in {".", ".."} for part in path.parts)
+
+
 def default_lab_root() -> Path:
     backend = Path(__file__).resolve().parents[4]
     return backend.parent / ".buildlens-eval" / "lab"
@@ -49,8 +53,18 @@ class LabStore:
         Sandbox trees cannot live under `.buildlens-eval/` because the BuildLens inspector
         (correctly) refuses roots inside excluded directories. The base is owner-only and
         rejected if it is a symlink or owned by someone else.
+
+        The base must also have no hidden (dot-prefixed) ancestor: framework loaders such as
+        the LlamaIndex directory reader with `exclude_hidden=True` test every component of
+        the absolute path, so a TMPDIR like `~/.cache/tmp` would silently drop every
+        sandbox file and invalidate the loader diff. Such a TMPDIR falls back to /tmp.
         """
-        base = Path(tempfile.gettempdir()) / f"buildlens-lab-sandboxes-{os.getuid()}"
+        name = f"buildlens-lab-sandboxes-{os.getuid()}"
+        base = Path(tempfile.gettempdir()).resolve() / name
+        if _hidden(base):
+            base = Path("/tmp").resolve() / name
+            if _hidden(base):
+                raise LabError("LAB_SANDBOX_BASE_UNSAFE")
         try:
             base.mkdir(mode=0o700)
         except FileExistsError:

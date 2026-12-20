@@ -1,5 +1,78 @@
 # BuildLens current state
 
+**Milestone E — Observability, LangSmith Integration & Evaluation Platform · COMPLETE by owner direction (2026-12-19).**
+
+Stages 29–31 are closed at the delivered scope. Migrations `0033`–`0037` and the 12 Milestone E
+integration tests passed on disposable PostgreSQL 16.15 + `pgvector` 0.8.6; unit tests
+(643/643), `ruff` (0 errors), `mypy` (0 errors across 463 files), OpenAPI (0 warnings) and
+frontend checks (lint, build, 76/76 tests) also passed. The
+[Milestone E record](docs/MILESTONE_E_IMPLEMENTATION.md) lists delivered behavior, completed
+checks and remaining/deferred items (including 3 pre-existing Docker PG16 integration failures,
+unrun live-provider/VM/browser smoke tests, and `.venv` iCloud hygiene). Earlier qualifications
+remain unchanged.
+
+**Milestone D — Trust, Project Memory & Learning Intelligence · COMPLETE by owner direction.**
+
+Stages 26–28 are closed at the delivered scope. Implementation and testing stopped at the
+owner’s request. The [Milestone D record](docs/MILESTONE_D_IMPLEMENTATION.md) separates
+delivered behavior, completed checks and outstanding work. Earlier qualifications remain open.
+
+**Milestone C — delivered implementation and critical verification DONE; owner ACCEPTED (2026-12-17).**
+The updated Apple Silicon image passed workload namespace/thread confinement, the real Chromium
+sandbox/broker/capture gate, and the pinned template's actual build, migrations, authentication,
+data operations and teardown. The production PostgreSQL/API/LangGraph v3 journey passed exact
+approval/resume, adaptive browser/API probing, masked capture access, first-divergence localization
+and a shorter fresh-fixture witness. Native compatibility, paired visible repair with its adjacent
+check, paired datastore persistence, and real cancellation/replay also passed.
+
+The affected set contains 25 integration cases and 25 focused unit cases. Qualification exposed
+and corrected physical-return settlement and a direct HTTP probe's use of CONNECT. All retained
+executions on the final image have trusted stop records. The new operator installation is
+`/private/tmp/buildlens-c17/installation-v3`; production configuration remains opt-in.
+The [source-bound critical verification record](.buildlens-eval/reviews/milestone-c-20261217/critical-verification.json)
+retains the exact image/environment, commands, results, comparison reports and source hashes.
+The owner explicitly accepted the delivered work on 2026-12-17. This closes the accepted
+implementation and critical-verification scope; it does not assert that deferred checks passed.
+
+Remaining work, preserved separately from the accepted delivery:
+
+- Frozen evaluation: 12 deterministic cases plus the two representative scenarios.
+- Independent technical review and any corrections it identifies.
+- Optional owner code walkthrough; your acceptance is already recorded.
+- Optional live-model quality evaluation, requiring separate authorization.
+
+See [the acceptance record](.buildlens-eval/reviews/milestone-c-20261217/owner-acceptance.json),
+[implementation status](docs/MILESTONE_C_IMPLEMENTATION.md) and the
+[operator guide](docs/RUNTIME_OPERATOR_GUIDE.md).
+
+**Stages 19–20 — Implemented and founder accepted (2026-12-06).** The working tree adds the
+shared policy audit, typed Plan candidate capability, metered indexed reads and continuations,
+fenced request-driven investigation runtime, exact per-request model approvals, retained
+reports, replay, Plan handoff, `/investigate`, and loopback `buildlens investigate` commands.
+Additive migration: `0023_investigations`. Closure checks and source-bound qualifications are
+recorded in [the implementation report](docs/STAGES19_20_IMPLEMENTATION_REPORT.md).
+The affected Python 3.11 closure passed 172 tests; the frontend passed 63 tests, lint and build.
+Founder acceptance of the delivered Stages 19–20 scope is recorded on 2026-12-06.
+Independent technical re-review and reviewer sealing remain open.
+The live-provider comparison is not authorized or run; its quality verdict remains inconclusive.
+Stage 16 C5 and all prior source-specific quality/performance qualifications remain open.
+See [Investigator usage](docs/INVESTIGATIONS.md).
+
+**Stages 17–18 — Engineering Planning and Native Tools.** The local Plan Workspace, typed tool
+dispatcher, scoped analytical reads, resumable planning, deterministic engineering obligations,
+and confirmed Stage 16 integration use additive migration `0022_engineering_plans`.
+`run_test` is registered as unavailable under the owner-approved isolation deferral. Real-model
+comparison and independent labels remain separate from engineering checks and require an
+authorized comparison run. Stage 16 C5 owner acceptance and historical qualifications remain
+open. See [Engineering Planning](docs/ENGINEERING_PLANNING.md).
+
+**Stage 17–18 independent-review corrections (2026-12-03).** Candidate confirmations now bind
+to the proposed change content. Planning checks preserve unresolved obligations, detect
+introduced-cohort retirement conflicts, and qualify incomplete scoped evidence. The correction
+also covers confined Git metadata, interrupted leases, receipts, and canonical exports.
+The corrected source passed focused PostgreSQL checks on Python 3.11 and 3.14 and the
+Chromium/API/CLI journey. The eight-case live comparison and independent labels remain open.
+
 **Stage 16 independent-review corrections (2026-11-21).** The bounded correction pass
 uses `impact.v5`, `impact-syntax.v8`, and additive migration `0021_impact_provenance`.
 C1–C4 are corrected with focused evidence; C5 adds bounded change operations and established
@@ -130,7 +203,7 @@ technical review is implemented and verified locally, and awaits re-review.
 - Hosted CI has never run (`.github/workflows/verify.yml` exists). The Python 3.11 suite was re-run locally at Stage 14 Milestone D.
 - Stage 11's provider benchmark is inconclusive, and Stage 12 lab answers come from deterministic offline models only.
 
-## Intentional limits
+## Intentional limits recorded at Stage 14
 
 - Not built: a cross-file call graph, an ANN index, agents, authentication, a background job platform and automatic history deletion.
 - tree-sitter memory is contained by process isolation, a deadline and a post-parse peak-RSS check, not a mid-parse bound. `.mjs/.cjs/.mts/.cts` are unsupported.
@@ -733,3 +806,13 @@ Operational diagnostics on the browser fixture reported 3 snapshots, 3 structura
 No ANN index, agents, authentication system, background job platform, automatic regeneration, or
 automatic deletion were added. Stage 7 candidates and database result sets are bounded; retention
 is indefinite.
+
+
+## Milestone B local implementation update — 7 December 2026
+
+The essential Stage 21–23 Build workflow is now implemented, including sealed repository execution,
+protected native verification, separate owner acceptance and safe direct APFS application/recovery.
+Local VM, database/API, filesystem and workbench checks passed. Live-model assessment was excluded
+by the owner to conserve credits; external acceptance and release-image distribution remain
+qualified. This update does not supersede historical evidence or earlier acceptance limitations.
+See [the implementation report](docs/MILESTONE_B_IMPLEMENTATION.md) for exact guarantees and limits.

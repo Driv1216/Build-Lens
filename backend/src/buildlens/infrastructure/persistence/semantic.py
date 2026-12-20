@@ -809,20 +809,20 @@ class SqlAlchemySemanticCatalogStore:
             return [_fact(record) for record in records]
 
     def relations(
-        self, run_id: UUID, entity_key: str, limit: int
+        self, run_id: UUID, entity_key: str, limit: int, *, after: int | None = None
     ) -> tuple[list[SemanticRelation], list[SemanticRelation]]:
         with self._session_factory() as session:
 
             def page(column: Any) -> list[SemanticRelation]:
+                query = select(SemanticRelationRecord).where(
+                    SemanticRelationRecord.catalog_run_id == run_id, column == entity_key
+                )
+                if after is not None:
+                    query = query.where(SemanticRelationRecord.ordinal > after)
                 return [
                     _relation(record)
                     for record in session.scalars(
-                        select(SemanticRelationRecord)
-                        .where(
-                            SemanticRelationRecord.catalog_run_id == run_id, column == entity_key
-                        )
-                        .order_by(SemanticRelationRecord.ordinal)
-                        .limit(limit)
+                        query.order_by(SemanticRelationRecord.ordinal).limit(limit)
                     )
                 ]
 
@@ -863,6 +863,8 @@ class SqlAlchemySemanticCatalogStore:
         self, facts: Sequence[SemanticFact]
     ) -> dict[tuple[str, str], tuple[Row, str | None, str]]:
         """Every cited row, normalised exactly as at build time, with its current authority."""
+        from buildlens.infrastructure.persistence.scope_guards import confined
+
         wanted: dict[str, set[str]] = defaultdict(set)
         for fact in facts:
             for ref in fact.source_refs:
@@ -875,7 +877,10 @@ class SqlAlchemySemanticCatalogStore:
                     model = _TABLES[table][0]
                     cited[table] = list(
                         session.scalars(
-                            select(model).where(model.id.in_([UUID(item) for item in ids]))
+                            confined(
+                                select(model).where(model.id.in_([UUID(item) for item in ids])),
+                                model,
+                            )
                         )
                     )
             # Load every authority row ``_authority`` will ask for in bulk, so its
@@ -892,12 +897,16 @@ class SqlAlchemySemanticCatalogStore:
 
     @staticmethod
     def _preload_authority(session: Session, cited: dict[str, list[Any]]) -> list[Any]:
+        from buildlens.infrastructure.persistence.scope_guards import confined
+
         def load(model: Any, ids: set[Any]) -> list[Any]:
             values: list[Any] = []
             ordered = sorted(ids - {None}, key=str)
             for index in range(0, len(ordered), 1000):
                 values += session.scalars(
-                    select(model).where(model.id.in_(ordered[index : index + 1000]))
+                    confined(
+                        select(model).where(model.id.in_(ordered[index : index + 1000])), model
+                    )
                 ).all()
             return values
 
@@ -1032,18 +1041,52 @@ class SqlAlchemySemanticCatalogStore:
 
     @staticmethod
     def _authority(session: Session, table: str, record: Any) -> tuple[str | None, str]:
+        from buildlens.application.tools import active_scope
+        from buildlens.infrastructure.persistence.scope_guards import confined
+
         if table == "artifacts":
             return None, str(record.locator)
         analysis_id = record.id if table == "artifact_analyses" else record.artifact_analysis_id
-        analysis = session.get(ArtifactAnalysisRecord, analysis_id)
+        analysis = (
+            session.get(ArtifactAnalysisRecord, analysis_id)
+            if active_scope.get() is None
+            else session.scalar(
+                confined(
+                    select(ArtifactAnalysisRecord).where(ArtifactAnalysisRecord.id == analysis_id),
+                    ArtifactAnalysisRecord,
+                )
+            )
+        )
         if analysis is None:
             return "", ""
         if table == "artifact_extractions":
             return str(record.contract_digest), analysis.locator
         if table in {"symbol_facts", "symbol_references", "export_references"}:
-            extraction = session.get(ArtifactExtractionRecord, record.extraction_id)
+            extraction = (
+                session.get(ArtifactExtractionRecord, record.extraction_id)
+                if active_scope.get() is None
+                else session.scalar(
+                    confined(
+                        select(ArtifactExtractionRecord).where(
+                            ArtifactExtractionRecord.id == record.extraction_id
+                        ),
+                        ArtifactExtractionRecord,
+                    )
+                )
+            )
             return (str(extraction.contract_digest) if extraction else ""), analysis.locator
-        structure = session.get(StructuralAnalysisRecord, analysis.structural_analysis_id)
+        structure = (
+            session.get(StructuralAnalysisRecord, analysis.structural_analysis_id)
+            if active_scope.get() is None
+            else session.scalar(
+                confined(
+                    select(StructuralAnalysisRecord).where(
+                        StructuralAnalysisRecord.id == analysis.structural_analysis_id
+                    ),
+                    StructuralAnalysisRecord,
+                )
+            )
+        )
         producer = digest(structure.producer_contract) if structure else ""
         if table == "artifact_analyses" or analysis.language in {None, "Python"}:
             return producer, analysis.locator

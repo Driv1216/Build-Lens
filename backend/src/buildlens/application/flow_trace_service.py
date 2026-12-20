@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
+from time import monotonic
 from typing import Any, Literal, Protocol
 from uuid import UUID
 
 from buildlens.application.flow import FlowIntegrityError, FlowNotFoundError, FlowService
 from buildlens.application.flow_inputs import ScopeInput
 from buildlens.application.flow_trace import TraceEngine, TraceGraph
+from buildlens.application.tracing import traced
 from buildlens.domain.flow import FlowEdge, FlowNode, FlowRun
 from buildlens.domain.flow_trace import (
     FLOW_TRACE_VERSION,
@@ -65,7 +68,9 @@ class FlowEntrySearchUnavailableError(Exception):
 
 
 class TraceStore(Protocol):
-    def graph(self, run_id: UUID) -> tuple[dict[str, FlowNode], list[FlowEdge]]: ...
+    def graph(
+        self, run_id: UUID, *, budget: Callable[[], float] | None = None
+    ) -> tuple[dict[str, FlowNode], list[FlowEdge]]: ...
     def scopes(
         self, evidence_run_id: UUID, keys: list[tuple[str, str]]
     ) -> dict[tuple[str, str], ScopeInput]: ...
@@ -76,6 +81,8 @@ class TraceStore(Protocol):
         node_keys: list[str],
         edge_keys: list[str],
         expected: dict[str, str] | None = None,
+        *,
+        budget: Callable[[], float] | None = None,
     ) -> list[str]: ...
     def pin(
         self, run: FlowRun, trace_digest: str, query: dict[str, Any], result: dict[str, Any]
@@ -93,13 +100,15 @@ class TraceGraphCache:
         self._values: OrderedDict[tuple[UUID, str], TraceGraph] = OrderedDict()
         self._lock = threading.Lock()
 
-    def get(self, run: FlowRun, store: TraceStore) -> TraceGraph:
+    def get(
+        self, run: FlowRun, store: TraceStore, budget: Callable[[], float] | None = None
+    ) -> TraceGraph:
         key = (run.id, run.graph_digest or "")
         with self._lock:
             if key in self._values:
                 self._values.move_to_end(key)
                 return self._values[key]
-        nodes, edges = store.graph(run.id)
+        nodes, edges = store.graph(run.id, budget=budget) if budget else store.graph(run.id)
         graph = TraceGraph.of(str(run.id), run.graph_digest or "", nodes, edges)
         with self._lock:
             self._values[key] = graph
@@ -125,18 +134,27 @@ class FlowTraceService:
 
     # ----------------------------------------------------------------- traces
 
+    @traced("flow_trace_service.trace")
     def trace(
-        self, project_id: UUID, snapshot_id: UUID, run_id: UUID | None, query: TraceQuery
+        self,
+        project_id: UUID,
+        snapshot_id: UUID,
+        run_id: UUID | None,
+        query: TraceQuery,
+        *,
+        budget: Callable[[], float] | None = None,
     ) -> dict[str, Any]:
         run, reasons = self._flow.select(project_id, snapshot_id, run_id)
-        body = self._compute(run, query)
+        body = self._compute(run, query, budget)
         return {**body, "freshness_reasons": list(reasons)}
 
-    def _compute(self, run: FlowRun, query: TraceQuery) -> dict[str, Any]:
-        graph = self._cache.get(run, self._store)
+    def _compute(
+        self, run: FlowRun, query: TraceQuery, budget: Callable[[], float] | None = None
+    ) -> dict[str, Any]:
+        graph = self._cache.get(run, self._store, budget)
         if query.entry not in graph.nodes:
             raise FlowNotFoundError("Flow node not found.")
-        engine = self._engine(run, graph)
+        engine = self._engine(run, graph, budget)
         result = engine.backward(query) if query.direction == "backward" else engine.forward(query)
         node_keys = sorted({h["node"] for h in result["hops"] if h["node"] in graph.nodes})
         edge_keys = sorted({s["edge"] for s in result["steps"]})
@@ -145,7 +163,11 @@ class FlowTraceService:
         expected = {k: graph.nodes[k].element_digest() for k in node_keys}
         by_key = {e.key: e for edges in graph.out.values() for e in edges if e.key in edge_keys}
         expected.update({k: e.element_digest() for k, e in by_key.items()})
-        failures = self._store.verify(run, node_keys, edge_keys, expected)
+        failures = (
+            self._store.verify(run, node_keys, edge_keys, expected, budget=budget)
+            if budget
+            else self._store.verify(run, node_keys, edge_keys, expected)
+        )
         if failures:
             self._cache.evict(run)
             raise FlowIntegrityError(failures)
@@ -168,14 +190,24 @@ class FlowTraceService:
             "trace_digest": trace_digest(run.graph_digest or "", normalised, content),
         }
 
-    def _engine(self, run: FlowRun, graph: TraceGraph) -> TraceEngine:
+    def _engine(
+        self, run: FlowRun, graph: TraceGraph, budget: Callable[[], float] | None = None
+    ) -> TraceEngine:
         evidence_run = run.flow_evidence_run_id
+
+        def clock() -> float:
+            if budget:
+                budget()
+            return monotonic()
+
         return TraceEngine(
             graph,
             lambda keys: self._store.scopes(evidence_run, keys),
             run.coverage,
+            clock=clock,
         )
 
+    @traced("flow_trace_service.path")
     def path(
         self,
         project_id: UUID,
@@ -208,6 +240,7 @@ class FlowTraceService:
 
     # ----------------------------------------------------------------- pinning (D4, INV-7)
 
+    @traced("flow_trace_service.pin")
     def pin(
         self, project_id: UUID, snapshot_id: UUID, run_id: UUID | None, query: TraceQuery
     ) -> dict[str, Any]:

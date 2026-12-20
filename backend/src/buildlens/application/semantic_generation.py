@@ -35,6 +35,7 @@ from buildlens.application.semantic_prompt import (
     prompt_data,
 )
 from buildlens.application.semantic_validation import ValidationResult, validate
+from buildlens.application.tracing import traced
 from buildlens.domain.semantic import SemanticCatalogRun, SemanticEntity
 from buildlens.domain.semantic_generation import (
     PROMPT_VERSION,
@@ -477,6 +478,7 @@ class SemanticGenerationService:
 
     # ----------------------------------------------------------------- plan (§4.4.1, §11.1)
 
+    @traced("semantic_generation.plan")
     def plan(self, project_id: UUID, snapshot_id: UUID, selection: PlanSelection) -> GenerationPlan:
         if selection.mode == "generate" and not self._settings.enabled:
             raise GenerationDisabledError("Semantic generation is not enabled.")
@@ -690,6 +692,7 @@ class SemanticGenerationService:
 
     # ----------------------------------------------------------------- execution (T0–T4)
 
+    @traced("semantic_generation.execute")
     def execute(
         self, project_id: UUID, snapshot_id: UUID, plan_id: UUID, plan_digest: str, confirm: bool
     ) -> GenerationRun:
@@ -761,6 +764,7 @@ class SemanticGenerationService:
         finally:
             await generator.close()
 
+    @traced("semantic_generation._generate")
     async def _generate(
         self,
         run: GenerationRun,

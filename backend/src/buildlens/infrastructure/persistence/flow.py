@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, insert, select
+from sqlalchemy import func, insert, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from buildlens.application.flow import FlowConflictError, FlowIntegrityError, FlowStore
@@ -658,9 +659,16 @@ class SqlAlchemyFlowStore(FlowStore):
 
     # ----------------------------------------------------------------- trace inputs (Milestone C)
 
-    def graph(self, run_id: UUID) -> tuple[dict[str, FlowNode], list[FlowEdge]]:
+    def graph(
+        self, run_id: UUID, *, budget: Callable[[], float] | None = None
+    ) -> tuple[dict[str, FlowNode], list[FlowEdge]]:
         """Every node and edge of a run, for the trace engine's per-run cache."""
         with self._session_factory() as session:
+            if budget:
+                session.execute(
+                    text("SELECT set_config('statement_timeout', :value, true)"),
+                    {"value": f"{max(1, int(budget() * 1000))}ms"},
+                )
             nodes = {
                 r.node_key: _node(r)
                 for r in session.scalars(
@@ -677,6 +685,8 @@ class SqlAlchemyFlowStore(FlowStore):
                     .order_by(FlowEdgeRecord.edge_key)
                 )
             ]
+            if budget:
+                budget()
         return nodes, edges
 
     def scopes(
@@ -784,6 +794,8 @@ class SqlAlchemyFlowStore(FlowStore):
         node_keys: list[str],
         edge_keys: list[str],
         expected: dict[str, str] | None = None,
+        *,
+        budget: Callable[[], float] | None = None,
     ) -> list[str]:
         """Failures (empty when every element, evidence item and cited row verifies).
 
@@ -791,6 +803,11 @@ class SqlAlchemyFlowStore(FlowStore):
         element that differs from them fails (the cache must equal the database)."""
         failures: list[str] = []
         with self._session_factory() as session:
+            if budget:
+                session.execute(
+                    text("SELECT set_config('statement_timeout', :value, true)"),
+                    {"value": f"{max(1, int(budget() * 1000))}ms"},
+                )
             nodes = (
                 session.scalars(
                     select(FlowNodeRecord).where(
@@ -824,14 +841,28 @@ class SqlAlchemyFlowStore(FlowStore):
                 if expected and expected.get(e.edge_key, e.edge_digest) != e.edge_digest:
                     failures.append(f"CACHE_DIFFERS:{e.edge_key}")
                 cited.update(e.evidence)
-            failures += self._verify_evidence(session, run, cited)
+            failures += self._verify_evidence(session, run, cited, budget=budget)
         return failures
 
     def _verify_evidence(
-        self, session: Session, run: FlowRun, digests: set[str], bulk: bool = False
+        self,
+        session: Session,
+        run: FlowRun,
+        digests: set[str],
+        bulk: bool = False,
+        *,
+        budget: Callable[[], float] | None = None,
     ) -> list[str]:
         """Re-verify evidence items and every row they cite. ``bulk`` (full integrity) preloads
         the cited flow evidence run's rows once instead of one lookup per citation."""
+        from buildlens.application.tools import ToolError, active_scope
+
+        admitted = active_scope.get()
+        if admitted is not None and (
+            admitted.project != run.project_id
+            or run.project_version_id not in (admitted.snapshot, *admitted.snapshots)
+        ):
+            raise ToolError("NESTED_FLOW_PROOF_SCOPE_DENIED", "denied")
         failures: list[str] = []
         if not digests:
             return failures
@@ -853,12 +884,15 @@ class SqlAlchemyFlowStore(FlowStore):
                 }
             )
         verified: dict[str, bool] = {}  # one check per distinct cited row within this call
+        owned_artifacts: set[UUID] = set()
         facts: dict[tuple[str, str], list[Any]] = {}
         if bulk:
             facts[("preloaded", str(run.flow_evidence_run_id))] = [
                 self._preload(session, run.flow_evidence_run_id)
             ]
         for d in sorted(digests):
+            if budget:
+                budget()
             r = items.get(d)
             if r is None:
                 failures.append(f"EVIDENCE_MISSING:{d[:12]}")
@@ -868,6 +902,34 @@ class SqlAlchemyFlowStore(FlowStore):
                 failures.append(f"EVIDENCE_DIGEST_MISMATCH:{d[:12]}")
                 continue
             for ref in item.refs:
+                if admitted is not None:
+                    table, ids = ref.get("table"), dict(ref.get("ids") or {})
+                    expected_run = (
+                        run.architecture_run_id
+                        if table in {"architecture_nodes", "architecture_edges"}
+                        else run.flow_evidence_run_id
+                    )
+                    if table != "import_references" and str(ids.get("run")) != str(expected_run):
+                        failures.append("CITED_ROW_AUTHORITY_MISMATCH")
+                        continue
+                    artifact_id = (
+                        UUID(str(ids["artifact_analysis"]))
+                        if ids.get("artifact_analysis")
+                        else None
+                    )
+                    if artifact_id is not None and artifact_id not in owned_artifacts:
+                        owned = session.scalar(
+                            select(ArtifactAnalysisRecord.id).where(
+                                ArtifactAnalysisRecord.id == artifact_id,
+                                ArtifactAnalysisRecord.project_version_id == run.project_version_id,
+                                ArtifactAnalysisRecord.structural_analysis_id
+                                == run.structural_analysis_id,
+                            )
+                        )
+                        if owned is None:
+                            failures.append("CITED_ARTIFACT_AUTHORITY_MISMATCH")
+                            continue
+                        owned_artifacts.add(artifact_id)
                 memo = json.dumps(ref, sort_keys=True, default=str)
                 if memo not in verified:
                     verified[memo] = self._row_verifies(session, ref, facts)
@@ -1014,16 +1076,20 @@ class SqlAlchemyFlowStore(FlowStore):
                 == expected
             )
         if table in {"flow_framework_facts", "flow_module_facts"}:
+            from buildlens.application.tools import active_scope
+
             run_id = UUID(ids["run"])
-            if (table, ids["run"]) not in facts:
-                facts[(table, ids["run"])] = list(
-                    self._evidence.framework_facts(run_id)
+            locator = str(ids["locator"]) if active_scope.get() is not None else None
+            fact_key = (table, ids["run"] + ("|" + locator if locator is not None else ""))
+            if fact_key not in facts:
+                facts[fact_key] = list(
+                    self._evidence.framework_facts(run_id, locator)
                     if table == "flow_framework_facts"
-                    else self._evidence.module_facts(run_id)
+                    else self._evidence.module_facts(run_id, locator)
                 )
             return any(
                 f.locator == ids["locator"] and fact_row_digest(f) == expected
-                for f in facts[(table, ids["run"])]
+                for f in facts[fact_key]
             )
         return False
 

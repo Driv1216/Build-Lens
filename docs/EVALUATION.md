@@ -1,5 +1,13 @@
 # Native RAG evaluation
 
+## Investigator evaluation status on 6 December 2026
+
+Stages 19–20 implementation and local verification are complete, and founder acceptance of the delivered scope is recorded. The eight synthetic Investigator cases exercised the expected six scoped conditional findings and two required abstentions; these are self-authored assertions. Three transformation regressions exist, but independent reviewer sealing and technical re-review remain open. The live-provider Investigator/ReAct comparison and independent blind judgments have not run, so live quality remains inconclusive. The campaign requires separate authorization.
+
+See [Investigator evaluation and review status](INVESTIGATIONS.md#evaluation-and-review-status) and the [implementation report](STAGES19_20_IMPLEMENTATION_REPORT.md) for the separate gates, frozen corpus, usage receipts and comparison limits. The Stage 11 and Stage 12 records below retain their original dates, scope and verdicts.
+
+## Stage 11 retained evaluation
+
 Stage 11 evaluates the production retrieval, context and Ask services from the local CLI.
 It adds no HTTP routes, frontend, database tables, migrations, LLM judge or external evaluation
 framework. All three variants execute sequentially with the existing worker ownership and locks:

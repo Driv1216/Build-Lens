@@ -47,6 +47,7 @@ class ProjectRecord(Base):
 
 class ProjectVersionRecord(Base):
     __tablename__ = "project_versions"
+    __table_args__ = (UniqueConstraint("project_id", "id", name="uq_plan_snapshot_owner"),)
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     project_id: Mapped[UUID] = mapped_column(
@@ -2094,6 +2095,7 @@ class ArchitectureRunRecord(Base):
 class ArchitectureNodeRecord(Base):
     __tablename__ = "architecture_nodes"
     __table_args__ = (
+        Index("ix_architecture_tool_locator", "architecture_run_id", "locator"),
         _architecture_owner(),
         UniqueConstraint("architecture_run_id", "ordinal", name="uq_architecture_nodes_ordinal"),
         ForeignKeyConstraint(
@@ -2158,6 +2160,8 @@ class ArchitectureEdgeRecord(Base):
         ),
         CheckConstraint("count > 0", name="ck_architecture_edges_count"),
         CheckConstraint(f"edge_digest {_ARCH_DIGEST}", name="ck_architecture_edges_digest"),
+        Index("ix_architecture_agenda_source", "architecture_run_id", "source_key", "ordinal"),
+        Index("ix_architecture_agenda_target", "architecture_run_id", "target_key", "ordinal"),
         Index("ix_architecture_edges_source", "architecture_run_id", "source_key"),
         Index("ix_architecture_edges_target", "architecture_run_id", "target_key"),
     )
@@ -2635,6 +2639,9 @@ class FlowDisplayTextRecord(Base):
 class FlowFrameworkFactRecord(Base):
     __tablename__ = "flow_framework_facts"
     __table_args__ = (
+        Index(
+            "ix_flow_framework_facts_proof_locator", "flow_evidence_run_id", "locator", "ordinal"
+        ),
         ForeignKeyConstraint(
             ["flow_evidence_run_id"],
             ["flow_evidence_runs.id"],
@@ -2677,6 +2684,7 @@ Base.metadata.tables["project_versions"].append_constraint(
 class FlowModuleFactRecord(Base):
     __tablename__ = "flow_module_facts"
     __table_args__ = (
+        Index("ix_flow_module_facts_proof_locator", "flow_evidence_run_id", "locator", "ordinal"),
         ForeignKeyConstraint(
             ["flow_evidence_run_id"],
             ["flow_evidence_runs.id"],
@@ -2797,6 +2805,7 @@ class FlowEvidenceItemRecord(Base):
 class FlowNodeRecord(Base):
     __tablename__ = "flow_nodes"
     __table_args__ = (
+        Index("ix_flow_tool_locator", "flow_run_id", "locator"),
         ForeignKeyConstraint(
             ["flow_run_id"], ["flow_runs.id"], ondelete="CASCADE", name="fk_flow_nodes_run"
         ),
@@ -2828,6 +2837,8 @@ class FlowEdgeRecord(Base):
             name="ck_flow_edges_family",
         ),
         CheckConstraint(f"edge_digest {_FLOW_DIGEST}", name="ck_flow_edges_digest"),
+        Index("ix_flow_agenda_source", "flow_run_id", "source_key", "ordinal"),
+        Index("ix_flow_agenda_target", "flow_run_id", "target_key", "ordinal"),
         Index("ix_flow_edges_source", "flow_run_id", "source_key"),
         Index("ix_flow_edges_target", "flow_run_id", "target_key"),
     )
@@ -3094,3 +3105,172 @@ class ImpactReportRecord(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     payload: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
+
+
+class EngineeringPlanRecord(Base):
+    __tablename__ = "engineering_plans"
+
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    state: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class EngineeringRevisionRecord(Base):
+    __tablename__ = "engineering_plan_revisions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "plan_id"],
+            ["engineering_plans.project_id", "engineering_plans.id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "snapshot_id"],
+            ["project_versions.project_id", "project_versions.id"],
+        ),
+    )
+
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    plan_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    snapshot_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    payload_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class EngineeringApprovalRecord(Base):
+    __tablename__ = "engineering_plan_approvals"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "plan_id", "revision_id"],
+            [
+                "engineering_plan_revisions.project_id",
+                "engineering_plan_revisions.plan_id",
+                "engineering_plan_revisions.id",
+            ],
+            ondelete="CASCADE",
+        ),
+    )
+
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    plan_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    revision_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    revision_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class ToolReceiptRecord(Base):
+    __tablename__ = "native_tool_receipts"
+    __table_args__ = (
+        Index("ix_native_tool_receipts_scope", "project_id", "snapshot_id"),
+        ForeignKeyConstraint(
+            ["project_id", "snapshot_id"],
+            ["project_versions.project_id", "project_versions.id"],
+        ),
+    )
+
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    snapshot_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+
+
+class NativePolicyDecisionRecord(Base):
+    __tablename__ = "native_policy_decisions"
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class InvestigationRecord(Base):
+    __tablename__ = "investigations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "snapshot_id"], ["project_versions.project_id", "project_versions.id"]
+        ),
+    )
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    snapshot_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    state: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class InvestigationLeaseRecord(Base):
+    __tablename__ = "investigation_leases"
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    run_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    fence: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class InvestigationEventRecord(Base):
+    __tablename__ = "investigation_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "run_id"],
+            ["investigations.project_id", "investigations.id"],
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("project_id", "run_id", "request_id", name="uq_investigation_request"),
+    )
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    sequence: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    request_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class InvestigationPreviewRecord(Base):
+    __tablename__ = "investigation_previews"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "run_id"],
+            ["investigations.project_id", "investigations.id"],
+            ondelete="CASCADE",
+        ),
+    )
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+
+
+class InvestigationDiagnosticRecord(Base):
+    __tablename__ = "investigation_diagnostics"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "run_id"],
+            ["investigations.project_id", "investigations.id"],
+            ondelete="CASCADE",
+        ),
+    )
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)

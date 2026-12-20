@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from buildlens.application.impact_architecture import compare_dependencies
 from buildlens.application.impact_properties import argument_problem, compare_syntax, hypothetical
 from buildlens.application.source_ports import SourceRead, SourceReadError
+from buildlens.application.tracing import traced
 from buildlens.domain.architecture_rules import RuleSet
 from buildlens.domain.eligibility import exclusion_reason
 from buildlens.domain.impact import (
@@ -498,6 +499,7 @@ class ImpactService:
             "property_comparison": property_comparison,
         }
 
+    @traced("impact.prepare")
     def prepare(
         self, project: UUID, request: PrepareRequest, deadline: Deadline | None = None
     ) -> dict[str, Any]:
@@ -561,6 +563,7 @@ class ImpactService:
             "status": "partial" if gaps or (request.seal_flow and not seal) else "complete",
         }
 
+    @traced("impact.analyze")
     def analyze(
         self, project: UUID, request: AnalysisRequest, deadline: Deadline | None = None
     ) -> dict[str, Any]:

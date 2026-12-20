@@ -9,6 +9,7 @@ description = "BuildLens Phase 2 Stage 12 framework laboratory"
 readme = {text = "BuildLens Phase 2 Stage 12 framework laboratory.", content-type = "text/markdown"}
 requires-python = ">=3.11"
 dependencies = [
+  "cryptography==50.0.1",
   "pyyaml>=6.0.2,<7",
   "alembic>=1.14,<2",
   "fastapi>=0.115,<1",
@@ -23,6 +24,9 @@ dependencies = [
   "tree-sitter-typescript==0.23.2",
   "typer>=0.15,<1",
   "uvicorn[standard]>=0.32,<1",
+  "langgraph==1.2.25",
+  "langgraph-checkpoint==4.3.0",
+  "langgraph-checkpoint-postgres==3.2.1",
 ]
 
 [project.optional-dependencies]
@@ -49,6 +53,14 @@ reranking = [
 generation = [
   "google-genai==2.25.0",
   "openai==2.37.0",
+]
+# Milestone G Stage 35: governed integrations. The MCP SDK supplies the 2026-07-28 version
+# registry and types; HTTPX2 carries guarded REST and MCP traffic; jsonschema validates tool
+# schemas (supported dialects only, remote references refused).
+integrations = [
+  "mcp==2.4.0",
+  "httpx2==2.16.0",
+  "jsonschema==4.26.0",
 ]
 lab-langchain = [
   "langchain==1.4.7",
@@ -133,6 +145,12 @@ follow_imports = "skip"
 
 [[tool.mypy.overrides]]
 module = ["openai", "openai.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Milestone G optional `integrations` extra (absent from core and dev installs).
+module = ["mcp", "mcp.*", "mcp_types", "mcp_types.*", "jsonschema", "jsonschema.*",
+          "referencing", "referencing.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

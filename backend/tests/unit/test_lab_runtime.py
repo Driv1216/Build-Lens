@@ -487,6 +487,15 @@ FRAMEWORKS = (
 )
 
 
+LANGGRAPH_RUNTIME_MODULES = frozenset(
+    {
+        "application/agent_runtime.py",
+        "infrastructure/runtime_checkpoints.py",
+        "infrastructure/runtime_serde.py",
+    }
+)
+
+
 def _imports(path: Path) -> set[str]:
     tree = ast.parse(path.read_text())
     names: set[str] = set()
@@ -504,7 +513,10 @@ def test_frameworks_are_imported_only_inside_worker_packages() -> None:
         relative = path.relative_to(SRC).as_posix()
         if relative.startswith("infrastructure/lab/workers/"):
             continue
-        if _imports(path) & set(FRAMEWORKS):
+        found = _imports(path) & set(FRAMEWORKS)
+        if relative in LANGGRAPH_RUNTIME_MODULES:
+            found.discard("langgraph")
+        if found:
             offenders.append(relative)
     assert offenders == []
 

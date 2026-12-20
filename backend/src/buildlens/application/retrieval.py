@@ -26,6 +26,7 @@ from buildlens.application.processing import (
     ProcessingConflictError,
     ProcessingService,
 )
+from buildlens.application.tracing import traced
 from buildlens.domain.embeddings import EmbeddingRun, EmbeddingVector
 from buildlens.domain.processing import Chunk, ProcessingRun
 from buildlens.domain.retrieval import (
@@ -110,8 +111,19 @@ class RetrievalService:
         query: str,
         top_k: int = 10,
         filters: RetrievalFilters | None = None,
+        *,
+        deadline: float | None = None,
     ) -> RetrievalResult:
-        return self._search(project_id, snapshot_id, mode, query, top_k, filters, max_top_k=50)
+        return self._search(
+            project_id,
+            snapshot_id,
+            mode,
+            query,
+            top_k,
+            filters,
+            max_top_k=50,
+            parent_deadline=deadline,
+        )
 
     def context_candidates(
         self,
@@ -120,6 +132,8 @@ class RetrievalService:
         mode: RetrievalMode,
         query: str,
         filters: RetrievalFilters | None = None,
+        *,
+        deadline: float | None = None,
     ) -> RetrievalResult:
         """Return the shared Stage 8 ranking at the bounded Stage 9 depth."""
         return self._search(
@@ -130,8 +144,10 @@ class RetrievalService:
             CANDIDATE_DEPTH,
             filters,
             max_top_k=CANDIDATE_DEPTH,
+            parent_deadline=deadline,
         )
 
+    @traced("retrieval._search")
     def _search(
         self,
         project_id: UUID,
@@ -142,12 +158,13 @@ class RetrievalService:
         filters: RetrievalFilters | None,
         *,
         max_top_k: int,
+        parent_deadline: float | None = None,
     ) -> RetrievalResult:
         selected_query = self._validate(
             mode, query, top_k, filters or RetrievalFilters(), max_top_k=max_top_k
         )
         selected_filters = filters or RetrievalFilters()
-        deadline = time.monotonic() + self._timeout
+        deadline = min(parent_deadline or float("inf"), time.monotonic() + self._timeout)
         run: EmbeddingRun | None = None
         query_vector: tuple[float, ...] | None = None
         locked = False
@@ -161,6 +178,13 @@ class RetrievalService:
                 self._check_deadline(deadline)
                 remaining = max(0.001, deadline - time.monotonic())
                 bounded_query = getattr(self._runtime.provider, "embed_query_with_timeout", None)
+                from buildlens.application.tools import ToolError, active_work
+
+                work = active_work.get()
+                if work is not None and work.ledger is not None:
+                    if not callable(bounded_query):
+                        raise ToolError("BOUNDED_QUERY_EMBEDDING_UNAVAILABLE")
+                    work.charge(worker_launches=1)
                 vector = (
                     cast(Any, bounded_query)(selected_query, remaining)
                     if callable(bounded_query)

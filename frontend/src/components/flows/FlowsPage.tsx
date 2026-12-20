@@ -80,7 +80,7 @@ export function FlowsPage() {
 
   return <main className="explore-shell">
     <p className="eyebrow">Phase 3 · Stage 15 · Flow tracing</p>
-    <h1 className="lab-title">Flow traces</h1>
+    <h1 className="lab-title">Flow traces</h1><p className="note">Reachability is conditional on the modeled paths. <Link to={`/claims?project=${projectId}&snapshot=${snapshotId}`}>Check a claim</Link></p>
     <p className="subtitle">Bounded walks over the verified flow model. Each step keeps four verdicts apart: how the call resolves (L1), static reachability (L2), the structural path condition (L3, not an execution) and feasibility in a sound fragment (L4). Every element is re-verified on each request.</p>
     <div className="lab-scope card">
       <label>Project
@@ -88,7 +88,7 @@ export function FlowsPage() {
           {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </label>
-      <p className="note">{scopeLabel} · snapshot <code>{snapshotId || 'none'}</code> · <Link to="/">Back to projects</Link> · <Link to={`/architecture?project=${projectId}&snapshot=${snapshotId}`}>Architecture</Link> · <Link to={`/impact?project=${projectId}&snapshot=${snapshotId}&entity=${entry}`}>Impact</Link></p>
+      <p className="note">{scopeLabel} · snapshot <code>{snapshotId || 'none'}</code> · <Link to="/investigate">Investigate →</Link> <Link to="/">Back to projects</Link> · <Link to={`/architecture?project=${projectId}&snapshot=${snapshotId}`}>Architecture</Link> · <Link to={`/impact?project=${projectId}&snapshot=${snapshotId}&entity=${entry}`}>Impact</Link></p>
     </div>
     {error && <p className="error" role="alert">{error}</p>}
     {status && !ready && <p className="error" role="alert">{status.freshness === 'none'

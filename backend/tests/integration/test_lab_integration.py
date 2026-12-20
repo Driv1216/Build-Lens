@@ -99,10 +99,32 @@ def test_every_pipeline_builds_queries_and_is_verified(lab: dict[str, Any]) -> N
         seen[pipeline] = result
     # Production evidence is untouched by a full lab session.
     assert _fingerprint(lab["engine"]) == before
-    # No framework module was imported by the API (parent) process.
+    # No lab framework module was imported by the API (parent) process. The core
+    # Milestone E LangGraph runtime (langgraph + its transitive langchain_core,
+    # langchain_protocol, langgraph_sdk) is a documented parent dependency; the
+    # lab-only distributions and worker handler packages must stay in workers.
     import sys
 
-    assert not [m for m in sys.modules if m.startswith(("langchain", "llama_index", "langgraph"))]
+    lab_only = {
+        "langchain",
+        "langchain_classic",
+        "langchain_community",
+        "langchain_text_splitters",
+        "langchain_postgres",
+        "langchain_google_genai",
+        "llama_index",
+    }
+    assert not sorted(lab_only & {name.split(".")[0] for name in sys.modules})
+    assert not [
+        name
+        for name in sys.modules
+        if name.startswith(
+            (
+                "buildlens.infrastructure.lab.workers.langchain",
+                "buildlens.infrastructure.lab.workers.llamaindex",
+            )
+        )
+    ]
     # Agent answer cites only evidence it read; offline model is marked mechanics-only.
     agent = seen["langchain.agent"]
     assert agent["answer"]["buildlens_validation"]["valid"]

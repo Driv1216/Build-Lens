@@ -1,0 +1,91 @@
+"""Checkpoint-qualified candidate search without semantic regeneration."""
+
+from uuid import UUID
+
+from buildlens.application.builds import BuildService
+from buildlens.application.tools import ToolError, Work
+from buildlens.domain.build_workspace import Checkpoint, CheckpointIndex, File
+
+
+class CandidateQueries:
+    def __init__(self, builds: BuildService) -> None:
+        self.builds = builds
+
+    def checkpoint(self, project: UUID, run: UUID, expected: str, work: Work) -> Checkpoint:
+        state = self.builds.store.get(project, run)
+        if state.checkpoint != expected:
+            raise ToolError("BUILD_CHECKPOINT_CHANGED", "conflict")
+        return self.builds.checkpoints(run).open(expected, work)
+
+    def index(self, project: UUID, run: UUID, expected: str, work: Work) -> CheckpointIndex:
+        state = self.builds.store.get(project, run)
+        if state.checkpoint != expected:
+            raise ToolError("BUILD_CHECKPOINT_CHANGED", "conflict")
+        return self.builds.checkpoints(run).index(expected, work)
+
+    def read(self, project: UUID, run: UUID, expected: str, path: str, work: Work) -> File:
+        state = self.builds.store.get(project, run)
+        if state.checkpoint != expected:
+            raise ToolError("BUILD_CHECKPOINT_CHANGED", "conflict")
+        return self.builds.checkpoints(run).read(expected, path, work)
+
+    def search(
+        self,
+        project: UUID,
+        run: UUID,
+        expected: str,
+        query: str,
+        work: Work,
+        *,
+        after: str = "",
+        limit: int = 25,
+        max_files: int = 100,
+    ) -> dict[str, object]:
+        if not 1 <= len(query) <= 256 or not 1 <= limit <= 100 or not 1 <= max_files <= 100:
+            raise ToolError("BUILD_SEARCH_ARGUMENT_INVALID", "invalid")
+        checkpoint = self.index(project, run, expected, work)
+        page = self.builds.checkpoints(run).page(expected, after, max_files, work)
+        found: list[dict[str, object]] = []
+        inspected = 0
+        unsearchable = 0
+        last = after
+        complete = not any(path > max(page, default=after) for path in checkpoint.files)
+        for path, file in sorted(page.items()):
+            if path <= after:
+                continue
+            if inspected == max_files or len(found) == limit:
+                complete = False
+                break
+            work.remaining()
+            inspected += 1
+            last = path
+            try:
+                text = file.content.decode("utf-8")
+            except UnicodeDecodeError:
+                unsearchable += 1
+                continue
+            if "\0" in text:
+                unsearchable += 1
+                continue
+            position = text.find(query)
+            if position >= 0:
+                # One hit per file keeps continuation stable and bounded.
+                found.append(
+                    {
+                        "path": path,
+                        "blob": file.fingerprint,
+                        "line": text.count("\n", 0, position) + 1,
+                        "column": position - text.rfind("\n", 0, position),
+                    }
+                )
+        return {
+            "checkpoint": checkpoint.fingerprint,
+            "matches": found,
+            "next": last if not complete else None,
+            "complete": complete,
+            "files_inspected": inspected,
+            "bytes_loaded": sum(len(file.content) for file in page.values()),
+            "unsearchable_files": unsearchable,
+            "coverage": "partial" if unsearchable else "searched_text",
+            "kind": "literal_text",
+        }

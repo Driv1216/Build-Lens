@@ -51,6 +51,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allowed_hosts=["localhost", "127.0.0.1", "testserver"],
     )
 
+    from buildlens.api.trace_capture import PRIVATE_PREFIXES
+
+    def external_private(path: str) -> bool:
+        parts = path.strip("/").split("/")
+        return path.startswith("/api/v1/integrations/") or (
+            parts[:3] == ["api", "v1", "projects"] and len(parts) > 4
+            and parts[4] in PRIVATE_PREFIXES
+        )
+
     @app.middleware("http")
     async def local_mutation_guard(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
@@ -68,7 +77,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         }
                     },
                 )
-                if request.url.path.rstrip("/").endswith("/ask"):
+                if request.url.path.rstrip("/").endswith("/ask") or external_private(
+                    request.url.path
+                ):
                     rejected.headers["Cache-Control"] = "no-store"
                 return rejected
             if (
@@ -102,6 +113,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "/lab/loader-diff",
                     )
                 )
+                or "/media" in request.url.path
+                or "/observability" in request.url.path
+                or "/knowledge" in request.url.path
+                or "/plans" in request.url.path
+                or "/builds" in request.url.path
+                or "/build-sessions" in request.url.path
+                or "/runtime/workflows" in request.url.path
+                or "/investigations" in request.url.path.split("/api/v1/projects/")[-1]
+                or request.url.path.rstrip("/").endswith("/tools/invoke")
+                or external_private(request.url.path)
             ) and request.headers.get("content-type", "").split(";", 1)[
                 0
             ].strip().lower() != "application/json":
@@ -114,11 +135,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         }
                     },
                 )
-                if request.url.path.rstrip("/").endswith("/ask"):
+                if request.url.path.rstrip("/").endswith("/ask") or external_private(
+                    request.url.path
+                ):
                     rejected.headers["Cache-Control"] = "no-store"
                 return rejected
         result = await call_next(request)
-        if request.url.path.rstrip("/").endswith("/ask"):
+        if (
+            request.url.path.rstrip("/").endswith("/ask")
+            or "/media" in request.url.path
+            or "/observability" in request.url.path
+            or "/knowledge" in request.url.path
+            or "/plans" in request.url.path
+            or "/builds" in request.url.path
+            or "/build-sessions" in request.url.path
+            or "/runtime/workflows" in request.url.path
+            or "/investigations" in request.url.path
+            or "/tools" in request.url.path
+            or external_private(request.url.path)
+        ):
             result.headers["Cache-Control"] = "no-store"
         return result
 
@@ -130,6 +165,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     register_errors(app)
 
+    from buildlens.api.observability_routes import router as observability_router
+    from buildlens.api.trace_capture import Capture
+
+    if active_settings.observability_enabled:
+        app.add_middleware(Capture)
+    from buildlens.api.media_routes import router as media_router
+
+    app.include_router(media_router)
+    app.include_router(observability_router)
     app.include_router(projects_router)
     app.include_router(snapshots_router)
     app.include_router(structural_router)
@@ -147,6 +191,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from buildlens.api.impact_routes import router as impact_router
 
     app.include_router(impact_router)
+    from buildlens.api.investigation_routes import router as investigation_router
+    from buildlens.api.planning_routes import plans as plan_router
+    from buildlens.api.planning_routes import tools as tools_router
+
+    app.include_router(investigation_router)
+    from buildlens.api.knowledge_routes import router as knowledge_router
+
+    app.include_router(knowledge_router)
+    app.include_router(plan_router)
+    app.include_router(tools_router)
+    from buildlens.api.build_routes import router as build_router
+
+    app.include_router(build_router)
+    from buildlens.api.build_completion_routes import router as build_completion_router
+
+    app.include_router(build_completion_router)
+    from buildlens.api.build_sessions import router as build_session_router
+
+    app.include_router(build_session_router)
+    from buildlens.api.external_routes import callbacks as external_callbacks
+    from buildlens.api.external_routes import router as external_router
+
+    app.include_router(external_router)
+    app.include_router(external_callbacks)
+    from buildlens.api.skills_routes import router as skills_router
+
+    app.include_router(skills_router)
+    from buildlens.api.reviews_routes import router as reviews_router
+
+    app.include_router(reviews_router)
+    from buildlens.api.runtime_routes import router as workflow_router
+
+    app.include_router(workflow_router)
     app.include_router(generation_router)
     app.include_router(generation_runtime_router)
     app.include_router(embedding_router)

@@ -1115,6 +1115,14 @@ class SqlAlchemyArchitectureStore:
     def verify_evidence(
         self, run: ArchitectureRun, links: Sequence[EvidenceLink]
     ) -> dict[EvidenceLink, str]:
+        from buildlens.infrastructure.persistence.scope_guards import proof_scope
+
+        with proof_scope(run.project_id, run.snapshot_id):
+            return self._verify_evidence_scoped(run, links)
+
+    def _verify_evidence_scoped(
+        self, run: ArchitectureRun, links: Sequence[EvidenceLink]
+    ) -> dict[EvidenceLink, str]:
         results: dict[EvidenceLink, str] = {}
         catalog = [link for link in links if link.source == "catalog"]
         if catalog:
@@ -1158,6 +1166,9 @@ class SqlAlchemyArchitectureStore:
 
     def _cited_rows(self, refs: Sequence[Row]) -> dict[tuple[str, str], tuple[str, str]]:
         """(table, id) -> (row digest, locator), recomputed with the builder's normalisers."""
+        from buildlens.application.tools import active_scope
+        from buildlens.infrastructure.persistence.scope_guards import confined
+
         wanted: dict[str, set[UUID]] = defaultdict(set)
         for ref in refs:
             if ref.get("id"):
@@ -1166,7 +1177,15 @@ class SqlAlchemyArchitectureStore:
         with self._session_factory() as session:
             if wanted.get("artifacts"):
                 for record in session.scalars(
-                    select(ArtifactRecord).where(ArtifactRecord.id.in_(wanted["artifacts"]))
+                    select(ArtifactRecord)
+                    .where(ArtifactRecord.id.in_(wanted["artifacts"]))
+                    .where(
+                        True
+                        if active_scope.get() is None
+                        else ArtifactRecord.id.in_(
+                            confined(select(ArtifactRecord.id), ArtifactRecord)
+                        )
+                    )
                 ):
                     row = _artifact_inventory_row(record)
                     values[("artifacts", str(record.id))] = (
@@ -1184,6 +1203,13 @@ class SqlAlchemyArchitectureStore:
                         SymbolRecord, SymbolRecord.id == ImportReferenceRecord.owner_symbol_id
                     )
                     .where(ImportReferenceRecord.id.in_(wanted["import_references"]))
+                    .where(
+                        True
+                        if active_scope.get() is None
+                        else ImportReferenceRecord.id.in_(
+                            confined(select(ImportReferenceRecord.id), ImportReferenceRecord)
+                        )
+                    )
                 ):
                     values[("import_references", str(record.id))] = (
                         import_row_digest(_import_row(record), owner_kind),
@@ -1205,6 +1231,13 @@ class SqlAlchemyArchitectureStore:
                         ArtifactAnalysisRecord.id == ArchitectureLiteralRecord.artifact_analysis_id,
                     )
                     .where(ArchitectureLiteralRecord.id.in_(wanted["architecture_literals"]))
+                    .where(
+                        ArchitectureLiteralRecord.id.in_(
+                            confined(
+                                select(ArchitectureLiteralRecord.id), ArchitectureLiteralRecord
+                            )
+                        )
+                    )
                 ):
                     values[("architecture_literals", str(record.id))] = (
                         literal_row_digest(_literal_row(record, extraction)),
@@ -1218,6 +1251,13 @@ class SqlAlchemyArchitectureStore:
                         ArtifactAnalysisRecord.id == ArtifactExtractionRecord.artifact_analysis_id,
                     )
                     .where(ArtifactExtractionRecord.id.in_(wanted["artifact_extractions"]))
+                    .where(
+                        True
+                        if active_scope.get() is None
+                        else ArtifactExtractionRecord.id.in_(
+                            confined(select(ArtifactExtractionRecord.id), ArtifactExtractionRecord)
+                        )
+                    )
                 ):
                     values[("artifact_extractions", str(extraction.id))] = (
                         extraction_row_digest(_extraction_row(extraction)),
@@ -1231,6 +1271,11 @@ class SqlAlchemyArchitectureStore:
                         ArtifactProcessingRecord.id == ChunkRecord.artifact_processing_id,
                     )
                     .where(ChunkRecord.id.in_(wanted["chunks"]))
+                    .where(
+                        True
+                        if active_scope.get() is None
+                        else ChunkRecord.id.in_(confined(select(ChunkRecord.id), ChunkRecord))
+                    )
                 ):
                     values[("chunks", str(chunk.id))] = (
                         chunk_row_digest(_chunk_row(chunk)),
@@ -1244,6 +1289,13 @@ class SqlAlchemyArchitectureStore:
                         ArtifactAnalysisRecord.id == ExportReferenceRecord.artifact_analysis_id,
                     )
                     .where(ExportReferenceRecord.id.in_(wanted["export_references"]))
+                    .where(
+                        True
+                        if active_scope.get() is None
+                        else ExportReferenceRecord.id.in_(
+                            confined(select(ExportReferenceRecord.id), ExportReferenceRecord)
+                        )
+                    )
                 ):
                     values[("export_references", str(record.id))] = (
                         export_row_digest(_export_row(record)),

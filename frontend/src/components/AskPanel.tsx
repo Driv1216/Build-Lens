@@ -104,7 +104,7 @@ function AskScope({ projectId, snapshotId, invalidation }: Props) {
   const ready = Boolean(generation?.configured) && (!semantic || Boolean(embedding?.search_available)) &&
     (ranking === 'retrieval_order' || Boolean(reranker?.available))
   return <section className="structural-panel ask-panel">
-    <h3>Ask BuildLens</h3>
+    <h3>Ask BuildLens</h3><p className="note">Citations identify context. <a href={`/claims?project=${projectId}&snapshot=${snapshotId}`}>Assess the evidence or ask with project memory</a></p>
     <p className="note">Your question and selected source evidence are sent to {generation ? `${generation.provider} (${generation.model_id})` : 'the selected provider'}. Answers are returned only with validated evidence IDs.</p>
     {!generation && !error && <p role="status">Checking Ask configuration…</p>}
     {generation && !generation.configured && <p className="note">{generation.guidance}</p>}

@@ -5,6 +5,12 @@
 **Version:** 1.0  
 **Purpose:** Define what BuildLens is, why it exists, how it should be engineered, how it should evolve, and how AI coding agents are permitted to contribute to its development.
 
+**Delivery status, 2026-12-17:** The delivered Milestone C implementation and critical VM/integration verification are done and explicitly owner accepted. Frozen evaluation and independent technical review remain deferred; optional live-model quality evaluation requires separate authorization. Earlier Stages 19–20 acceptance remains unchanged. See [current state](CURRENT_STATE.md) and the [Milestone C implementation/acceptance record](docs/MILESTONE_C_IMPLEMENTATION.md) for scope and remaining work.
+
+**Milestone D · Stages 26–28 · COMPLETE by owner direction.** The delivered scope covers
+claim assessment, project and decision memory, and Explain My AI. See the
+[closure record and remaining work](docs/MILESTONE_D_IMPLEMENTATION.md).
+
 ---
 
 # 1. Executive Summary

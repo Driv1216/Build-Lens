@@ -12,6 +12,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Protocol, TypeVar
 
+from buildlens.application.tracing import observe
+
 
 class Observer(Protocol):
     def record(self, stage: str, value: object) -> None: ...
@@ -23,6 +25,7 @@ T = TypeVar("T")
 
 
 def emit(stage: str, value: object) -> None:
+    observe(stage, value)
     observer = _observer.get()
     if observer is not None:
         try:

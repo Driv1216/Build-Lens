@@ -6,23 +6,43 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from buildlens import __version__
 from buildlens.cli.architecture import app as architecture_app
+from buildlens.cli.build import app as build_app
 from buildlens.cli.evaluation import app as evaluation_app
+from buildlens.cli.external_cli import app as integrations_app
 from buildlens.cli.flow import app as flow_app
 from buildlens.cli.impact import app as impact_app
+from buildlens.cli.investigate import app as investigate_app
+from buildlens.cli.knowledge import app as knowledge_app
 from buildlens.cli.lab import app as lab_app
+from buildlens.cli.observability import app as observe_app
+from buildlens.cli.planning import app as plan_app
+from buildlens.cli.planning import tools as tools_app
+from buildlens.cli.reviews_cli import app as review_app
+from buildlens.cli.runtime import app as runtime_app
 from buildlens.cli.semantic import app as semantic_app
+from buildlens.cli.skills_cli import app as skills_app
 from buildlens.core.config import get_settings
 from buildlens.infrastructure.embeddings.model_cache import download_snapshot
 from buildlens.infrastructure.persistence.database import create_database_engine
 from buildlens.infrastructure.reranking.model_cache import download_snapshot as download_reranker
 
 app = typer.Typer(add_completion=False, help="BuildLens command-line interface.")
+app.add_typer(observe_app, name="observe")
 app.add_typer(evaluation_app, name="eval")
 app.add_typer(lab_app, name="lab")
 app.add_typer(semantic_app, name="semantic")
 app.add_typer(architecture_app, name="architecture")
+app.add_typer(knowledge_app, name="knowledge")
+app.add_typer(build_app, name="build")
+app.add_typer(runtime_app, name="runtime")
 app.add_typer(flow_app, name="flow")
 app.add_typer(impact_app, name="impact")
+app.add_typer(plan_app, name="plan")
+app.add_typer(investigate_app, name="investigate")
+app.add_typer(tools_app, name="tools")
+app.add_typer(integrations_app, name="integrations")
+app.add_typer(skills_app, name="skills")
+app.add_typer(review_app, name="review")
 embeddings_app = typer.Typer(help="Manage the pinned local embedding model.")
 app.add_typer(embeddings_app, name="embeddings")
 reranking_app = typer.Typer(help="Manage the pinned local cross-encoder reranker.")

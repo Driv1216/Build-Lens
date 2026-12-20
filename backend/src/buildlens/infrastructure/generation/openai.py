@@ -20,6 +20,7 @@ from buildlens.application.ask import (
 )
 from buildlens.application.grounded_prompt import OUTPUT_SCHEMA, OUTPUT_VERSION, SYSTEM_INSTRUCTIONS
 from buildlens.application.observation import generation_settings, provider_reported_settings
+from buildlens.application.tracing import metered, traced
 from buildlens.domain.ask import (
     GenerationPolicy,
     GenerationResponse,
@@ -132,6 +133,7 @@ class OpenAIProvider:
             ADAPTER_VERSION,
         )
 
+    @traced("openai.generate")
     async def generate(
         self, prompt: GroundedPrompt, policy: GenerationPolicy, deadline: float
     ) -> GenerationResponse:
@@ -183,6 +185,7 @@ class OpenAIProvider:
         ):
             state = "refused"
         usage = getattr(result, "usage", None)
+        metered("openai", result, usage)
         return GenerationResponse(
             getattr(result, "output_text", "") or "",
             "refused"

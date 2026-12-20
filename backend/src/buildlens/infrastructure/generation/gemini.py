@@ -19,6 +19,7 @@ from buildlens.application.ask import (
 )
 from buildlens.application.grounded_prompt import OUTPUT_SCHEMA, OUTPUT_VERSION, SYSTEM_INSTRUCTIONS
 from buildlens.application.observation import generation_settings, provider_reported_settings
+from buildlens.application.tracing import metered, traced
 from buildlens.domain.ask import (
     GenerationPolicy,
     GenerationResponse,
@@ -133,6 +134,7 @@ class GeminiProvider:
             _digest(prepared), input_tokens, COUNTING_METHOD, True, MODEL_ID, ADAPTER_VERSION
         )
 
+    @traced("gemini.generate")
     async def generate(
         self, prompt: GroundedPrompt, policy: GenerationPolicy, deadline: float
     ) -> GenerationResponse:
@@ -191,6 +193,7 @@ class GeminiProvider:
             part.text for part in parts if isinstance(getattr(part, "text", None), str)
         )
         usage = getattr(result, "usage_metadata", None)
+        metered("gemini", result, usage)
         candidate_tokens = getattr(usage, "candidates_token_count", None) if usage else None
         thought_tokens = getattr(usage, "thoughts_token_count", None) if usage else None
         output_tokens = (
