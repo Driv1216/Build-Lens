@@ -175,23 +175,33 @@ def connection(project: UUID, connection_id: UUID, api: str = API) -> None:
 
 
 @app.command()
-def authorize(
-    project: UUID, connection_id: UUID, expected_revision: int, api: str = API
-) -> None:
+def authorize(project: UUID, connection_id: UUID, expected_revision: int, api: str = API) -> None:
     """Terminal-only: start OAuth (PKCE S256); open the printed URL in your own browser."""
-    output(call(api, _project(project, f"/connections/{connection_id}/authorize"),
-                {"expected_revision": expected_revision}))
+    output(
+        call(
+            api,
+            _project(project, f"/connections/{connection_id}/authorize"),
+            {"expected_revision": expected_revision},
+        )
+    )
 
 
 @app.command()
 def discover(
-    project: UUID, connection_id: UUID, expected_revision: int,
-    request_id: UUID | None = None, api: str = API,
+    project: UUID,
+    connection_id: UUID,
+    expected_revision: int,
+    request_id: UUID | None = None,
+    api: str = API,
 ) -> None:
     """Verify subjects and screen the remote catalog (new entries are quarantined)."""
-    output(call(api, _project(project, f"/connections/{connection_id}/discover"),
-                {"request_id": str(request_id or uuid4()),
-                 "expected_revision": expected_revision}))
+    output(
+        call(
+            api,
+            _project(project, f"/connections/{connection_id}/discover"),
+            {"request_id": str(request_id or uuid4()), "expected_revision": expected_revision},
+        )
+    )
 
 
 @app.command()
@@ -201,25 +211,40 @@ def catalog(project: UUID, connection_id: UUID, api: str = API) -> None:
 
 @app.command("review-catalog")
 def review_catalog(
-    project: UUID, connection_id: UUID, payload: Path, confirm_digest: str | None = None,
+    project: UUID,
+    connection_id: UUID,
+    payload: Path,
+    confirm_digest: str | None = None,
     api: str = API,
 ) -> None:
     """Terminal-only: approve or reject exact catalog entry digests."""
     body = _payload(payload, CatalogReview)
     _confirm(body, confirm_digest)
-    output(call(api, _project(project, f"/connections/{connection_id}/catalog/review"),
-                body.model_dump(mode="json")))
+    output(
+        call(
+            api,
+            _project(project, f"/connections/{connection_id}/catalog/review"),
+            body.model_dump(mode="json"),
+        )
+    )
 
 
 @app.command()
 def revoke(
-    project: UUID, connection_id: UUID, expected_revision: int,
-    request_id: UUID | None = None, api: str = API,
+    project: UUID,
+    connection_id: UUID,
+    expected_revision: int,
+    request_id: UUID | None = None,
+    api: str = API,
 ) -> None:
     """Fence calls, invalidate the catalog, disable refresh and delete local credentials."""
-    output(call(api, _project(project, f"/connections/{connection_id}/revoke"),
-                {"request_id": str(request_id or uuid4()),
-                 "expected_revision": expected_revision}))
+    output(
+        call(
+            api,
+            _project(project, f"/connections/{connection_id}/revoke"),
+            {"request_id": str(request_id or uuid4()), "expected_revision": expected_revision},
+        )
+    )
 
 
 @app.command("ci-propose")
@@ -235,14 +260,24 @@ def ci_profiles(project: UUID, api: str = API) -> None:
 
 @app.command("ci-approve")
 def ci_approve(
-    project: UUID, profile: UUID, profile_digest: str, expected_revision: int,
-    request_id: UUID | None = None, api: str = API,
+    project: UUID,
+    profile: UUID,
+    profile_digest: str,
+    expected_revision: int,
+    request_id: UUID | None = None,
+    api: str = API,
 ) -> None:
     """Terminal-only: approve the exact CI execution profile digest."""
-    body = CIApprove(request_id=request_id or uuid4(), profile_digest=profile_digest,
-                     expected_revision=expected_revision)
-    output(call(api, _project(project, f"/ci-profiles/{profile}/approve"),
-                body.model_dump(mode="json")))
+    body = CIApprove(
+        request_id=request_id or uuid4(),
+        profile_digest=profile_digest,
+        expected_revision=expected_revision,
+    )
+    output(
+        call(
+            api, _project(project, f"/ci-profiles/{profile}/approve"), body.model_dump(mode="json")
+        )
+    )
 
 
 @app.command()
@@ -264,19 +299,31 @@ def approve(
     current = call(api, _project(project, f"/external/previews/{preview_id}"))
     if not isinstance(current, dict) or current.get("digest") != preview_digest:
         raise typer.BadParameter("The preview digest does not match the current preview.")
-    output(call(api, _project(project, f"/external/previews/{preview_id}/approve"),
-                {"request_id": str(request_id or uuid4()), "preview_digest": preview_digest}))
+    output(
+        call(
+            api,
+            _project(project, f"/external/previews/{preview_id}/approve"),
+            {"request_id": str(request_id or uuid4()), "preview_digest": preview_digest},
+        )
+    )
 
 
 @app.command()
 def reconcile(
-    project: UUID, attempt: UUID, expected_revision: int,
-    request_id: UUID | None = None, api: str = API,
+    project: UUID,
+    attempt: UUID,
+    expected_revision: int,
+    request_id: UUID | None = None,
+    api: str = API,
 ) -> None:
     """Reconcile an attempt whose delivery is unknown through a separately governed read."""
-    output(call(api, _project(project, f"/external/attempts/{attempt}/reconcile"),
-                {"request_id": str(request_id or uuid4()),
-                 "expected_revision": expected_revision}))
+    output(
+        call(
+            api,
+            _project(project, f"/external/attempts/{attempt}/reconcile"),
+            {"request_id": str(request_id or uuid4()), "expected_revision": expected_revision},
+        )
+    )
 
 
 @app.command("attempt")

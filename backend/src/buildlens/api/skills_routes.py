@@ -70,8 +70,11 @@ def _service(request: Request) -> SkillService:
 def _http(error: ExternalError) -> HTTPException:
     return HTTPException(
         STATUS.get(error.kind, 409),
-        {"code": error.code, "kind": error.kind,
-         "message": error.code.replace("_", " ").capitalize()},
+        {
+            "code": error.code,
+            "kind": error.kind,
+            "message": error.code.replace("_", " ").capitalize(),
+        },
     )
 
 
@@ -127,8 +130,10 @@ async def _terminal_body(request: Request, project: UUID, schema: type[B]) -> tu
         actor = terminal(request, project, gate=SKILLS)
     except HTTPException as error:
         detail = error.detail
-        if error.status_code == 403 and isinstance(detail, dict) and (
-            detail.get("kind") == "terminal_auth_required"
+        if (
+            error.status_code == 403
+            and isinstance(detail, dict)
+            and (detail.get("kind") == "terminal_auth_required")
         ):
             body = _parse(raw, schema)
             detail["code"] = "SKILL_TERMINAL_AUTH_REQUIRED"
@@ -168,7 +173,9 @@ async def list_skills(
 
 @router.get("/skills/versions/{version}")
 async def get_version(
-    request: Request, project: UUID, version: UUID,
+    request: Request,
+    project: UUID,
+    version: UUID,
     file: str | None = Query(default=None, max_length=512),
 ) -> Json:
     _paired(request, project, recovery=True)
@@ -199,7 +206,11 @@ async def open_upload(request: Request, project: UUID) -> Json:
     body, actor = await _paired_body(request, project, UploadOpen)
     return await _call(
         _service(request).open_session(
-            project, actor, body.request_id, body.expected_total_bytes, body.expected_digest,
+            project,
+            actor,
+            body.request_id,
+            body.expected_total_bytes,
+            body.expected_digest,
             body.publisher_claim,
         )
     )
@@ -210,7 +221,12 @@ async def upload_chunk(request: Request, project: UUID, session: UUID) -> Json:
     body, actor = await _paired_body(request, project, UploadChunk, limit=_CHUNK_BODY_LIMIT)
     return await _call(
         _service(request).append_chunk(
-            project, actor, session, body.request_id, body.offset, body.data,
+            project,
+            actor,
+            session,
+            body.request_id,
+            body.offset,
+            body.data,
             body.expected_revision,
         )
     )
@@ -231,7 +247,11 @@ async def import_github(request: Request, project: UUID) -> Json:
     body, actor = await _paired_body(request, project, GithubImport)
     return await _call(
         _service(request).import_github(
-            project, actor, body.request_id, body.root, tuple(body.attempts),
+            project,
+            actor,
+            body.request_id,
+            body.root,
+            tuple(body.attempts),
             body.publisher_claim,
         )
     )
@@ -255,8 +275,14 @@ async def trust_version(request: Request, project: UUID, version: UUID) -> Json:
     body, actor = await _terminal_body(request, project, Trust)
     return await _call(
         _service(request).trust(
-            project, actor, version, body.request_id, body.decision, body.closure_digest,
-            body.expected_revision, body.note,
+            project,
+            actor,
+            version,
+            body.request_id,
+            body.decision,
+            body.closure_digest,
+            body.expected_revision,
+            body.note,
         )
     )
 
@@ -266,8 +292,13 @@ async def revoke_version(request: Request, project: UUID, version: UUID) -> Json
     body, actor = await _terminal_body(request, project, Revoke)
     return await _call(
         _service(request).revoke(
-            project, actor, version, body.request_id, body.closure_digest,
-            body.expected_revision, body.note,
+            project,
+            actor,
+            version,
+            body.request_id,
+            body.closure_digest,
+            body.expected_revision,
+            body.note,
         )
     )
 
@@ -281,8 +312,15 @@ async def create_run(request: Request, project: UUID) -> Json:
     plan = (body.plan.plan, body.plan.revision, body.plan.strategy) if body.plan else None
     return await _call(
         _service(request).create_run(
-            project, actor, body.request_id, body.version, body.closure_digest, body.snapshot,
-            tuple(body.snapshots), dict(body.inputs), plan,
+            project,
+            actor,
+            body.request_id,
+            body.version,
+            body.closure_digest,
+            body.snapshot,
+            tuple(body.snapshots),
+            dict(body.inputs),
+            plan,
         )
     )
 

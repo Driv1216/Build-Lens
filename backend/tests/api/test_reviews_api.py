@@ -25,7 +25,7 @@ def _settings(
             build_enabled=False,
             knowledge_enabled=False,
             observability_enabled=True,
-            build_operator_token=token,  # type: ignore[arg-type]
+            build_operator_token=token,
         ),
         token,
     )
@@ -51,9 +51,7 @@ def test_reviews_only_pairing_stays_isolated_and_openapi_complete() -> None:
     settings, token = _settings(reviews=True, external=False, skills=False)
     app = create_app(settings)
     schema = app.openapi()
-    review_paths = [
-        p for p in schema["paths"] if "/reviews" in p or "/review-policies" in p
-    ]
+    review_paths = [p for p in schema["paths"] if "/reviews" in p or "/review-policies" in p]
     assert len(review_paths) == 19
 
     project = str(uuid4())

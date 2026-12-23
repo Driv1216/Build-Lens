@@ -84,9 +84,7 @@ class FileQuarantine:
             index: dict[str, dict[str, Any]] = {}
             for path, data in contents.items():
                 name = bytes_digest(path.encode("utf-8"))
-                descriptor = os.open(
-                    staging / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
-                )
+                descriptor = os.open(staging / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(descriptor, "wb") as handle:
                     handle.write(data)
                 index[path] = {"file": name, "digest": bytes_digest(data), "bytes": len(data)}
@@ -177,14 +175,18 @@ class DispatcherOperations:
         if tool in RESERVED_TOOLS:
             raise skill_error("denial", "SKILL_TOOL_RESERVED")
         scope = Scope(
-            project, snapshot, "api", snapshots, "skill_run", run_id=run, fence=fence,
+            project,
+            snapshot,
+            "api",
+            snapshots,
+            "skill_run",
+            run_id=run,
+            fence=fence,
             checkpoint=checkpoint,
         )
         return cast(
             Result,
-            self._runtime().dispatcher.invoke(
-                scope, tool, arguments, Work(monotonic() + seconds)
-            ),
+            self._runtime().dispatcher.invoke(scope, tool, arguments, Work(monotonic() + seconds)),
         )
 
     def list_files(
@@ -194,13 +196,16 @@ class DispatcherOperations:
         result = cast(
             Result,
             self._runtime().dispatcher.invoke(
-                scope, "list_files", {"prefix": prefix, "after": after, "limit": limit},
+                scope,
+                "list_files",
+                {"prefix": prefix, "after": after, "limit": limit},
                 Work(monotonic() + 8),
             ),
         )
         if result.receipt.outcome != "completed" or result.data is None:
-            raise skill_error("unavailable", "SKILL_PROJECT_LISTING_" + (
-                result.receipt.code or "UNAVAILABLE"))
+            raise skill_error(
+                "unavailable", "SKILL_PROJECT_LISTING_" + (result.receipt.code or "UNAVAILABLE")
+            )
         items = result.data.get("items")
         rows = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
         following = result.data.get("next")
@@ -216,7 +221,8 @@ class DispatcherOperations:
             result = cast(
                 Result,
                 self._runtime().dispatcher.invoke(
-                    scope, "read_file",
+                    scope,
+                    "read_file",
                     {"locator": locator, "start_line": start, "lines": _READ_WINDOW},
                     Work(monotonic() + 8),
                 ),
@@ -288,9 +294,7 @@ class SkillLinks:
         )
         return binding, obligations
 
-    async def inspect(
-        self, project: UUID, kind: str, record: Mapping[str, UUID]
-    ) -> LinkInspection:
+    async def inspect(self, project: UUID, kind: str, record: Mapping[str, UUID]) -> LinkInspection:
         if kind == "external":
             return await self._external(project, record["attempt"])
         try:
@@ -321,8 +325,11 @@ class SkillLinks:
                 outcome="satisfied" if ready else "unavailable",
                 code="BUILD_" + build.status.upper(),
                 reference=f"build:{record['run']}",
-                observed={"status": build.status, "checkpoint": build.checkpoint,
-                          "generation": build.generation},
+                observed={
+                    "status": build.status,
+                    "checkpoint": build.checkpoint,
+                    "generation": build.generation,
+                },
             )
         if kind == "verification":
             from buildlens.infrastructure.persistence.build_verification import (
@@ -335,13 +342,16 @@ class SkillLinks:
             report = session.report
             if session.status != "complete" or report is None:
                 return LinkInspection(
-                    outcome="unavailable", code="VERIFICATION_NOT_COMPLETE",
+                    outcome="unavailable",
+                    code="VERIFICATION_NOT_COMPLETE",
                     reference=f"verification:{record['run']}:{record['session']}",
                     observed={"status": session.status},
                 )
             outcome: Literal["satisfied", "failed", "unavailable"] = (
-                "satisfied" if report.status == "verified"
-                else "failed" if report.status == "failed"
+                "satisfied"
+                if report.status == "verified"
+                else "failed"
+                if report.status == "failed"
                 else "unavailable"
             )
             return LinkInspection(
@@ -362,7 +372,8 @@ class SkillLinks:
             report = state.report
             if report is None:
                 return LinkInspection(
-                    outcome="unavailable", code="INVESTIGATION_REPORT_NOT_READY",
+                    outcome="unavailable",
+                    code="INVESTIGATION_REPORT_NOT_READY",
                     reference=f"investigation:{record['run']}",
                     observed={"status": state.status},
                 )
@@ -374,8 +385,12 @@ class SkillLinks:
                 outcome="satisfied" if intact and state.status == "completed" else "unavailable",
                 code="INVESTIGATION_" + ("INTACT" if intact else "INTEGRITY_FAILED"),
                 reference=f"investigation:{record['run']}",
-                observed={"status": state.status, "integrity": "intact" if intact else "failed",
-                          "report_status": report.status, "contract": "investigation.v1"},
+                observed={
+                    "status": state.status,
+                    "integrity": "intact" if intact else "failed",
+                    "report_status": report.status,
+                    "contract": "investigation.v1",
+                },
             )
         raise skill_error("unsupported_contract", "SKILL_LINK_KIND_UNKNOWN")
 
@@ -392,12 +407,17 @@ class SkillLinks:
         complete = state == "succeeded" and outcome == "complete"
         return LinkInspection(
             outcome="satisfied" if complete else "unavailable",
-            code="EXTERNAL_" + str(state or "unknown").upper()
+            code="EXTERNAL_"
+            + str(state or "unknown").upper()
             + ("" if complete else "_" + str(outcome or "unobserved").upper()),
             reference=f"external:{attempt}",
-            observed={"state": state, "outcome": outcome, "operation": view.get("operation"),
-                      "result_digest": view.get("result_digest"),
-                      "remote_ids": view.get("remote_ids", {})},
+            observed={
+                "state": state,
+                "outcome": outcome,
+                "operation": view.get("operation"),
+                "result_digest": view.get("result_digest"),
+                "remote_ids": view.get("remote_ids", {}),
+            },
             remote_observation=True,
         )
 
@@ -486,4 +506,3 @@ def skills_runtime(state: Any) -> SkillsRuntime:
             box.append(build_skills_runtime(state))
         runtime: SkillsRuntime = box[0]
         return runtime
-

@@ -106,6 +106,8 @@ markers = [
 [tool.ruff]
 target-version = "py311"
 line-length = 100
+# Guest sources are bound by digest into the qualified VM image: never reformat them here.
+extend-exclude = ["runner/guest"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
@@ -155,4 +157,11 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = ["bm25s", "bm25s.*", "psutil", "psutil.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Stage 12 laboratory frameworks live only in the lab extras.
+module = ["langchain.*", "langchain_core.*", "langchain_classic.*", "langchain_community.*",
+          "langchain_text_splitters.*", "langchain_google_genai.*", "langchain", "langchain_core",
+          "llama_index.*", "langgraph.prebuilt.*", "tree_sitter_language_pack.*"]
 ignore_missing_imports = true

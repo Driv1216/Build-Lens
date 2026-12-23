@@ -27,7 +27,8 @@ def _directory(value: str) -> str:
 
 
 SafeDirectory = Annotated[
-    str, Field(min_length=1, max_length=512, pattern=r"^[A-Za-z0-9._/-]+$"),
+    str,
+    Field(min_length=1, max_length=512, pattern=r"^[A-Za-z0-9._/-]+$"),
     AfterValidator(_directory),
 ]
 CHUNK_TEXT_LIMIT = -(-SKILL_IMPORT_BUDGET.chunk_bytes // 3) * 4
@@ -110,4 +111,3 @@ class Advance(Body):
 class Cancel(Body):
     request_id: UUID
     expected_revision: int = Field(ge=1)
-

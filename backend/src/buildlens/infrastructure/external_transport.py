@@ -106,12 +106,16 @@ def address_allowed(value: str, *, loopback_fixture: bool = False) -> bool:
         or address.is_multicast
         or address.is_reserved
         or address.is_unspecified
-        or (isinstance(address, ipaddress.IPv4Address) and (
-            address in _CGNAT or address in _BENCHMARK
-        ))
-        or (isinstance(address, ipaddress.IPv6Address) and (
-            address.is_site_local or address.sixtofour is not None or address.teredo is not None
-        ))
+        or (
+            isinstance(address, ipaddress.IPv4Address)
+            and (address in _CGNAT or address in _BENCHMARK)
+        )
+        or (
+            isinstance(address, ipaddress.IPv6Address)
+            and (
+                address.is_site_local or address.sixtofour is not None or address.teredo is not None
+            )
+        )
         or not address.is_global
     )
 
@@ -202,7 +206,8 @@ class GuardedTransport(httpx2.AsyncBaseTransport):
             header_names=names,
             body_digest=hashlib.sha256(body).hexdigest(),
             connection=permit.connection,
-            credential_generation=binding.credential.generation if binding.credential
+            credential_generation=binding.credential.generation
+            if binding.credential
             else permit.credential_generation,
         )
         try:
@@ -218,14 +223,14 @@ class GuardedTransport(httpx2.AsyncBaseTransport):
             self.refused += 1
             raise TransportFailure("before_send", "DESTINATION_NOT_PUBLIC")
         pinned = allowed[0]
-        headers = [(key, value) for key, value in request.headers.raw
-                   if key.lower() != b"host"]
+        headers = [(key, value) for key, value in request.headers.raw if key.lower() != b"host"]
         headers.append((b"host", host.encode("ascii")))
         if binding.credential is not None:
             header = (binding.credential_header or "authorization").encode("ascii")
             secret = binding.credential.value.get_secret_value()
             value = (
-                "Basic " + _basic(secret) if binding.credential_scheme == "basic"
+                "Basic " + _basic(secret)
+                if binding.credential_scheme == "basic"
                 else "Bearer " + secret
             )
             headers.append((header, value.encode("latin-1")))
@@ -249,13 +254,23 @@ class GuardedTransport(httpx2.AsyncBaseTransport):
         self.physical_sends += 1
         try:
             response = await self._inner.handle_async_request(physical_request)
-        except (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout,
-                httpx2.UnsupportedProtocol, httpx2.ProxyError):
+        except (
+            httpx2.ConnectError,
+            httpx2.ConnectTimeout,
+            httpx2.PoolTimeout,
+            httpx2.UnsupportedProtocol,
+            httpx2.ProxyError,
+        ):
             raise TransportFailure("before_send", "CONNECT_FAILED") from None
         except (httpx2.WriteError, httpx2.WriteTimeout):
             raise TransportFailure("after_send", "WRITE_INTERRUPTED") from None
-        except (httpx2.ReadError, httpx2.ReadTimeout, httpx2.RemoteProtocolError,
-                httpx2.LocalProtocolError, httpx2.TransportError):
+        except (
+            httpx2.ReadError,
+            httpx2.ReadTimeout,
+            httpx2.RemoteProtocolError,
+            httpx2.LocalProtocolError,
+            httpx2.TransportError,
+        ):
             raise TransportFailure("after_send", "RESPONSE_INTERRUPTED") from None
         assert isinstance(response, httpx2.Response)
         return response
@@ -366,8 +381,11 @@ async def _bounded_body(
     if encoding not in {"identity", "gzip", "deflate", ""}:
         raise TransportFailure("after_send", "RESPONSE_ENCODING_UNSUPPORTED")
     decoder = (
-        zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == "gzip"
-        else zlib.decompressobj() if encoding == "deflate" else None
+        zlib.decompressobj(16 + zlib.MAX_WBITS)
+        if encoding == "gzip"
+        else zlib.decompressobj()
+        if encoding == "deflate"
+        else None
     )
     compressed = 0
     output = bytearray()
@@ -397,8 +415,13 @@ async def _bounded_body(
         raise TransportFailure("after_send", "RESPONSE_DEADLINE") from None
     except zlib.error:
         raise TransportFailure("after_send", "RESPONSE_DECODING_FAILED") from None
-    except (httpx2.ReadError, httpx2.ReadTimeout, httpx2.RemoteProtocolError,
-            httpx2.StreamError, httpx2.TransportError):
+    except (
+        httpx2.ReadError,
+        httpx2.ReadTimeout,
+        httpx2.RemoteProtocolError,
+        httpx2.StreamError,
+        httpx2.TransportError,
+    ):
         raise TransportFailure("after_send", "RESPONSE_INTERRUPTED") from None
     return bytes(output)
 
@@ -413,7 +436,9 @@ class GuardedSender:
 
     @asynccontextmanager
     async def bound(
-        self, permit: TransportPermit, credential: SecretMaterial | None,
+        self,
+        permit: TransportPermit,
+        credential: SecretMaterial | None,
         envelope: ExternalRequestEnvelope,
     ) -> AsyncIterator[None]:
         """Bind a permit for an SDK client mounted over the same guarded transport."""

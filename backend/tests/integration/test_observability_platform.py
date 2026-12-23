@@ -1,4 +1,5 @@
 """Disposable PostgreSQL only. The LangSmith transport is replaced before any dispatch."""
+
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,15 +30,28 @@ Context = tuple[UUID, SimpleNamespace]
 @pytest.fixture
 def context(pg_engine: Engine) -> Context:
     project = uuid4()
-    settings = Settings(database_url=pg_engine.url.render_as_string(hide_password=False),
-                        observability_enabled=True, build_enabled=False, knowledge_enabled=False,
-                        build_operator_token="t"*40, langsmith_export_enabled=True,
-                        langsmith_metadata_projects={str(project)}, langsmith_api_key="test-only",
-                        langsmith_workspace=str(uuid4()), langsmith_project="isolated")
+    settings = Settings(
+        database_url=pg_engine.url.render_as_string(hide_password=False),
+        observability_enabled=True,
+        build_enabled=False,
+        knowledge_enabled=False,
+        build_operator_token="t" * 40,
+        langsmith_export_enabled=True,
+        langsmith_metadata_projects={str(project)},
+        langsmith_api_key="test-only",
+        langsmith_workspace=str(uuid4()),
+        langsmith_project="isolated",
+    )
     factory = sessionmaker(pg_engine)
     with factory.begin() as session:
-        session.add(ProjectRecord(id=project, name="Observatory", root_path="/test-observatory",
-                                  updated_at=datetime.now(UTC)))
+        session.add(
+            ProjectRecord(
+                id=project,
+                name="Observatory",
+                root_path="/test-observatory",
+                updated_at=datetime.now(UTC),
+            )
+        )
     return project, SimpleNamespace(session_factory=factory, settings=settings)
 
 
@@ -69,14 +83,19 @@ def test_project_fences_promotion_execution_and_blinded_review(context: Context)
                 ),
             )
         )
-        request = Promote(incident=incident, good=bad, name="physical_stop",
-                          rubric="a"*64, cluster="runtime")
+        request = Promote(
+            incident=incident, good=bad, name="physical_stop", rubric="a" * 64, cluster="runtime"
+        )
         with pytest.raises(ToolError, match="REGRESSION_CONTROLS"):
             store.promote(request)
         request.good = good
         dataset = UUID(store.promote(request)["dataset"])
-        plan = Register(dataset=dataset, arms=[Arm(name="failure"), Arm(name="control")],
-                        cutoff=50, environment="e"*64)
+        plan = Register(
+            dataset=dataset,
+            arms=[Arm(name="failure"), Arm(name="control")],
+            cutoff=50,
+            environment="e" * 64,
+        )
         run = store.register(plan)
         assert store.register(plan) == run
         before = store.get(db.EXPERIMENTS, run).fingerprint
@@ -87,9 +106,15 @@ def test_project_fences_promotion_execution_and_blinded_review(context: Context)
         store = Failures(session, project)
         packet = store.packet(UUID(first["id"]))
         assert not {"arm", "score", "oracle"}.intersection(packet)
-        assessment = Assessment(trial=UUID(first["id"]), packet=packet["packet"], reviewer="A",
-                                decision="abstain", source="human", evidence=[packet["packet"]],
-                                rationale="The receipt is missing.")
+        assessment = Assessment(
+            trial=UUID(first["id"]),
+            packet=packet["packet"],
+            reviewer="A",
+            decision="abstain",
+            source="human",
+            evidence=[packet["packet"]],
+            rationale="The receipt is missing.",
+        )
         store.assess(assessment)
         with pytest.raises(ToolError, match="STALE_ASSESSMENT"):
             store.assess(assessment)
@@ -117,11 +142,17 @@ def test_export_timeout_never_blindly_retries(
     with state.session_factory.begin() as session:
         store = Failures(session, project)
         source = retain(store, "reserved")
-        req = Preview(source=source, purpose="trace", workspace_reviewed=True,
-                      automations_reviewed=True, retention_and_cost_reviewed=True)
+        req = Preview(
+            source=source,
+            purpose="trace",
+            workspace_reviewed=True,
+            automations_reviewed=True,
+            retention_and_cost_reviewed=True,
+        )
         with pytest.raises(ToolError):
-            langsmith_delivery.preview(store, state.settings.model_copy(
-                update={"langsmith_metadata_projects": set()}), req)
+            langsmith_delivery.preview(
+                store, state.settings.model_copy(update={"langsmith_metadata_projects": set()}), req
+            )
         proposal = langsmith_delivery.preview(store, state.settings, req)
     command = Dispatch(export=UUID(proposal["id"]), digest=proposal["digest"], action="send")
     with pytest.raises(ToolError):
@@ -145,8 +176,11 @@ def test_paired_session_cannot_cross_project_or_enable_build(context: Context) -
     path = f"/api/v1/projects/{project}/observability"
     with TestClient(create_app(state.settings)) as client:
         assert client.get(path + "/records/traces").status_code == 401
-        pair = client.post("/api/v1/build-sessions/pair", json={"project": str(project)},
-                           headers={"Authorization": "Bearer " + "t"*40})
+        pair = client.post(
+            "/api/v1/build-sessions/pair",
+            json={"project": str(project)},
+            headers={"Authorization": "Bearer " + "t" * 40},
+        )
         activated = client.post(
             "/api/v1/build-sessions/activate", json={"code": pair.json()["code"]}
         )
@@ -165,7 +199,7 @@ def test_paired_session_cannot_cross_project_or_enable_build(context: Context) -
 
 
 def test_dataset_identity_survives_renaming_and_split_changes_are_rejected(
-    context: Context
+    context: Context,
 ) -> None:
     from buildlens.domain.experiments import Case, Revision
 
@@ -173,10 +207,21 @@ def test_dataset_identity_survives_renaming_and_split_changes_are_rejected(
     with state.session_factory.begin() as session:
         store = Failures(session, project)
         trace = retain(store, "reserved")
-        example = Case(name="first", traces={"control":trace}, cluster="c", stratum="s",
-                       oracle=Oracle(outcome="reserved"), provenance="c"*64)
-        revision = Revision(name="baseline",family="investigation",split="development",
-                            rubric="a"*64,cases=[example])
+        example = Case(
+            name="first",
+            traces={"control": trace},
+            cluster="c",
+            stratum="s",
+            oracle=Oracle(outcome="reserved"),
+            provenance="c" * 64,
+        )
+        revision = Revision(
+            name="baseline",
+            family="investigation",
+            split="development",
+            rubric="a" * 64,
+            cases=[example],
+        )
         assert store.revision(revision) == store.revision(revision)
         example.name = "renamed"
         revision.split = "holdout"
@@ -192,12 +237,17 @@ def test_renewal_preserves_unknown_cursor_and_never_resends(
     from buildlens.domain.source import digest
 
     project, state = context
-    monkeypatch.setattr(langsmith_delivery, "exchange", lambda *_: {"result":"unknown"})
+    monkeypatch.setattr(langsmith_delivery, "exchange", lambda *_: {"result": "unknown"})
     with state.session_factory.begin() as session:
         store = Failures(session, project)
         source = retain(store, "reserved")
-        request = Preview(source=source, purpose="trace", workspace_reviewed=True,
-                          automations_reviewed=True, retention_and_cost_reviewed=True)
+        request = Preview(
+            source=source,
+            purpose="trace",
+            workspace_reviewed=True,
+            automations_reviewed=True,
+            retention_and_cost_reviewed=True,
+        )
         proposal = langsmith_delivery.preview(store, state.settings, request)
         assert langsmith_delivery.preview(store, state.settings, request)["id"] == proposal["id"]
     command = Dispatch(export=UUID(proposal["id"]), digest=proposal["digest"], action="approve")
@@ -231,8 +281,11 @@ def test_retention_refuses_a_stale_selection_and_never_removes_pins(context: Con
     with state.session_factory.begin() as session:
         store = Failures(session, project)
         keep, remove = retain(store, "reserved"), retain(store, "released")
-        session.execute(update(db.TRACES).where(db.TRACES.c.project_id == project)
-                        .values(created_at=datetime.now(UTC)-timedelta(days=90)))
+        session.execute(
+            update(db.TRACES)
+            .where(db.TRACES.c.project_id == project)
+            .values(created_at=datetime.now(UTC) - timedelta(days=90))
+        )
         initial = store.retention(30, None)
         store.pin(keep, "test")
         with pytest.raises(ToolError, match="RETENTION_SELECTION_CHANGED"):
@@ -274,26 +327,47 @@ def test_registered_local_judge_is_advisory_and_checks_packet(
     state.reranker_runtime = SimpleNamespace(provider=Local(), lock=Lock())
     state.processing_lock = Lock()
     state.embedding_runtime = SimpleNamespace()
-    result = retrieval_service(state).search(project,snapshot.id,"lexical","subtotal",top_k=1)
+    result = retrieval_service(state).search(project, snapshot.id, "lexical", "subtotal", top_k=1)
     target = str(result.hits[0].chunk.id)
-    example = Case(name="subtotal", cluster="calc", stratum="functions", query="subtotal",
-                   snapshot=snapshot.id, provenance="1"*64, oracle=Oracle(required=[target]))
+    example = Case(
+        name="subtotal",
+        cluster="calc",
+        stratum="functions",
+        query="subtotal",
+        snapshot=snapshot.id,
+        provenance="1" * 64,
+        oracle=Oracle(required=[target]),
+    )
     with state.session_factory.begin() as session:
         store = Failures(session, project)
-        dataset = store.revision(Revision(name="math",family="retrieval",split="calibration",
-                                           rubric="f"*64,cases=[example]))
-        run = store.register(Register(dataset=dataset, arms=[Arm(name="a",mode="lexical")],
-                                      cutoff=1, environment="c"*64,relevance_threshold=0.6))
-        fingerprint = store.get(db.EXPERIMENTS,run).fingerprint
-    trial = UUID(run_one(state,project,run,fingerprint)["id"])
+        dataset = store.revision(
+            Revision(
+                name="math",
+                family="retrieval",
+                split="calibration",
+                rubric="f" * 64,
+                cases=[example],
+            )
+        )
+        run = store.register(
+            Register(
+                dataset=dataset,
+                arms=[Arm(name="a", mode="lexical")],
+                cutoff=1,
+                environment="c" * 64,
+                relevance_threshold=0.6,
+            )
+        )
+        fingerprint = store.get(db.EXPERIMENTS, run).fingerprint
+    trial = UUID(run_one(state, project, run, fingerprint)["id"])
     with state.session_factory.begin() as session:
-        packet = Failures(session,project).packet(trial)
-    with pytest.raises(ToolError,match="REVIEW_BINDING_INVALID"):
-        judge_top(state,project,Judge(trial=trial,packet="b"*64))
-    verdict = judge_top(state,project,Judge(trial=trial,packet=packet["packet"]))
+        packet = Failures(session, project).packet(trial)
+    with pytest.raises(ToolError, match="REVIEW_BINDING_INVALID"):
+        judge_top(state, project, Judge(trial=trial, packet="b" * 64))
+    verdict = judge_top(state, project, Judge(trial=trial, packet=packet["packet"]))
     assert verdict["decision"] == "fail" and verdict["advisory"]
     with state.session_factory.begin() as session:
-        summary = Failures(session,project).analysis(run,verdict["judge"])
+        summary = Failures(session, project).analysis(run, verdict["judge"])
         assert summary["arms"]["a"]["counts"]["pass"] == 1
         assert not summary["calibration"]["eligible_for_advisory_use"]
 
@@ -304,9 +378,15 @@ def test_diagnostic_capacity_preserves_native_evidence_and_other_projects(contex
     project, state = context
     other = uuid4()
     with state.session_factory.begin() as session:
-        session.add(ProjectRecord(id=other, name="Second project", root_path="/other-observatory",
-                                  updated_at=datetime.now(UTC)))
-        first = retain(Failures(session,project),"reserved")
+        session.add(
+            ProjectRecord(
+                id=other,
+                name="Second project",
+                root_path="/other-observatory",
+                updated_at=datetime.now(UTC),
+            )
+        )
+        first = retain(Failures(session, project), "reserved")
     writer = TraceWriter(state.settings.database_url, limit=1)
     try:
         extra = Episode(project)
@@ -315,17 +395,17 @@ def test_diagnostic_capacity_preserves_native_evidence_and_other_projects(contex
         admitted = Episode(other)
         with admitted.activate(), span("http.request"):
             pass
-        writer.submit(project,extra.finish())
-        writer.submit(other,admitted.finish())
+        writer.submit(project, extra.finish())
+        writer.submit(other, admitted.finish())
         writer.queue.join()
         assert writer.capacity_drops == 1 and writer.saved == 1 and not writer.failed
     finally:
         writer.close()
     with state.session_factory.begin() as session:
-        assert Failures(session,project).get(db.TRACES,first)
-        assert Failures(session,other).get(db.TRACES,admitted.id)
+        assert Failures(session, project).get(db.TRACES, first)
+        assert Failures(session, other).get(db.TRACES, admitted.id)
         with pytest.raises(ToolError, match="RECORD_NOT_FOUND"):
-            Failures(session,project).get(db.TRACES,extra.id)
+            Failures(session, project).get(db.TRACES, extra.id)
 
 
 def test_delivered_trace_feedback_is_append_only_and_never_rewrites_native_evidence(
@@ -333,32 +413,50 @@ def test_delivered_trace_feedback_is_append_only_and_never_rewrites_native_evide
 ) -> None:
     project, state = context
     feedback_id = str(uuid4())
-    scores = iter([0.5,0.5,0.9])
+    scores = iter([0.5, 0.5, 0.9])
 
     def exchange(settings: Settings, job: dict[str, Any], action: str) -> dict[str, Any]:
         if action == "feedback":
-            return dict(result="read", feedback=[dict(id=feedback_id, key="groundedness",
-                run=job["call"]["body"]["id"], score=next(scores), authority="external_advisory")])
+            return dict(
+                result="read",
+                feedback=[
+                    dict(
+                        id=feedback_id,
+                        key="groundedness",
+                        run=job["call"]["body"]["id"],
+                        score=next(scores),
+                        authority="external_advisory",
+                    )
+                ],
+            )
         return dict(result="acknowledged")
 
     monkeypatch.setattr(langsmith_delivery, "exchange", exchange)
     with state.session_factory.begin() as session:
         store = Failures(session, project)
-        trace = retain(store,"reserved")
-        before = store.get(db.TRACES,trace).fingerprint
-        record = langsmith_delivery.preview(store,state.settings,Preview(
-            source=trace,purpose="trace",workspace_reviewed=True,
-            automations_reviewed=True,retention_and_cost_reviewed=True))
-    command = Dispatch(export=UUID(record["id"]),digest=record["digest"],action="approve")
-    langsmith_delivery.dispatch(state,project,command)
+        trace = retain(store, "reserved")
+        before = store.get(db.TRACES, trace).fingerprint
+        record = langsmith_delivery.preview(
+            store,
+            state.settings,
+            Preview(
+                source=trace,
+                purpose="trace",
+                workspace_reviewed=True,
+                automations_reviewed=True,
+                retention_and_cost_reviewed=True,
+            ),
+        )
+    command = Dispatch(export=UUID(record["id"]), digest=record["digest"], action="approve")
+    langsmith_delivery.dispatch(state, project, command)
     command.action = "send"
-    delivery = langsmith_delivery.dispatch(state,project,command)
+    delivery = langsmith_delivery.dispatch(state, project, command)
     assert delivery["state"] == "delivered"
     command.cursor = delivery["cursor"]
     command.action = "feedback"
     for _ in range(3):
-        langsmith_delivery.dispatch(state,project,command)
+        langsmith_delivery.dispatch(state, project, command)
     with state.session_factory.begin() as session:
-        store = Failures(session,project)
-        assert store.get(db.TRACES,trace).fingerprint == before
+        store = Failures(session, project)
+        assert store.get(db.TRACES, trace).fingerprint == before
         assert len(session.execute(store.query(db.FEEDBACK)).all()) == 2

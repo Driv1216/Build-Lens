@@ -41,11 +41,13 @@ def _base(name: str, *extra: object) -> Table:
     )
 
 
-def _parent(field: str, table: str, name: str | None = None, **options: object) -> (
-    ForeignKeyConstraint
-):
+def _parent(
+    field: str, table: str, name: str | None = None, **options: object
+) -> ForeignKeyConstraint:
     return ForeignKeyConstraint(
-        ["project_id", field], [table + ".project_id", table + ".id"], name=name,
+        ["project_id", field],
+        [table + ".project_id", table + ".id"],
+        name=name,
         **options,
     )
 
@@ -99,8 +101,9 @@ DEPENDENCIES = Table(
     _parent("version", "skill_versions"),
     _parent("dependency_version", "skill_versions"),
 )
-Index("ix_skill_dependencies_dependency", DEPENDENCIES.c.project_id,
-      DEPENDENCIES.c.dependency_version)
+Index(
+    "ix_skill_dependencies_dependency", DEPENDENCIES.c.project_id, DEPENDENCIES.c.dependency_version
+)
 
 TRUST_EVENTS = _base(
     "skill_trust_events",
@@ -111,10 +114,18 @@ TRUST_EVENTS = _base(
     Column("operator_trust", Text, nullable=False),
     _parent("version", "skill_versions"),
 )
-Index("ix_skill_trust_events_page", TRUST_EVENTS.c.project_id, TRUST_EVENTS.c.created_at,
-      TRUST_EVENTS.c.id)
-Index("ix_skill_trust_events_version", TRUST_EVENTS.c.project_id, TRUST_EVENTS.c.version,
-      TRUST_EVENTS.c.created_at)
+Index(
+    "ix_skill_trust_events_page",
+    TRUST_EVENTS.c.project_id,
+    TRUST_EVENTS.c.created_at,
+    TRUST_EVENTS.c.id,
+)
+Index(
+    "ix_skill_trust_events_version",
+    TRUST_EVENTS.c.project_id,
+    TRUST_EVENTS.c.version,
+    TRUST_EVENTS.c.created_at,
+)
 
 SESSIONS = _base(
     "skill_import_sessions",
@@ -132,8 +143,7 @@ SESSIONS = _base(
     _parent("committed_version", "skill_versions"),
     UniqueConstraint("project_id", "request_id"),
 )
-Index("ix_skill_import_sessions_page", SESSIONS.c.project_id, SESSIONS.c.created_at,
-      SESSIONS.c.id)
+Index("ix_skill_import_sessions_page", SESSIONS.c.project_id, SESSIONS.c.created_at, SESSIONS.c.id)
 
 CHUNKS = Table(
     "skill_import_chunks",
@@ -197,7 +207,8 @@ STEPS = Table(
 )
 Index(
     "ux_skill_run_steps_dispatching",
-    STEPS.c.project_id, STEPS.c.run_id,
+    STEPS.c.project_id,
+    STEPS.c.run_id,
     unique=True,
     postgresql_where=text("status = 'dispatching'"),
 )

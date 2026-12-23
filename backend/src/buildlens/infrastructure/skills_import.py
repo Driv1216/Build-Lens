@@ -87,9 +87,7 @@ def _mapping(loader: _FrontMatterLoader, node: yaml.MappingNode) -> dict[str, An
     return result
 
 
-_FrontMatterLoader.add_constructor(
-    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping
-)
+_FrontMatterLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
 
 _ALLOWED_TAGS: Final = frozenset(
     {
@@ -181,7 +179,7 @@ def split_skill_md(text: str) -> tuple[str, str]:
     lines = normalized.splitlines(keepends=True)
     for index in range(1, len(lines)):
         if lines[index].rstrip("\r\n") == "---":
-            return "".join(lines[1:index]), "".join(lines[index + 1:])
+            return "".join(lines[1:index]), "".join(lines[index + 1 :])
     raise skill_error("invalid", "SKILL_FRONT_MATTER_UNTERMINATED")
 
 
@@ -216,9 +214,7 @@ def load_manifest(data: bytes) -> SkillManifest:
     if len(data) > MAX_MANIFEST_BYTES:
         raise skill_error("exhausted_budget", "SKILL_MANIFEST_TOO_LARGE")
     try:
-        raw = json.loads(
-            data.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_constant
-        )
+        raw = json.loads(data.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_constant)
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         raise skill_error("invalid", "SKILL_MANIFEST_INVALID_JSON") from None
     _depth(raw)
@@ -246,8 +242,11 @@ def _role(path: str, data: bytes, executable: bool) -> FileRole:
         return "manifest"
     head = path.split("/", 1)[0]
     lowered = path.lower()
-    if executable or head in SCRIPT_DIRECTORIES or lowered.endswith(SCRIPT_SUFFIXES) or (
-        data.startswith(b"#!")
+    if (
+        executable
+        or head in SCRIPT_DIRECTORIES
+        or lowered.endswith(SCRIPT_SUFFIXES)
+        or (data.startswith(b"#!"))
     ):
         return "script"
     if head == "references" and lowered.endswith(TEXT_SUFFIXES):
@@ -340,9 +339,7 @@ class SkillPackageInspector:
                 if len(files) >= budget.max_files:
                     raise skill_error("exhausted_budget", "SKILL_ARCHIVE_TOO_MANY_FILES")
                 per_file = (
-                    budget.per_blob_bytes
-                    if _instruction_like(name)
-                    else budget.aggregate_bytes
+                    budget.per_blob_bytes if _instruction_like(name) else budget.aggregate_bytes
                 )
                 ratio_cap = budget.expansion_ratio * max(info.compress_size, _RATIO_FLOOR)
                 content = bytearray()
@@ -376,9 +373,7 @@ class SkillPackageInspector:
 
     # ------------------------------------------------------------------ GitHub tree
 
-    def github_files(
-        self, observations: Sequence[GithubObservation], root: str
-    ) -> list[RawFile]:
+    def github_files(self, observations: Sequence[GithubObservation], root: str) -> list[RawFile]:
         """Assemble a package from completed Stage 35 reads at one exact commit. Every listed
         directory must have its own complete listing and every listed file its own content
         read; anything truncated, partial or continued is a truncated tree."""
@@ -446,7 +441,7 @@ class SkillPackageInspector:
             raise skill_error("invalid", "SKILL_GIT_TREE_TRUNCATED")
         prefix = root + "/"
         return [
-            RawFile(path[len(prefix):], contents[path].encode("utf-8"))
+            RawFile(path[len(prefix) :], contents[path].encode("utf-8"))
             for path in sorted(expected_files)
         ]
 
@@ -517,7 +512,10 @@ class SkillPackageInspector:
                     pass
             described.append(
                 PackageFile(
-                    path=path, size=len(data), digest=bytes_digest(data), role=role,
+                    path=path,
+                    size=len(data),
+                    digest=bytes_digest(data),
+                    role=role,
                     executable=role == "script",
                 )
             )
@@ -575,8 +573,7 @@ def _strip_root(files: Sequence[RawFile]) -> tuple[list[RawFile], str | None]:
     if len(heads) == 1 and all("/" in item.path for item in files):
         head = next(iter(heads))
         return [
-            RawFile(item.path[len(head) + 1:], item.data, item.executable, item.kind)
+            RawFile(item.path[len(head) + 1 :], item.data, item.executable, item.kind)
             for item in files
         ], head
     return list(files), None
-

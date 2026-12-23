@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import os
 from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
 from alembic.config import Config
-from sqlalchemy import create_engine, text
+from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import sessionmaker
 
@@ -20,15 +19,10 @@ from buildlens.domain.reviews import (
 )
 from buildlens.infrastructure.persistence.reviews import SqlAlchemyReviewStore
 
-DB_URL = os.environ.get(
-    "BUILDLENS_TEST_REVIEWS_URL",
-    "postgresql+psycopg://buildlens:buildlens_test@127.0.0.1:55442/buildlens_test",
-)
-
 
 @pytest.mark.integration
-def test_reviews_postgres_isolation_active_policy_and_downgrade_refusal() -> None:
-    engine = create_engine(DB_URL, future=True)
+def test_reviews_postgres_isolation_active_policy_and_downgrade_refusal(pg_engine: Engine) -> None:
+    engine = pg_engine
     factory = sessionmaker(bind=engine, future=True)
     store = SqlAlchemyReviewStore(factory)
     project_a = uuid4()
@@ -134,7 +128,6 @@ def test_reviews_postgres_isolation_active_policy_and_downgrade_refusal() -> Non
 
         # Populated downgrade of 0044_reviews MUST refuse.
         cfg = Config("alembic.ini")
-        cfg.set_main_option("sqlalchemy.url", DB_URL)
         with pytest.raises(DBAPIError, match="Refusing to discard retained"):
             command.downgrade(cfg, "0043_skills")
     finally:

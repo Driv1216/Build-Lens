@@ -206,8 +206,14 @@ def test_interrupted_check_retains_charges_and_requires_observed_physical_cleanu
     assert recovered.status == "cancelled"
     assert builds.store.get(state.project, state.run).used["verification_jobs"] == 1
     with pytest.raises(ToolError, match="VERIFICATION_NOT_READY"):
-        engine.advance(state.project, state.run, state.id, recovered.generation,
-                       uuid4(), Work(monotonic() + 10))
+        engine.advance(
+            state.project,
+            state.run,
+            state.id,
+            recovered.generation,
+            uuid4(),
+            Work(monotonic() + 10),
+        )
 
 
 def test_late_physical_return_is_retained_without_publishing_after_cancellation(
@@ -232,23 +238,27 @@ def test_recovery_reopens_proven_completion_without_dispatching_again(tmp_path: 
     engine, state, journal, runner, builds = prepare_engine(tmp_path)
     execute = runner.execute
     returned = []
+
     def lose_acknowledgement(scope: Any, check: Any, execution: Any, work: Any) -> Any:
         returned.append(execute(scope, check, execution, work))
-        raise ToolError('SCRIPTED_LOST_ACK', 'timeout')
+        raise ToolError("SCRIPTED_LOST_ACK", "timeout")
+
     runner.execute = lose_acknowledgement
     runner.reconcile = lambda scope, check, execution: returned[0]
     request = uuid4()
-    with pytest.raises(ToolError, match='SCRIPTED_LOST_ACK'):
-        engine.advance(state.project,state.run,state.id,state.generation,request,Work(monotonic()+10))
-    pending = journal.get(state.project,state.run,state.id)
+    with pytest.raises(ToolError, match="SCRIPTED_LOST_ACK"):
+        engine.advance(
+            state.project, state.run, state.id, state.generation, request, Work(monotonic() + 10)
+        )
+    pending = journal.get(state.project, state.run, state.id)
     recovered = engine.recover(
         state.project, state.run, state.id, pending.generation, uuid4(), pending.fingerprint
     )
-    assert recovered.status == 'approved' and recovered.receipts == (returned[0],)
+    assert recovered.status == "approved" and recovered.receipts == (returned[0],)
     final = engine.advance(
         state.project, state.run, state.id, recovered.generation, uuid4(), Work(monotonic() + 10)
     )
-    assert final.report.status == 'verified' and runner.calls == 1
+    assert final.report.status == "verified" and runner.calls == 1
 
 
 def test_recovery_requires_trusted_proof_of_non_execution_before_re_admission(
@@ -257,11 +267,13 @@ def test_recovery_requires_trusted_proof_of_non_execution_before_re_admission(
     engine, state, journal, runner, builds = prepare_engine(tmp_path)
     runner.fail = True
     runner.proven_non_execution = lambda scope, execution: True
-    with pytest.raises(ToolError, match='SCRIPTED_RUNNER_INTERRUPTION'):
-        engine.advance(state.project,state.run,state.id,state.generation,uuid4(),Work(monotonic()+10))
-    pending = journal.get(state.project,state.run,state.id)
+    with pytest.raises(ToolError, match="SCRIPTED_RUNNER_INTERRUPTION"):
+        engine.advance(
+            state.project, state.run, state.id, state.generation, uuid4(), Work(monotonic() + 10)
+        )
+    pending = journal.get(state.project, state.run, state.id)
     recovered = engine.recover(
         state.project, state.run, state.id, pending.generation, uuid4(), pending.fingerprint
     )
-    assert recovered.status == 'approved' and recovered.receipts == ()
-    assert builds.store.get(state.project,state.run).used['verification_jobs'] == 1
+    assert recovered.status == "approved" and recovered.receipts == ()
+    assert builds.store.get(state.project, state.run).used["verification_jobs"] == 1

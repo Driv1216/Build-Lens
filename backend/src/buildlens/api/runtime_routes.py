@@ -134,8 +134,12 @@ async def durable_job(request: Request, call: Coroutine[Any, Any, T]) -> T:
             writer = getattr(state, "trace_writer", None)
             if writer is None:
                 return await perform(call)
-            with separate_episode(writer, UUID(str(request.path_params["project"])), "runtime.job",
-                                  state.settings.trace_tariffs):
+            with separate_episode(
+                writer,
+                UUID(str(request.path_params["project"])),
+                "runtime.job",
+                state.settings.trace_tariffs,
+            ):
                 return await perform(call)
         finally:
             state.workflow_slots.release()

@@ -27,10 +27,14 @@ class Capture:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         parts = scope.get("path", "").strip("/").split("/")
-        if (scope["type"] != "http" or scope.get("method") != "POST"
-                or parts[:3] != ["api", "v1", "projects"] or len(parts) < 5
-                or parts[4] in {"traces", "evaluations", "failures", "observability", "media"}
-                or parts[4] in PRIVATE_PREFIXES):
+        if (
+            scope["type"] != "http"
+            or scope.get("method") != "POST"
+            or parts[:3] != ["api", "v1", "projects"]
+            or len(parts) < 5
+            or parts[4] in {"traces", "evaluations", "failures", "observability", "media"}
+            or parts[4] in PRIVATE_PREFIXES
+        ):
             await self.app(scope, receive, send)
             return
         try:
@@ -47,9 +51,12 @@ class Capture:
             nonlocal status
             if message["type"] == "http.response.start":
                 status = message["status"]
-                if status not in {401, 403, 404, 422} and (len(episode.spans)>1 or episode.events):
+                if status not in {401, 403, 404, 422} and (
+                    len(episode.spans) > 1 or episode.events
+                ):
                     message.setdefault("headers", []).append(
-                        (b"x-buildlens-trace-id", episode.id.hex.encode()))
+                        (b"x-buildlens-trace-id", episode.id.hex.encode())
+                    )
             await send(message)
 
         try:

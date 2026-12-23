@@ -76,7 +76,7 @@ class KeychainSecretStore:
         raw = result.stdout.rstrip(b"\n").decode("utf-8", "strict")
         if raw.startswith(_PREFIX):
             try:
-                raw = base64.b64decode(raw[len(_PREFIX):], validate=True).decode("utf-8")
+                raw = base64.b64decode(raw[len(_PREFIX) :], validate=True).decode("utf-8")
             except (ValueError, UnicodeDecodeError):
                 raise ExternalError("unavailable", "EXTERNAL_CREDENTIAL_MALFORMED") from None
         if not raw:

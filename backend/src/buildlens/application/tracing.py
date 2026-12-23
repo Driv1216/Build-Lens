@@ -1,4 +1,5 @@
 """Bounded, passive, process-local spans. Only explicit scalar projections cross this boundary."""
+
 from __future__ import annotations
 
 import asyncio
@@ -48,9 +49,14 @@ class Episode:
                 self.lost += 1
                 return None
             node: Data = dict(
-                id=uuid4().hex[-16:], parent=parent, operation=name,
-                offset_ns=monotonic_ns() - self.start, duration_ns=None,
-                status="unsettled", error=None, links=[],
+                id=uuid4().hex[-16:],
+                parent=parent,
+                operation=name,
+                offset_ns=monotonic_ns() - self.start,
+                duration_ns=None,
+                status="unsettled",
+                error=None,
+                links=[],
             )
             self.spans.append(node)
             return node
@@ -64,8 +70,14 @@ class Episode:
                 node = next((s for s in reversed(self.spans) if s["id"] == owner), None)
                 if node:
                     node["links"].append(dict(attributes))
-            self.events.append(dict(span=owner, kind=kind, attributes=attributes,
-                                    offset_ns=monotonic_ns() - self.start))
+            self.events.append(
+                dict(
+                    span=owner,
+                    kind=kind,
+                    attributes=attributes,
+                    offset_ns=monotonic_ns() - self.start,
+                )
+            )
 
     def finish(self, status: int | None = None) -> Data:
         with self.lock:
@@ -78,9 +90,17 @@ class Episode:
                     span["exclusive_ns"] = None
             if any(s["duration_ns"] is None for s in self.spans):
                 gaps.append("unsettled_work")
-            return dict(schema="native.v1", source="observed", trace_id=self.id.hex,
-                        started=self.at, status=status, spans=self.spans, events=self.events,
-                        lost=self.lost, gaps=gaps)
+            return dict(
+                schema="native.v1",
+                source="observed",
+                trace_id=self.id.hex,
+                started=self.at,
+                status=status,
+                spans=self.spans,
+                events=self.events,
+                lost=self.lost,
+                gaps=gaps,
+            )
 
 
 def _count(n: Any) -> int | None:
@@ -119,10 +139,15 @@ def metered(provider: str, response: Any, usage: Any) -> None:
             incoming, outgoing = usage.get("prompt_tokens"), usage.get("completion_tokens")
             reasoning = cached = None
         tariff = episode.tariffs.get(f"{provider}/{model}") if type(model) is str else None
-        fields = dict(provider=provider, model_digest=digest(model) if type(model) is str else None,
-                      input=_count(incoming), output=_count(outgoing), cached=_count(cached),
-                      reasoning=_count(reasoning),
-                      tariff=tariff.model_dump(mode="json") if tariff else None)
+        fields = dict(
+            provider=provider,
+            model_digest=digest(model) if type(model) is str else None,
+            input=_count(incoming),
+            output=_count(outgoing),
+            cached=_count(cached),
+            reasoning=_count(reasoning),
+            tariff=tariff.model_dump(mode="json") if tariff else None,
+        )
         fields["estimated_usd"] = price(fields, tariff)
         episode.record(owner, "usage", fields)
     except Exception:
@@ -139,9 +164,18 @@ def observe(stage: str, value: Any) -> None:
     try:
         if stage in {"generation_settings", "provider_reported_settings"}:
             attrs = {}
-            for name in ("model_id", "max_output_tokens", "temperature", "reasoning_effort",
-                         "thinking_level", "truncation", "provider_store", "automatic_retries",
-                         "streaming", "tools_enabled"):
+            for name in (
+                "model_id",
+                "max_output_tokens",
+                "temperature",
+                "reasoning_effort",
+                "thinking_level",
+                "truncation",
+                "provider_store",
+                "automatic_retries",
+                "streaming",
+                "tools_enabled",
+            ):
                 if name in value:
                     attrs[name] = {
                         key: digest(v) if isinstance(v, str) else v
@@ -151,11 +185,15 @@ def observe(stage: str, value: Any) -> None:
                     }
             episode.record(owner, stage, attrs)
         elif stage in {"count_measurement", "prompt_measurement"}:
-            episode.record(owner, stage, {
-                "input": _count(getattr(value, "input_tokens", None)),
-                "prepared_digest": getattr(value, "prepared_request_digest", None),
-                "exact": getattr(value, "counting_exact", None),
-            })
+            episode.record(
+                owner,
+                stage,
+                {
+                    "input": _count(getattr(value, "input_tokens", None)),
+                    "prepared_digest": getattr(value, "prepared_request_digest", None),
+                    "exact": getattr(value, "counting_exact", None),
+                },
+            )
         elif stage in {"generation_evidence", "generation_decisions", "validated_answer"}:
             episode.record(owner, stage, {"observed": True})
     except Exception:
@@ -168,8 +206,16 @@ def link(kind: str, identity: UUID, relation: str = "evidence", **indices: int |
         return
     episode, owner = current
     if owner:
-        episode.record(owner, "reference", dict(kind=kind, id=str(identity), relation=relation,
-                                                **{k: _count(v) for k, v in indices.items()}))
+        episode.record(
+            owner,
+            "reference",
+            dict(
+                kind=kind,
+                id=str(identity),
+                relation=relation,
+                **{k: _count(v) for k, v in indices.items()},
+            ),
+        )
 
 
 def _result(operation: str, result: Any) -> None:
@@ -181,36 +227,60 @@ def _result(operation: str, result: Any) -> None:
         return
     if operation in {"retrieval._search", "context.build", "context.repack"}:
         hits = result.hits if operation.startswith("retrieval") else result.items
-        episode.record(owner, "selection", {
-            "items": [str(h.chunk.id) for h in hits[:50] if isinstance(h.chunk.id, UUID)],
-            "truncated": len(hits) > 50,
-            "mode": getattr(result, "executed_mode", None),
-        })
+        episode.record(
+            owner,
+            "selection",
+            {
+                "items": [str(h.chunk.id) for h in hits[:50] if isinstance(h.chunk.id, UUID)],
+                "truncated": len(hits) > 50,
+                "mode": getattr(result, "executed_mode", None),
+            },
+        )
         run = getattr(result, "processing_run", None)
         if run:
             link("processing", run.id, "input")
         ranking = getattr(result, "ranking_observation", None)
         if ranking is not None:
-            episode.record(owner, "ranking", dict(
-                candidates=[dict(id=str(c.chunk_id), retrieval=c.retrieval_rank,
-                                 lexical=c.lexical_rank, semantic=c.semantic_rank,
-                                 rerank=c.rerank_rank, selection=c.selection_order)
-                            for c in ranking.candidates[:64]],
-                truncated=len(ranking.candidates) > 64,
-            ))
+            episode.record(
+                owner,
+                "ranking",
+                dict(
+                    candidates=[
+                        dict(
+                            id=str(c.chunk_id),
+                            retrieval=c.retrieval_rank,
+                            lexical=c.lexical_rank,
+                            semantic=c.semantic_rank,
+                            rerank=c.rerank_rank,
+                            selection=c.selection_order,
+                        )
+                        for c in ranking.candidates[:64]
+                    ],
+                    truncated=len(ranking.candidates) > 64,
+                ),
+            )
     signals: list[str] = []
     outcome = None
     if operation == "ask.ask":
         outcome = result.status
         signals = ["citation:" + str(c.item.chunk.id) for c in result.citations[:64]]
         signals.extend("support:" + s.support for s in result.statements[:32])
-        episode.record(owner, "provenance", dict(context=result.original_context_digest,
-                                                evidence=result.evidence_digest))
+        episode.record(
+            owner,
+            "provenance",
+            dict(context=result.original_context_digest, evidence=result.evidence_digest),
+        )
     elif operation in {"architecture.build", "semantic_catalog.build"}:
         link("catalog" if operation.startswith("semantic") else "architecture", result.id, "output")
         outcome = result.outcome
-        signals = [str(v) for v in (getattr(result, "graph_digest", None),
-                                    getattr(result, "catalog_digest", None)) if v]
+        signals = [
+            str(v)
+            for v in (
+                getattr(result, "graph_digest", None),
+                getattr(result, "catalog_digest", None),
+            )
+            if v
+        ]
     elif operation == "flow_trace_service.trace":
         outcome = result["verification"]
         signals = ["edge:" + digest(s["edge"]) for s in result["steps"][:64]]
@@ -278,6 +348,7 @@ def _result(operation: str, result: Any) -> None:
         ("project_memory.", "planning.", "investigations.")
     ):
         import re
+
         status = result.get("status")
         if type(status) is str and re.fullmatch(r"[a-z_]{1,48}", status):
             outcome = status
@@ -294,9 +365,15 @@ def _result(operation: str, result: Any) -> None:
             link("attempt", receipt.attempt_id, "execution")
         if receipt.producing_attempt_id:
             link("attempt", receipt.producing_attempt_id, "produced_by")
-        episode.record(owner, "tool", {"outcome": receipt.outcome,
-                                       "request_digest": receipt.request_digest,
-                                       "result_digest": receipt.result_digest})
+        episode.record(
+            owner,
+            "tool",
+            {
+                "outcome": receipt.outcome,
+                "request_digest": receipt.request_digest,
+                "result_digest": receipt.result_digest,
+            },
+        )
     if isinstance(result, dict):
         for key in ("manifest", "claim", "run_id", "workflow_id", "session_id", "revision_id"):
             if isinstance(result.get(key), (str, UUID)):
@@ -342,8 +419,11 @@ def span(name: str) -> Iterator[None]:
         _active.reset(token)
         with episode.lock:
             if not episode.sealed:
-                node.update(status=state, error=error,
-                            duration_ns=monotonic_ns() - episode.start - node["offset_ns"])
+                node.update(
+                    status=state,
+                    error=error,
+                    duration_ns=monotonic_ns() - episode.start - node["offset_ns"],
+                )
 
 
 def traced(name: str) -> Callable[[F], F]:
@@ -370,15 +450,37 @@ def traced(name: str) -> Callable[[F], F]:
                         link("attempt", value.attempt_id, "authorization")
                         link("run", value.run_id, "input")
                     if key == "state" and name.startswith("runtime_journal."):
-                        link("workflow", value.id, "effect", cursor=value.cursor,
-                             driver=value.driver, generation=value.generation,
-                             step=bound.get("step"))
+                        link(
+                            "workflow",
+                            value.id,
+                            "effect",
+                            cursor=value.cursor,
+                            driver=value.driver,
+                            generation=value.generation,
+                            step=bound.get("step"),
+                        )
                     if key == "workflow" and isinstance(getattr(value, "id", None), UUID):
-                        link("workflow", value.id, "resume", cursor=value.cursor,
-                             generation=value.generation)
-                    if key in {"run", "run_id", "snapshot", "snapshot_id", "workflow",
-                               "workflow_id", "session", "session_id", "plan", "revision",
-                               "claim", "attempt"}:
+                        link(
+                            "workflow",
+                            value.id,
+                            "resume",
+                            cursor=value.cursor,
+                            generation=value.generation,
+                        )
+                    if key in {
+                        "run",
+                        "run_id",
+                        "snapshot",
+                        "snapshot_id",
+                        "workflow",
+                        "workflow_id",
+                        "session",
+                        "session_id",
+                        "plan",
+                        "revision",
+                        "claim",
+                        "attempt",
+                    }:
                         if isinstance(value, UUID):
                             link(key, value, "input")
             except Exception:
@@ -410,6 +512,7 @@ def traced(name: str) -> Callable[[F], F]:
                 return returned(fn(*args, **kwargs))
 
         return cast(F, asynchronous if inspect.iscoroutinefunction(fn) else synchronous)
+
     return decorate
 
 
@@ -418,8 +521,9 @@ class Sink(Protocol):
 
 
 @contextmanager
-def separate_episode(sink: Sink | None, project: UUID, operation: str,
-                     tariffs: dict[str, Tariff] | None = None) -> Iterator[None]:
+def separate_episode(
+    sink: Sink | None, project: UUID, operation: str, tariffs: dict[str, Tariff] | None = None
+) -> Iterator[None]:
     """A detached task may finish after its originating request has closed."""
     if sink is None:
         yield
@@ -445,8 +549,9 @@ def separate_episode(sink: Sink | None, project: UUID, operation: str,
 
 
 @contextmanager
-def evaluation_cell(sink: Sink | None, project: UUID, snapshot: UUID, run: str,
-                    case: str, variant: str) -> Iterator[None]:
+def evaluation_cell(
+    sink: Sink | None, project: UUID, snapshot: UUID, run: str, case: str, variant: str
+) -> Iterator[None]:
     with separate_episode(sink, project, "evaluation.legacy_cell"):
         current = _active.get()
         if sink and current and current[1]:
@@ -458,11 +563,13 @@ def evaluation_cell(sink: Sink | None, project: UUID, snapshot: UUID, run: str,
                 current[0].lost += 1
         yield
 
+
 def reservation_transition(released: bool, generation: int) -> None:
     current = _active.get()
     if current and current[1]:
         try:
-            current[0].record(current[1], "reservation_transition",
-                              dict(released=released, generation=generation))
+            current[0].record(
+                current[1], "reservation_transition", dict(released=released, generation=generation)
+            )
         except Exception:
             current[0].lost += 1

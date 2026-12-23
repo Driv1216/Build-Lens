@@ -110,8 +110,12 @@ FINDINGS = _base(
     UniqueConstraint("project_id", "review_id", "cause_fingerprint"),
 )
 _page(FINDINGS)
-Index("ix_review_findings_cause", FINDINGS.c.project_id, FINDINGS.c.cause_fingerprint,
-      FINDINGS.c.created_at)
+Index(
+    "ix_review_findings_cause",
+    FINDINGS.c.project_id,
+    FINDINGS.c.cause_fingerprint,
+    FINDINGS.c.created_at,
+)
 
 HISTORY = _child(
     "review_history",
@@ -126,8 +130,12 @@ HISTORY = _child(
     _parent("previous_finding", "review_findings"),
     _parent("finding", "review_findings"),
 )
-Index("ix_review_history_cause", HISTORY.c.project_id, HISTORY.c.cause_fingerprint,
-      HISTORY.c.created_at)
+Index(
+    "ix_review_history_cause",
+    HISTORY.c.project_id,
+    HISTORY.c.cause_fingerprint,
+    HISTORY.c.created_at,
+)
 
 POLICIES = _base(
     "review_policies",
@@ -165,8 +173,9 @@ EXCEPTIONS = _base(
     UniqueConstraint("project_id", "digest"),
 )
 _page(EXCEPTIONS)
-Index("ix_review_exceptions_policy", EXCEPTIONS.c.project_id, EXCEPTIONS.c.policy,
-      EXCEPTIONS.c.state)
+Index(
+    "ix_review_exceptions_policy", EXCEPTIONS.c.project_id, EXCEPTIONS.c.policy, EXCEPTIONS.c.state
+)
 
 PUBLICATIONS = _base(
     "review_publications",
@@ -183,8 +192,12 @@ PUBLICATIONS = _base(
     UniqueConstraint("project_id", "request_id"),
 )
 _page(PUBLICATIONS)
-Index("ix_review_publications_review", PUBLICATIONS.c.project_id, PUBLICATIONS.c.review_id,
-      PUBLICATIONS.c.created_at)
+Index(
+    "ix_review_publications_review",
+    PUBLICATIONS.c.project_id,
+    PUBLICATIONS.c.review_id,
+    PUBLICATIONS.c.created_at,
+)
 
 AUDIT = _base(
     "review_audit_events",

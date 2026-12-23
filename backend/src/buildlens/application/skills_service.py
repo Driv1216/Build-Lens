@@ -271,8 +271,13 @@ class SkillService:
         )
 
     async def _deny(
-        self, project: UUID, actor: Actor | None, action: str, kind: SubjectKind,
-        subject: UUID | None, error: ExternalError,
+        self,
+        project: UUID,
+        actor: Actor | None,
+        action: str,
+        kind: SubjectKind,
+        subject: UUID | None,
+        error: ExternalError,
     ) -> None:
         """Every denial is audited. If the audit store is unavailable the denial stands."""
         try:
@@ -284,8 +289,13 @@ class SkillService:
             raise skill_error("audit_unavailable", "SKILL_AUDIT_UNAVAILABLE") from None
 
     async def _guarded(
-        self, project: UUID, actor: Actor | None, action: str, kind: SubjectKind,
-        subject: UUID | None, work: Awaitable[T],
+        self,
+        project: UUID,
+        actor: Actor | None,
+        action: str,
+        kind: SubjectKind,
+        subject: UUID | None,
+        work: Awaitable[T],
     ) -> T:
         try:
             return await work
@@ -315,7 +325,9 @@ class SkillService:
             self._store.store_response,
             project,
             StoredResponse(
-                request_id=request_id, operation=operation_name, content_hash=content_hash,
+                request_id=request_id,
+                operation=operation_name,
+                content_hash=content_hash,
                 response=response,
             ),
         )
@@ -340,23 +352,37 @@ class SkillService:
                 continue
             if inspection.package.content_digest != builtin.release_digest:
                 await self._deny(
-                    project, None, "builtin.install", "package", None,
+                    project,
+                    None,
+                    "builtin.install",
+                    "package",
+                    None,
                     skill_error("stale_authority", "SKILL_BUILTIN_RELEASE_DIGEST_MISMATCH"),
                 )
                 continue
             existing = await self._db(
-                self._store.find_version, project, RESERVED_NAMESPACE,
-                inspection.package.front_matter.name, inspection.package.content_digest,
+                self._store.find_version,
+                project,
+                RESERVED_NAMESPACE,
+                inspection.package.front_matter.name,
+                inspection.package.content_digest,
             )
             if existing is not None:
                 continue
             try:
                 await self._register(
-                    project, None, inspection, "builtin",
-                    Provenance(origin="builtin", publisher_claim="BuildLens release",
-                               verified_origin=True,
-                               details={"release_digest": builtin.release_digest}),
-                    source_revision=builtin.release_digest, fixtures=builtin.fixtures,
+                    project,
+                    None,
+                    inspection,
+                    "builtin",
+                    Provenance(
+                        origin="builtin",
+                        publisher_claim="BuildLens release",
+                        verified_origin=True,
+                        details={"release_digest": builtin.release_digest},
+                    ),
+                    source_revision=builtin.release_digest,
+                    fixtures=builtin.fixtures,
                 )
             except ExternalError as error:
                 if error.kind != "revision_conflict":
@@ -403,7 +429,10 @@ class SkillService:
         pins: list[DependencyPin] = []
         for dependency in manifest.dependencies:
             found = await self._db(
-                self._store.find_version, project, dependency.namespace, dependency.name,
+                self._store.find_version,
+                project,
+                dependency.namespace,
+                dependency.name,
                 dependency.content_digest,
             )
             if found is None:
@@ -418,9 +447,14 @@ class SkillService:
                     check_include_inputs(step, found.manifest)
             pins.append(
                 DependencyPin(
-                    alias=dependency.alias, version=found.id, namespace=found.namespace,
-                    name=found.name, semver=found.version, content_digest=found.content_digest,
-                    closure_digest=found.closure_digest, depth=2,
+                    alias=dependency.alias,
+                    version=found.id,
+                    namespace=found.namespace,
+                    name=found.name,
+                    semver=found.version,
+                    content_digest=found.content_digest,
+                    closure_digest=found.closure_digest,
+                    depth=2,
                 )
             )
         return tuple(pins)
@@ -446,7 +480,9 @@ class SkillService:
             raise skill_error("denial", "SKILL_NAME_SHADOWING")
         if existing_package is not None:
             same = await self._db(
-                self._store.version_by_digest, project, existing_package.id,
+                self._store.version_by_digest,
+                project,
+                existing_package.id,
                 package.content_digest,
             )
             if same is not None:
@@ -456,7 +492,11 @@ class SkillService:
         key, stored = await self._db(self._quarantine.put, project, dict(inspection.contents))
         now = self._clock.now()
         package_record = existing_package or SkillPackage(
-            id=uuid4(), project=project, source=source, namespace=namespace, name=name,
+            id=uuid4(),
+            project=project,
+            source=source,
+            namespace=namespace,
+            name=name,
             created_at=now,
         )
         previous = existing_package.current_version if existing_package else None
@@ -491,15 +531,27 @@ class SkillService:
             created_at=now,
         )
         audit = self._event(
-            project, actor, "version.import", "version", version.id, "recorded",
+            project,
+            actor,
+            "version.import",
+            "version",
+            version.id,
+            "recorded",
             "BUILTIN_RELEASE_VERIFIED" if source == "builtin" else "SKILL_QUARANTINED",
-            {"content_digest": version.content_digest, "files": len(version.files),
-             "scripts": len(version.scripts), "source": source},
+            {
+                "content_digest": version.content_digest,
+                "files": len(version.files),
+                "scripts": len(version.scripts),
+                "source": source,
+            },
         )
         if source == "builtin":
             package_record = package_record.model_copy(update={"current_version": version.id})
         return await self._db(
-            self._store.insert_version, package_record, version, audit,
+            self._store.insert_version,
+            package_record,
+            version,
+            audit,
             new_package=existing_package is None,
         )
 
@@ -524,22 +576,42 @@ class SkillService:
                 raise skill_error("exhausted_budget", "SKILL_TOO_MANY_CHUNKS")
             now = self._clock.now()
             session = ImportSession(
-                id=uuid4(), project=project, request_id=request_id,
-                session_digest=actor.session_digest, expected_total_bytes=expected_total_bytes,
-                expected_digest=expected_digest, publisher_claim=publisher_claim,
+                id=uuid4(),
+                project=project,
+                request_id=request_id,
+                session_digest=actor.session_digest,
+                expected_total_bytes=expected_total_bytes,
+                expected_digest=expected_digest,
+                publisher_claim=publisher_claim,
                 expires_at=now + timedelta(seconds=self._settings.upload_seconds),
                 created_at=now,
             )
-            audit = self._event(project, actor, "import.open", "import", session.id, "allowed",
-                                "SKILL_UPLOAD_OPENED", {"bytes": expected_total_bytes})
+            audit = self._event(
+                project,
+                actor,
+                "import.open",
+                "import",
+                session.id,
+                "allowed",
+                "SKILL_UPLOAD_OPENED",
+                {"bytes": expected_total_bytes},
+            )
             saved = await self._db(self._store.insert_session, session, audit)
             return session_view(saved) | {"chunk_bytes": budget.chunk_bytes}
 
         return await self._guarded(
-            project, actor, "import.open", "import", None,
-            self._idempotent(project, request_id, "import.open",
-                             [expected_total_bytes, expected_digest, publisher_claim,
-                              actor.session_digest], compute),
+            project,
+            actor,
+            "import.open",
+            "import",
+            None,
+            self._idempotent(
+                project,
+                request_id,
+                "import.open",
+                [expected_total_bytes, expected_digest, publisher_claim, actor.session_digest],
+                compute,
+            ),
         )
 
     async def append_chunk(
@@ -586,29 +658,53 @@ class SkillService:
             return session_view(saved)
 
         return await self._guarded(
-            project, actor, "import.chunk", "import", session_id,
+            project,
+            actor,
+            "import.chunk",
+            "import",
+            session_id,
             self._idempotent(
-                project, request_id, "import.chunk",
-                [str(session_id), offset, hashlib.sha256(data_base64.encode()).hexdigest(),
-                 expected_revision],
+                project,
+                request_id,
+                "import.chunk",
+                [
+                    str(session_id),
+                    offset,
+                    hashlib.sha256(data_base64.encode()).hexdigest(),
+                    expected_revision,
+                ],
                 compute,
             ),
         )
 
     async def _expire(self, project: UUID, actor: Actor, session: ImportSession) -> None:
         expired = session.model_copy(
-            update={"state": "expired", "revision": session.revision + 1,
-                    "rejection_reason": "SKILL_UPLOAD_EXPIRED"}
+            update={
+                "state": "expired",
+                "revision": session.revision + 1,
+                "rejection_reason": "SKILL_UPLOAD_EXPIRED",
+            }
         )
-        audit = self._event(project, actor, "import.expire", "import", session.id, "recorded",
-                            "SKILL_UPLOAD_EXPIRED")
+        audit = self._event(
+            project,
+            actor,
+            "import.expire",
+            "import",
+            session.id,
+            "recorded",
+            "SKILL_UPLOAD_EXPIRED",
+        )
         try:
             await self._db(self._store.settle_session, expired, session.revision, audit)
         except ExternalError:
             return
 
     async def commit_session(
-        self, project: UUID, actor: Actor, session_id: UUID, request_id: UUID,
+        self,
+        project: UUID,
+        actor: Actor,
+        session_id: UUID,
+        request_id: UUID,
         expected_revision: int,
     ) -> Json:
         self._imports()
@@ -633,15 +729,20 @@ class SkillService:
             if len(data) != session.expected_total_bytes or (
                 archive_digest != session.expected_digest
             ):
-                return await self._reject(project, actor, session, "SKILL_UPLOAD_DIGEST_MISMATCH",
-                                          archive_digest)
+                return await self._reject(
+                    project, actor, session, "SKILL_UPLOAD_DIGEST_MISMATCH", archive_digest
+                )
             with self._trace.operation(project, "skills.import"):
                 try:
                     inspection = await asyncio.to_thread(self._inspector.inspect_zip, data)
                     version = await self._register(
-                        project, actor, inspection, "third_party",
+                        project,
+                        actor,
+                        inspection,
+                        "third_party",
                         Provenance(
-                            origin="zip", publisher_claim=session.publisher_claim,
+                            origin="zip",
+                            publisher_claim=session.publisher_claim,
                             verified_origin=False,
                             details={"archive_digest": archive_digest},
                             gaps=("ORIGIN_UNVERIFIED", "SIGNATURE_UNAVAILABLE"),
@@ -649,37 +750,72 @@ class SkillService:
                     )
                 except ExternalError as error:
                     self._trace.record(code=_code(error.code), state="rejected")
-                    return await self._reject(project, actor, session, _code(error.code),
-                                              archive_digest)
-                self._trace.record(entries=len(version.files), state="quarantined",
-                                   correlation=correlation(project, version.id))
+                    return await self._reject(
+                        project, actor, session, _code(error.code), archive_digest
+                    )
+                self._trace.record(
+                    entries=len(version.files),
+                    state="quarantined",
+                    correlation=correlation(project, version.id),
+                )
             committed = session.model_copy(
-                update={"state": "committed", "committed_version": version.id,
-                        "revision": session.revision + 1}
+                update={
+                    "state": "committed",
+                    "committed_version": version.id,
+                    "revision": session.revision + 1,
+                }
             )
-            audit = self._event(project, actor, "import.commit", "import", session.id,
-                                "allowed", "SKILL_UPLOAD_COMMITTED",
-                                {"archive_digest": archive_digest, "version": str(version.id)})
+            audit = self._event(
+                project,
+                actor,
+                "import.commit",
+                "import",
+                session.id,
+                "allowed",
+                "SKILL_UPLOAD_COMMITTED",
+                {"archive_digest": archive_digest, "version": str(version.id)},
+            )
             saved = await self._db(self._store.settle_session, committed, session.revision, audit)
             return session_view(saved) | {"version": version_view(version)}
 
         return await self._guarded(
-            project, actor, "import.commit", "import", session_id,
-            self._idempotent(project, request_id, "import.commit",
-                             [str(session_id), expected_revision], compute),
+            project,
+            actor,
+            "import.commit",
+            "import",
+            session_id,
+            self._idempotent(
+                project, request_id, "import.commit", [str(session_id), expected_revision], compute
+            ),
         )
 
     async def _reject(
-        self, project: UUID, actor: Actor, session: ImportSession, reason: str,
+        self,
+        project: UUID,
+        actor: Actor,
+        session: ImportSession,
+        reason: str,
         archive_digest: str,
     ) -> Json:
         """A blocked import retains only its reason and digest (chunks are discarded)."""
         rejected = session.model_copy(
-            update={"state": "rejected", "rejection_reason": reason,
-                    "rejection_digest": archive_digest, "revision": session.revision + 1}
+            update={
+                "state": "rejected",
+                "rejection_reason": reason,
+                "rejection_digest": archive_digest,
+                "revision": session.revision + 1,
+            }
         )
-        audit = self._event(project, actor, "import.reject", "import", session.id, "denied",
-                            reason, {"archive_digest": archive_digest})
+        audit = self._event(
+            project,
+            actor,
+            "import.reject",
+            "import",
+            session.id,
+            "denied",
+            reason,
+            {"archive_digest": archive_digest},
+        )
         saved = await self._db(self._store.settle_session, rejected, session.revision, audit)
         return session_view(saved)
 
@@ -712,12 +848,20 @@ class SkillService:
             )
             source = observations[0]
             version = await self._register(
-                project, actor, inspection, "third_party",
+                project,
+                actor,
+                inspection,
+                "third_party",
                 Provenance(
-                    origin="github", publisher_claim=publisher_claim, verified_origin=True,
-                    details={"connection": str(source.connection),
-                             "repository_digest": skill_digest(source.resource),
-                             "commit": source.ref, "reads": len(observations)},
+                    origin="github",
+                    publisher_claim=publisher_claim,
+                    verified_origin=True,
+                    details={
+                        "connection": str(source.connection),
+                        "repository_digest": skill_digest(source.resource),
+                        "commit": source.ref,
+                        "reads": len(observations),
+                    },
                     gaps=("SIGNATURE_UNAVAILABLE", "SCRIPT_MODE_BITS_UNAVAILABLE"),
                 ),
                 source_revision=source.ref,
@@ -725,10 +869,18 @@ class SkillService:
             return version_view(version)
 
         return await self._guarded(
-            project, actor, "import.github", "import", None,
-            self._idempotent(project, request_id, "import.github",
-                             [root, sorted(str(item) for item in attempts), publisher_claim],
-                             compute),
+            project,
+            actor,
+            "import.github",
+            "import",
+            None,
+            self._idempotent(
+                project,
+                request_id,
+                "import.github",
+                [root, sorted(str(item) for item in attempts), publisher_claim],
+                compute,
+            ),
         )
 
     async def discover_project(
@@ -756,7 +908,7 @@ class SkillService:
             groups: dict[str, list[Json]] = {}
             for item in listed:
                 locator = str(item.get("locator", ""))
-                rest = locator[len(prefix):]
+                rest = locator[len(prefix) :]
                 if "/" not in rest:
                     continue
                 groups.setdefault(rest.split("/", 1)[0], []).append(item)
@@ -778,39 +930,52 @@ class SkillService:
                             self._native.read_text, project, snapshot, locator, limit
                         )
                         total += len(data)
-                        files.append(RawFile(locator[len(prefix) + len(name) + 1:], data))
+                        files.append(RawFile(locator[len(prefix) + len(name) + 1 :], data))
                     inspection = await asyncio.to_thread(
                         self._inspector.inspect_files, files, root=name, archive_digest=None
                     )
                     version = await self._register(
-                        project, actor, inspection, "project",
+                        project,
+                        actor,
+                        inspection,
+                        "project",
                         Provenance(
-                            origin="project_snapshot", publisher_claim=None,
+                            origin="project_snapshot",
+                            publisher_claim=None,
                             verified_origin=True,
-                            details={"snapshot": str(snapshot),
-                                     "directory_digest": skill_digest(prefix)},
+                            details={
+                                "snapshot": str(snapshot),
+                                "directory_digest": skill_digest(prefix),
+                            },
                             gaps=("REPOSITORY_CHANGES_UNTRUSTED", "SCRIPT_MODE_BITS_UNAVAILABLE"),
                         ),
                         source_revision=str(snapshot),
                     )
                     imported.append(version_view(version))
                 except ExternalError as error:
-                    rejected.append({"package_digest": skill_digest([str(snapshot), name]),
-                                     "reason": _code(error.code)})
+                    rejected.append(
+                        {
+                            "package_digest": skill_digest([str(snapshot), name]),
+                            "reason": _code(error.code),
+                        }
+                    )
                     await self._deny(project, actor, "import.project", "import", None, error)
             return {"imported": imported, "rejected": rejected, "snapshot": str(snapshot)}
 
         return await self._guarded(
-            project, actor, "import.project", "import", None,
-            self._idempotent(project, request_id, "import.project", [str(snapshot), prefix],
-                             compute),
+            project,
+            actor,
+            "import.project",
+            "import",
+            None,
+            self._idempotent(
+                project, request_id, "import.project", [str(snapshot), prefix], compute
+            ),
         )
 
     # ------------------------------------------------------------------ discovery and review
 
-    async def discover(
-        self, project: UUID, actor: Actor, query: str | None, limit: int
-    ) -> Json:
+    async def discover(self, project: UUID, actor: Actor, query: str | None, limit: int) -> Json:
         """Model-facing progressive discovery: trusted names and short descriptions only."""
         self._enabled()
         await self.ensure_builtins(project)
@@ -825,8 +990,16 @@ class SkillService:
             self._trace.record(entries=len(items), state="listed")
         await self._db(
             self._store.append_audit,
-            self._event(project, actor, "discovery.list", "discovery", None, "recorded",
-                        "SKILL_DISCOVERY_LISTED", {"entries": len(items)}),
+            self._event(
+                project,
+                actor,
+                "discovery.list",
+                "discovery",
+                None,
+                "recorded",
+                "SKILL_DISCOVERY_LISTED",
+                {"entries": len(items)},
+            ),
         )
         return {"items": items, "selection_required": True}
 
@@ -849,7 +1022,10 @@ class SkillService:
             if entry is None:
                 raise skill_error("not_found", "SKILL_FILE_NOT_FOUND")
             data = await self._db(
-                self._quarantine.read, project, version.artifact.key, file,
+                self._quarantine.read,
+                project,
+                version.artifact.key,
+                file,
                 self._settings.budget.per_blob_bytes,
             )
             if bytes_digest(data) != entry.digest:
@@ -858,9 +1034,14 @@ class SkillService:
                 text = data.decode("utf-8")
             except UnicodeDecodeError:
                 text = None
-            view["file"] = {"path": file, "role": entry.role, "inert": entry.role == "script",
-                            "untrusted": version.trust_status != "approved",
-                            "text": text, "bytes": len(data)}
+            view["file"] = {
+                "path": file,
+                "role": entry.role,
+                "inert": entry.role == "script",
+                "untrusted": version.trust_status != "approved",
+                "text": text,
+                "bytes": len(data),
+            }
         return view
 
     async def diff(self, project: UUID, version_id: UUID, against: UUID | None) -> Json:
@@ -869,7 +1050,8 @@ class SkillService:
         baseline_id = against or version.previous_version
         baseline = (
             await self._db(self._store.version, project, baseline_id)
-            if baseline_id is not None else None
+            if baseline_id is not None
+            else None
         )
         if baseline is not None and baseline.package != version.package:
             raise skill_error("invalid", "SKILL_DIFF_DIFFERENT_PACKAGE")
@@ -946,32 +1128,60 @@ class SkillService:
                 pointer = version.id
             updated = version.model_copy(update=updates)
             event = TrustEvent(
-                id=uuid4(), project=project, version=version.id,
-                decision=decision, closure_digest=version.closure_digest,
-                previous_status=version.trust_status, actor=actor.name,
-                auth_channel="terminal", note=note, at=self._clock.now(),
+                id=uuid4(),
+                project=project,
+                version=version.id,
+                decision=decision,
+                closure_digest=version.closure_digest,
+                previous_status=version.trust_status,
+                actor=actor.name,
+                auth_channel="terminal",
+                note=note,
+                at=self._clock.now(),
             )
-            audit = self._event(project, actor, "trust." + decision, "trust", version.id,
-                                "allowed", "SKILL_TRUST_" + decision.upper(),
-                                {"closure_digest": version.closure_digest})
+            audit = self._event(
+                project,
+                actor,
+                "trust." + decision,
+                "trust",
+                version.id,
+                "allowed",
+                "SKILL_TRUST_" + decision.upper(),
+                {"closure_digest": version.closure_digest},
+            )
             with self._trace.operation(project, "skills.trust"):
                 saved = await self._db(
                     self._store.record_trust, updated, expected_revision, event, pointer, audit
                 )
-                self._trace.record(state=_trust_label(decision),
-                                   correlation=correlation(project, version.id))
+                self._trace.record(
+                    state=_trust_label(decision), correlation=correlation(project, version.id)
+                )
             return version_view(saved)
 
         return await self._guarded(
-            project, actor, "trust." + decision, "trust", version_id,
-            self._idempotent(project, request_id, "trust",
-                             [str(version_id), decision, closure, expected_revision, note],
-                             compute),
+            project,
+            actor,
+            "trust." + decision,
+            "trust",
+            version_id,
+            self._idempotent(
+                project,
+                request_id,
+                "trust",
+                [str(version_id), decision, closure, expected_revision, note],
+                compute,
+            ),
         )
 
     async def revoke(
-        self, project: UUID, actor: Actor, version_id: UUID, request_id: UUID, closure: str,
-        expected_revision: int, note: str | None,
+        self,
+        project: UUID,
+        actor: Actor,
+        version_id: UUID,
+        request_id: UUID,
+        closure: str,
+        expected_revision: int,
+        note: str | None,
     ) -> Json:
         """Stops new steps of every run pinned to this version or depending on it. Settlement
         of an in-flight step is preserved. There is no automatic fallback version."""
@@ -993,15 +1203,28 @@ class SkillService:
             )
             decision: TrustDecision = "revoked"
             event = TrustEvent(
-                id=uuid4(), project=project, version=version.id, decision=decision,
-                closure_digest=version.closure_digest, previous_status=version.trust_status,
-                actor=actor.name, auth_channel="terminal", note=note, at=self._clock.now(),
+                id=uuid4(),
+                project=project,
+                version=version.id,
+                decision=decision,
+                closure_digest=version.closure_digest,
+                previous_status=version.trust_status,
+                actor=actor.name,
+                auth_channel="terminal",
+                note=note,
+                at=self._clock.now(),
             )
             dependents = await self._db(self._store.dependents, project, version_id)
-            audit = self._event(project, actor, "trust.revoked", "trust", version.id, "allowed",
-                                "SKILL_TRUST_REVOKED",
-                                {"closure_digest": version.closure_digest,
-                                 "dependents": len(dependents)})
+            audit = self._event(
+                project,
+                actor,
+                "trust.revoked",
+                "trust",
+                version.id,
+                "allowed",
+                "SKILL_TRUST_REVOKED",
+                {"closure_digest": version.closure_digest, "dependents": len(dependents)},
+            )
             pointer: UUID | None | Literal["keep"] = (
                 None if package.current_version == version.id else "keep"
             )
@@ -1013,9 +1236,18 @@ class SkillService:
             }
 
         return await self._guarded(
-            project, actor, "trust.revoked", "trust", version_id,
-            self._idempotent(project, request_id, "revoke",
-                             [str(version_id), closure, expected_revision, note], compute),
+            project,
+            actor,
+            "trust.revoked",
+            "trust",
+            version_id,
+            self._idempotent(
+                project,
+                request_id,
+                "revoke",
+                [str(version_id), closure, expected_revision, note],
+                compute,
+            ),
         )
 
     # ------------------------------------------------------------------ runs
@@ -1101,9 +1333,11 @@ class SkillService:
                 steps: list[ExpandedStep] = []
                 for step in expansion.steps:
                     available, reason = self._availability(step.operation)
-                    steps.append(step.model_copy(
-                        update={"available": available, "unavailable_reason": reason}
-                    ))
+                    steps.append(
+                        step.model_copy(
+                            update={"available": available, "unavailable_reason": reason}
+                        )
+                    )
                 loaded = await self._instructions_bytes(project, expansion)
                 if loaded > expansion.budget.max_loaded_text_bytes:
                     raise skill_error("exhausted_budget", "SKILL_LOADED_TEXT_EXCEEDED")
@@ -1145,26 +1379,49 @@ class SkillService:
                     updated_at=now,
                 )
                 records = [
-                    SkillRunStep(project=project, run=run_id, ordinal=step.ordinal, spec=step,
-                                 updated_at=now)
+                    SkillRunStep(
+                        project=project, run=run_id, ordinal=step.ordinal, spec=step, updated_at=now
+                    )
                     for step in steps
                 ]
                 audit = self._event(
-                    project, actor, "run.create", "run", run_id, "allowed", "SKILL_RUN_CREATED",
-                    {"closure_digest": version.closure_digest, "steps": len(records),
-                     "unavailable": sum(1 for step in steps if not step.available)},
+                    project,
+                    actor,
+                    "run.create",
+                    "run",
+                    run_id,
+                    "allowed",
+                    "SKILL_RUN_CREATED",
+                    {
+                        "closure_digest": version.closure_digest,
+                        "steps": len(records),
+                        "unavailable": sum(1 for step in steps if not step.available),
+                    },
                 )
                 saved = await self._db(self._store.insert_run, run, records, audit)
-                self._trace.record(entries=len(records), state="ready",
-                                   correlation=saved.correlation_id)
+                self._trace.record(
+                    entries=len(records), state="ready", correlation=saved.correlation_id
+                )
             return self._run_view(saved, records, expansion)
 
         return await self._guarded(
-            project, actor, "run.create", "run", None,
+            project,
+            actor,
+            "run.create",
+            "run",
+            None,
             self._idempotent(
-                project, request_id, "run.create",
-                [str(version_id), closure, str(snapshot), [str(item) for item in snapshots],
-                 inputs, [str(plan[0]), str(plan[1]), plan[2]] if plan else None],
+                project,
+                request_id,
+                "run.create",
+                [
+                    str(version_id),
+                    closure,
+                    str(snapshot),
+                    [str(item) for item in snapshots],
+                    inputs,
+                    [str(plan[0]), str(plan[1]), plan[2]] if plan else None,
+                ],
                 compute,
             ),
         )
@@ -1176,7 +1433,10 @@ class SkillService:
         for version in expansion.versions:
             entry = next(item for item in version.files if item.path == INSTRUCTIONS_FILE)
             data = await self._db(
-                self._quarantine.read, project, version.artifact.key, INSTRUCTIONS_FILE,
+                self._quarantine.read,
+                project,
+                version.artifact.key,
+                INSTRUCTIONS_FILE,
                 self._settings.budget.per_blob_bytes,
             )
             if bytes_digest(data) != entry.digest:
@@ -1184,9 +1444,7 @@ class SkillService:
             total += len(data)
         return total
 
-    async def _authority(
-        self, project: UUID, snapshot: UUID, snapshots: tuple[UUID, ...]
-    ) -> str:
+    async def _authority(self, project: UUID, snapshot: UUID, snapshots: tuple[UUID, ...]) -> str:
         values: list[JsonValue] = []
         for item in (snapshot, *snapshots):
             values.append(await asyncio.to_thread(self._native.authority, project, item))
@@ -1214,15 +1472,17 @@ class SkillService:
             ),
             "pending_decisions": [
                 {"ordinal": step.ordinal, "name": step.spec.name, "waiting": step.waiting}
-                for step in steps if step.status == "waiting_approval"
+                for step in steps
+                if step.status == "waiting_approval"
             ],
             "time_remaining_seconds": int(remaining),
             "completion": run.state,
             "verification": run.verification_outcome,
         }
         if expansion is not None:
-            view["stop_conditions"] = [item.model_dump(mode="json")
-                                       for item in expansion.stop_conditions]
+            view["stop_conditions"] = [
+                item.model_dump(mode="json") for item in expansion.stop_conditions
+            ]
         return view
 
     # ------------------------------------------------------------------ advance
@@ -1258,8 +1518,11 @@ class SkillService:
         if run.plan is not None:
             try:
                 binding, base = await self._db(
-                    self._links.plan_obligations, run.project, run.plan.plan,
-                    run.plan.revision, run.plan.strategy,
+                    self._links.plan_obligations,
+                    run.project,
+                    run.plan.plan,
+                    run.plan.revision,
+                    run.plan.strategy,
                 )
             except ExternalError:
                 return "SKILL_PLAN_UNAVAILABLE"
@@ -1290,8 +1553,13 @@ class SkillService:
             )
             try:
                 return await self._db(
-                    self._store.transition_step, changed, step.generation, expected, next_run,
-                    current.revision, audit,
+                    self._store.transition_step,
+                    changed,
+                    step.generation,
+                    expected,
+                    next_run,
+                    current.revision,
+                    audit,
                 )
             except ExternalError as error:
                 if error.code != "SKILL_RUN_REVISION_CHANGED":
@@ -1316,17 +1584,26 @@ class SkillService:
                 return await self._advance(project, actor, run_id, expected_revision, link)
 
         return await self._guarded(
-            project, actor, "run.advance", "run", run_id,
+            project,
+            actor,
+            "run.advance",
+            "run",
+            run_id,
             self._idempotent(
-                project, request_id, "run.advance",
-                [str(run_id), expected_revision,
-                 link.model_dump(mode="json") if link else None],
+                project,
+                request_id,
+                "run.advance",
+                [str(run_id), expected_revision, link.model_dump(mode="json") if link else None],
                 compute,
             ),
         )
 
     async def _advance(
-        self, project: UUID, actor: Actor, run_id: UUID, expected_revision: int,
+        self,
+        project: UUID,
+        actor: Actor,
+        run_id: UUID,
+        expected_revision: int,
         link: StepLink | None,
     ) -> Json:
         run = await self._db(self._store.run, project, run_id)
@@ -1355,9 +1632,18 @@ class SkillService:
                 raise skill_error("duplicate_intent", "SKILL_STEP_IN_FLIGHT")
             if any(step.status == "waiting_approval" for step in steps):
                 if run.state != "waiting_approval":
-                    run = await self._db(self._store.update_run, run.model_copy(
-                        update={"state": "waiting_approval", "revision": run.revision + 1,
-                                "updated_at": self._clock.now()}), run.revision, None)
+                    run = await self._db(
+                        self._store.update_run,
+                        run.model_copy(
+                            update={
+                                "state": "waiting_approval",
+                                "revision": run.revision + 1,
+                                "updated_at": self._clock.now(),
+                            }
+                        ),
+                        run.revision,
+                        None,
+                    )
                 return self._run_view(run, steps)
             run = await self._finalize(actor, run, steps)
             return self._run_view(run, steps)
@@ -1379,11 +1665,21 @@ class SkillService:
                 else "ready"
             )
             if state != run.state:
-                run = await self._db(self._store.update_run, run.model_copy(
-                    update={"state": state, "revision": run.revision + 1,
-                            "updated_at": self._clock.now()}), run.revision, None)
-        self._trace.record(state=run.state, correlation=run.correlation_id,
-                           entries=run.usage.steps_executed)
+                run = await self._db(
+                    self._store.update_run,
+                    run.model_copy(
+                        update={
+                            "state": state,
+                            "revision": run.revision + 1,
+                            "updated_at": self._clock.now(),
+                        }
+                    ),
+                    run.revision,
+                    None,
+                )
+        self._trace.record(
+            state=run.state, correlation=run.correlation_id, entries=run.usage.steps_executed
+        )
         return self._run_view(run, steps)
 
     @staticmethod
@@ -1410,15 +1706,29 @@ class SkillService:
                 if owned or self._clock.epoch() < deadline + _DISPATCH_GRACE_SECONDS:
                     raise skill_error("duplicate_intent", "SKILL_STEP_IN_FLIGHT")
                 run, step = await self._transition(
-                    run, step, ("dispatching",),
-                    {"status": "unavailable", "outcome": "unavailable",
-                     "code": "SKILL_STEP_OUTCOME_UNKNOWN", "dispatch_deadline": None},
+                    run,
+                    step,
+                    ("dispatching",),
+                    {
+                        "status": "unavailable",
+                        "outcome": "unavailable",
+                        "code": "SKILL_STEP_OUTCOME_UNKNOWN",
+                        "dispatch_deadline": None,
+                    },
                     lambda current: {
                         "pending_native_request_id": None,
                         "state": "ready" if current.state == "running" else current.state,
                     },
-                    self._event(run.project, None, "step.recover", "step", run.id, "recorded",
-                                "SKILL_STEP_OUTCOME_UNKNOWN", {"ordinal": step.ordinal}),
+                    self._event(
+                        run.project,
+                        None,
+                        "step.recover",
+                        "step",
+                        run.id,
+                        "recorded",
+                        "SKILL_STEP_OUTCOME_UNKNOWN",
+                        {"ordinal": step.ordinal},
+                    ),
                 )
             result.append(step)
         return run, result
@@ -1513,26 +1823,48 @@ class SkillService:
         self, run: SkillRun, step: SkillRunStep, expected: tuple[StepStatus, ...], code: str
     ) -> tuple[SkillRun, SkillRunStep]:
         return await self._transition(
-            run, step, expected,
+            run,
+            step,
+            expected,
             {"status": "unavailable", "outcome": "unavailable", "code": _code(code)},
-            lambda current: {"usage": current.usage.model_copy(
-                update={"steps_executed": current.usage.steps_executed + 1})},
+            lambda current: {
+                "usage": current.usage.model_copy(
+                    update={"steps_executed": current.usage.steps_executed + 1}
+                )
+            },
         )
 
     async def _dispatching(
-        self, run: SkillRun, step: SkillRunStep, expected: tuple[StepStatus, ...],
-        inputs: Json, seconds: float,
+        self,
+        run: SkillRun,
+        step: SkillRunStep,
+        expected: tuple[StepStatus, ...],
+        inputs: Json,
+        seconds: float,
     ) -> tuple[SkillRun, SkillRunStep, UUID]:
         """Persist the pending native request ID before any dispatch."""
         request = uuid4()
         run, step = await self._transition(
-            run, step, expected,
-            {"status": "dispatching", "pending_native_request_id": request, "inputs": inputs,
-             "dispatch_deadline": self._clock.epoch() + seconds},
+            run,
+            step,
+            expected,
+            {
+                "status": "dispatching",
+                "pending_native_request_id": request,
+                "inputs": inputs,
+                "dispatch_deadline": self._clock.epoch() + seconds,
+            },
             lambda current: {"state": "running", "pending_native_request_id": request},
-            self._event(run.project, None, "step.admit", "step", run.id, "allowed",
-                        "SKILL_STEP_ADMITTED",
-                        {"ordinal": step.ordinal, "operation": step.spec.operation}),
+            self._event(
+                run.project,
+                None,
+                "step.admit",
+                "step",
+                run.id,
+                "allowed",
+                "SKILL_STEP_ADMITTED",
+                {"ordinal": step.ordinal, "operation": step.spec.operation},
+            ),
         )
         return run, step, request
 
@@ -1549,13 +1881,15 @@ class SkillService:
     ) -> tuple[SkillRun, SkillRunStep]:
         def run_updates(current: SkillRun) -> dict[str, object]:
             values: dict[str, object] = {
-                "usage": current.usage.model_copy(update={
-                    "steps_executed": current.usage.steps_executed + 1,
-                    "evidence_bytes": current.usage.evidence_bytes + evidence,
-                    "loaded_text_bytes": current.usage.loaded_text_bytes + loaded,
-                    "provider_calls": current.usage.provider_calls + provider,
-                    "active_seconds": current.usage.active_seconds + elapsed,
-                }),
+                "usage": current.usage.model_copy(
+                    update={
+                        "steps_executed": current.usage.steps_executed + 1,
+                        "evidence_bytes": current.usage.evidence_bytes + evidence,
+                        "loaded_text_bytes": current.usage.loaded_text_bytes + loaded,
+                        "provider_calls": current.usage.provider_calls + provider,
+                        "active_seconds": current.usage.active_seconds + elapsed,
+                    }
+                ),
                 "pending_native_request_id": None,
             }
             if current.state == "running":
@@ -1563,13 +1897,22 @@ class SkillService:
             return values
 
         return await self._transition(
-            run, step, ("dispatching",),
-            updates | {"dispatch_deadline": None, "evidence_bytes": evidence,
-                       "bytes_loaded": loaded},
+            run,
+            step,
+            ("dispatching",),
+            updates
+            | {"dispatch_deadline": None, "evidence_bytes": evidence, "bytes_loaded": loaded},
             run_updates,
-            self._event(run.project, None, "step.settle", "step", run.id, "recorded",
-                        "SKILL_STEP_" + str(updates.get("status", "settled")).upper(),
-                        {"ordinal": step.ordinal}),
+            self._event(
+                run.project,
+                None,
+                "step.settle",
+                "step",
+                run.id,
+                "recorded",
+                "SKILL_STEP_" + str(updates.get("status", "settled")).upper(),
+                {"ordinal": step.ordinal},
+            ),
         )
 
     async def _native_step(
@@ -1603,17 +1946,29 @@ class SkillService:
             try:
                 result = await asyncio.wait_for(
                     asyncio.to_thread(
-                        self._native.invoke, run.project, scope, others,
-                        definition.tool, payload, run=run.id, fence=step.generation,
-                        checkpoint=step.ordinal, seconds=seconds,
+                        self._native.invoke,
+                        run.project,
+                        scope,
+                        others,
+                        definition.tool,
+                        payload,
+                        run=run.id,
+                        fence=step.generation,
+                        checkpoint=step.ordinal,
+                        seconds=seconds,
                     ),
                     timeout=seconds + 5,
                 )
             except TimeoutError:
                 return await self._settle(
-                    run, step, {"status": "unavailable", "outcome": "unavailable",
-                                "code": "SKILL_STEP_DEADLINE",
-                                "attempt_ref": str(request)},
+                    run,
+                    step,
+                    {
+                        "status": "unavailable",
+                        "outcome": "unavailable",
+                        "code": "SKILL_STEP_DEADLINE",
+                        "attempt_ref": str(request),
+                    },
                     elapsed=time.monotonic() - started,
                 )
             receipt = result.receipt
@@ -1631,13 +1986,20 @@ class SkillService:
                 else:
                     outcome, output = "satisfied", result.data
             return await self._settle(
-                run, step,
-                {"status": outcome, "outcome": outcome,
-                 "code": _code(code) if code else None,
-                 "attempt_ref": str(receipt.attempt_id or receipt.producing_attempt_id or request),
-                 "result_ref": str(receipt.invocation_id),
-                 "output_digest": receipt.result_digest, "output": output,
-                 "gaps": tuple(receipt.gaps)},
+                run,
+                step,
+                {
+                    "status": outcome,
+                    "outcome": outcome,
+                    "code": _code(code) if code else None,
+                    "attempt_ref": str(
+                        receipt.attempt_id or receipt.producing_attempt_id or request
+                    ),
+                    "result_ref": str(receipt.invocation_id),
+                    "output_digest": receipt.result_digest,
+                    "output": output,
+                    "gaps": tuple(receipt.gaps),
+                },
                 evidence=size if output is not None else 0,
                 elapsed=time.monotonic() - started,
             )
@@ -1653,7 +2015,8 @@ class SkillService:
         origin = step.spec.origin
         version = next(
             (
-                item for item in [
+                item
+                for item in [
                     await self._db(self._store.version, run.project, ident)
                     for ident in run.pinned_versions
                 ]
@@ -1662,7 +2025,9 @@ class SkillService:
             None,
         )
         if (
-            not isinstance(path, str) or version is None or version.manifest is None
+            not isinstance(path, str)
+            or version is None
+            or version.manifest is None
             or path not in version.manifest.references
         ):
             return await self._settle_without_dispatch(
@@ -1680,18 +2045,34 @@ class SkillService:
         )
         if bytes_digest(data) != entry.digest:
             return await self._settle(
-                run, step, {"status": "unavailable", "outcome": "unavailable",
-                            "code": "SKILL_ARTIFACT_INTEGRITY_FAILED",
-                            "attempt_ref": str(request)},
+                run,
+                step,
+                {
+                    "status": "unavailable",
+                    "outcome": "unavailable",
+                    "code": "SKILL_ARTIFACT_INTEGRITY_FAILED",
+                    "attempt_ref": str(request),
+                },
             )
         reference = f"{version.id}:{entry.digest[:16]}"
         return await self._settle(
-            run, step,
-            {"status": "satisfied", "outcome": "satisfied", "attempt_ref": str(request),
-             "result_ref": reference, "output_digest": entry.digest,
-             "output": {"path": path, "digest": entry.digest, "bytes": len(data),
-                        "text": data.decode("utf-8"), "untrusted_package_text": True},
-             "loaded_ref_ids": (reference,)},
+            run,
+            step,
+            {
+                "status": "satisfied",
+                "outcome": "satisfied",
+                "attempt_ref": str(request),
+                "result_ref": reference,
+                "output_digest": entry.digest,
+                "output": {
+                    "path": path,
+                    "digest": entry.digest,
+                    "bytes": len(data),
+                    "text": data.decode("utf-8"),
+                    "untrusted_package_text": True,
+                },
+                "loaded_ref_ids": (reference,),
+            },
             loaded=len(data),
         )
 
@@ -1718,10 +2099,21 @@ class SkillService:
             if kind == "disclosure":
                 waiting["digest"] = disclosure
             return await self._transition(
-                run, step, ("pending",), {"status": "waiting_approval", "waiting": waiting},
+                run,
+                step,
+                ("pending",),
+                {"status": "waiting_approval", "waiting": waiting},
                 lambda current: {"state": "waiting_approval"},
-                self._event(run.project, actor, "step.pause", "step", run.id, "recorded",
-                            "SKILL_STEP_WAITING_" + kind.upper(), {"ordinal": step.ordinal}),
+                self._event(
+                    run.project,
+                    actor,
+                    "step.pause",
+                    "step",
+                    run.id,
+                    "recorded",
+                    "SKILL_STEP_WAITING_" + kind.upper(),
+                    {"ordinal": step.ordinal},
+                ),
             )
         if link.kind != kind:
             raise skill_error("invalid", "SKILL_LINK_KIND_MISMATCH")
@@ -1732,11 +2124,18 @@ class SkillService:
                 run, step, ("waiting_approval",), {"digest": disclosure}, 5
             )
             return await self._settle(
-                run, step,
-                {"status": "satisfied", "outcome": "satisfied", "attempt_ref": str(request),
-                 "result_ref": "disclosure:" + disclosure[:16], "output_digest": disclosure,
-                 "output": {"confirmed_digest": disclosure, "actor_channel": actor.channel},
-                 "link": {"kind": "disclosure"}, "waiting": None},
+                run,
+                step,
+                {
+                    "status": "satisfied",
+                    "outcome": "satisfied",
+                    "attempt_ref": str(request),
+                    "result_ref": "disclosure:" + disclosure[:16],
+                    "output_digest": disclosure,
+                    "output": {"confirmed_digest": disclosure, "actor_channel": actor.channel},
+                    "link": {"kind": "disclosure"},
+                    "waiting": None,
+                },
             )
         if definition.remote_observation and run.usage.provider_calls >= (
             run.budget.max_provider_calls
@@ -1746,7 +2145,10 @@ class SkillService:
             )
         record = dict(link.record)
         run, step, request = await self._dispatching(
-            run, step, ("waiting_approval",), {key: str(value) for key, value in record.items()},
+            run,
+            step,
+            ("waiting_approval",),
+            {key: str(value) for key, value in record.items()},
             _STEP_SECONDS,
         )
         key = (run.id, step.ordinal)
@@ -1760,9 +2162,15 @@ class SkillService:
             except (ExternalError, TimeoutError) as error:
                 code = error.code if isinstance(error, ExternalError) else "SKILL_LINK_DEADLINE"
                 return await self._settle(
-                    run, step, {"status": "unavailable", "outcome": "unavailable",
-                                "code": _code(code), "attempt_ref": str(request),
-                                "waiting": None},
+                    run,
+                    step,
+                    {
+                        "status": "unavailable",
+                        "outcome": "unavailable",
+                        "code": _code(code),
+                        "attempt_ref": str(request),
+                        "waiting": None,
+                    },
                 )
             output: Json = dict(inspection.observed) | {
                 "reference": inspection.reference,
@@ -1771,18 +2179,30 @@ class SkillService:
             size = len(canonical(output))
             if run.usage.evidence_bytes + size > run.budget.max_evidence_bytes:
                 return await self._settle(
-                    run, step, {"status": "unavailable", "outcome": "unavailable",
-                                "code": "SKILL_EVIDENCE_BUDGET_EXHAUSTED",
-                                "attempt_ref": str(request), "waiting": None},
+                    run,
+                    step,
+                    {
+                        "status": "unavailable",
+                        "outcome": "unavailable",
+                        "code": "SKILL_EVIDENCE_BUDGET_EXHAUSTED",
+                        "attempt_ref": str(request),
+                        "waiting": None,
+                    },
                 )
             return await self._settle(
-                run, step,
-                {"status": inspection.outcome, "outcome": inspection.outcome,
-                 "code": _code(inspection.code), "attempt_ref": str(request),
-                 "result_ref": inspection.reference,
-                 "output_digest": skill_digest(output, domain="skill-output.v1"),
-                 "output": output, "waiting": None,
-                 "link": {"kind": kind, **{name: str(value) for name, value in record.items()}}},
+                run,
+                step,
+                {
+                    "status": inspection.outcome,
+                    "outcome": inspection.outcome,
+                    "code": _code(inspection.code),
+                    "attempt_ref": str(request),
+                    "result_ref": inspection.reference,
+                    "output_digest": skill_digest(output, domain="skill-output.v1"),
+                    "output": output,
+                    "waiting": None,
+                    "link": {"kind": kind, **{name: str(value) for name, value in record.items()}},
+                },
                 evidence=size,
                 provider=1 if definition.remote_observation else 0,
             )
@@ -1802,17 +2222,31 @@ class SkillService:
         code: str | None = None,
     ) -> SkillRun:
         result = await self._result(run, steps, forced)
-        audit = self._event(run.project, actor, "run.finish", "run", run.id, "recorded",
-                            "SKILL_RUN_" + result.completion.upper(),
-                            {"verification": result.verification, "digest": result.digest})
+        audit = self._event(
+            run.project,
+            actor,
+            "run.finish",
+            "run",
+            run.id,
+            "recorded",
+            "SKILL_RUN_" + result.completion.upper(),
+            {"verification": result.verification, "digest": result.digest},
+        )
         return await self._db(
             self._store.update_run,
-            run.model_copy(update={
-                "state": result.completion, "verification_outcome": result.verification,
-                "result": result, "code": code, "pending_native_request_id": None,
-                "revision": run.revision + 1, "updated_at": self._clock.now(),
-            }),
-            run.revision, audit,
+            run.model_copy(
+                update={
+                    "state": result.completion,
+                    "verification_outcome": result.verification,
+                    "result": result,
+                    "code": code,
+                    "pending_native_request_id": None,
+                    "revision": run.revision + 1,
+                    "updated_at": self._clock.now(),
+                }
+            ),
+            run.revision,
+            audit,
         )
 
     async def _result(
@@ -1822,9 +2256,9 @@ class SkillService:
         mandatory = [step for step in steps if step.spec.mandatory]
         progressed = any(step.status in {"satisfied", "failed"} for step in steps)
         missing = [
-            step for step in mandatory
-            if step.status in {"unavailable", "blocked", "cancelled", "pending",
-                               "waiting_approval"}
+            step
+            for step in mandatory
+            if step.status in {"unavailable", "blocked", "cancelled", "pending", "waiting_approval"}
         ]
         completion: RunState
         if forced is not None:
@@ -1856,25 +2290,41 @@ class SkillService:
                     manifests.append(dependency.manifest)
         for manifest in manifests:
             expansion_stops.extend(manifest.result.stop_conditions)
-        finding_names = {
-            name for manifest in manifests for name in manifest.result.finding_steps
-        }
+        finding_names = {name for manifest in manifests for name in manifest.result.finding_steps}
         findings: list[Finding] = []
         for step in steps:
             short = step.spec.name.rsplit(".", 1)[-1]
             remote = bool(step.output and step.output.get("remote_observation"))
             if step.status == "failed" and short in finding_names:
-                findings.append(Finding(step=step.spec.name, operation=step.spec.operation,
-                                        kind="demonstrated_failure", code=step.code,
-                                        evidence_ref=step.result_ref))
+                findings.append(
+                    Finding(
+                        step=step.spec.name,
+                        operation=step.spec.operation,
+                        kind="demonstrated_failure",
+                        code=step.code,
+                        evidence_ref=step.result_ref,
+                    )
+                )
             elif step.spec.mandatory and step.status in {"unavailable", "blocked"}:
-                findings.append(Finding(step=step.spec.name, operation=step.spec.operation,
-                                        kind="missing_evidence", code=step.code,
-                                        evidence_ref=step.result_ref))
+                findings.append(
+                    Finding(
+                        step=step.spec.name,
+                        operation=step.spec.operation,
+                        kind="missing_evidence",
+                        code=step.code,
+                        evidence_ref=step.result_ref,
+                    )
+                )
             elif remote and step.status in {"satisfied", "failed"}:
-                findings.append(Finding(step=step.spec.name, operation=step.spec.operation,
-                                        kind="remote_observation", code=step.code,
-                                        evidence_ref=step.result_ref))
+                findings.append(
+                    Finding(
+                        step=step.spec.name,
+                        operation=step.spec.operation,
+                        kind="remote_observation",
+                        code=step.code,
+                        evidence_ref=step.result_ref,
+                    )
+                )
         any_failed = any(step.status == "failed" for step in steps)
         any_unavailable = any(step.status in {"unavailable", "blocked"} for step in steps)
         qualifications: dict[str, StopCondition] = {}
@@ -1907,7 +2357,11 @@ class SkillService:
         )
 
     async def cancel(
-        self, project: UUID, actor: Actor, run_id: UUID, request_id: UUID,
+        self,
+        project: UUID,
+        actor: Actor,
+        run_id: UUID,
+        request_id: UUID,
         expected_revision: int,
     ) -> Json:
         """Prevent further admissions. An in-flight step settles through its own CAS and
@@ -1925,7 +2379,9 @@ class SkillService:
             for step in steps:
                 if step.status in {"pending", "waiting_approval"}:
                     run, step = await self._transition(
-                        run, step, (step.status,),
+                        run,
+                        step,
+                        (step.status,),
                         {"status": "cancelled", "code": "SKILL_RUN_CANCELLED"},
                     )
                 updated.append(step)
@@ -1935,9 +2391,14 @@ class SkillService:
             }
 
         return await self._guarded(
-            project, actor, "run.cancel", "run", run_id,
-            self._idempotent(project, request_id, "run.cancel",
-                             [str(run_id), expected_revision], compute),
+            project,
+            actor,
+            "run.cancel",
+            "run",
+            run_id,
+            self._idempotent(
+                project, request_id, "run.cancel", [str(run_id), expected_revision], compute
+            ),
         )
 
     # ------------------------------------------------------------------ handoffs
@@ -1962,29 +2423,47 @@ class SkillService:
                 "what is affected and what evidence would confirm or refute it?"
             )
             for target in ("investigation", "plan"):
-                questions.append({
-                    "target": target, "status": "conditional", "question": question,
-                    "evidence_ref": finding.evidence_ref, "code": finding.code,
-                    "created": False,
-                })
+                questions.append(
+                    {
+                        "target": target,
+                        "status": "conditional",
+                        "question": question,
+                        "evidence_ref": finding.evidence_ref,
+                        "code": finding.code,
+                        "created": False,
+                    }
+                )
             if finding.kind == "demonstrated_failure":
-                memory.append({
-                    "status": "suggested", "requires_review": True, "written": False,
-                    "summary": f"{run.qualified_name}: {finding.step} failed ({finding.code})",
-                    "evidence_ref": finding.evidence_ref,
-                    "expiry": "requires_operator_choice",
-                    "conflicts": "check_existing_memory_before_writing",
-                })
-        return {"run": str(run.id), "result_digest": run.result.digest, "handoffs": questions,
-                "memory_suggestions": memory}
+                memory.append(
+                    {
+                        "status": "suggested",
+                        "requires_review": True,
+                        "written": False,
+                        "summary": f"{run.qualified_name}: {finding.step} failed ({finding.code})",
+                        "evidence_ref": finding.evidence_ref,
+                        "expiry": "requires_operator_choice",
+                        "conflicts": "check_existing_memory_before_writing",
+                    }
+                )
+        return {
+            "run": str(run.id),
+            "result_digest": run.result.digest,
+            "handoffs": questions,
+            "memory_suggestions": memory,
+        }
 
 
 # ---------------------------------------------------------------------- helpers
 
 
 def _trust_label(decision: str) -> str:
-    return {"approved": "approved", "guidance_only": "guidance", "rejected": "rejected",
-            "rolled_back": "rolled_back", "revoked": "revoked"}.get(decision, "recorded")
+    return {
+        "approved": "approved",
+        "guidance_only": "guidance",
+        "rejected": "rejected",
+        "rolled_back": "rolled_back",
+        "revoked": "revoked",
+    }.get(decision, "recorded")
 
 
 def _link_fields(kind: str) -> tuple[str, ...]:
@@ -1998,7 +2477,9 @@ def _need_ok(step: SkillRunStep, need: SkillRunStep) -> bool:
         return True
     when = step.spec.when
     return (
-        when is not None and when[0] == need.ordinal and need.outcome is not None
+        when is not None
+        and when[0] == need.ordinal
+        and need.outcome is not None
         and need.outcome in when[1]
     )
 
@@ -2064,14 +2545,14 @@ def _typed_input(
 def _scalar(value: JsonValue) -> bool:
     if isinstance(value, (str, int, bool)):
         return True
-    return isinstance(value, list) and len(value) <= 16 and all(
-        isinstance(item, (str, int, bool)) for item in value
+    return (
+        isinstance(value, list)
+        and len(value) <= 16
+        and all(isinstance(item, (str, int, bool)) for item in value)
     )
 
 
-def _arguments(
-    spec: ExpandedStep, inputs: Json, by_ordinal: Mapping[int, SkillRunStep]
-) -> Json:
+def _arguments(spec: ExpandedStep, inputs: Json, by_ordinal: Mapping[int, SkillRunStep]) -> Json:
     """Resolve typed bindings. Only scalars (or short scalar lists) cross between steps."""
     result: Json = {}
     for name, binding in spec.arguments.items():
@@ -2109,14 +2590,10 @@ def _disclosure_digest(run: SkillRun, by_ordinal: Mapping[int, SkillRunStep]) ->
         for step in by_ordinal.values()
         if step.status in {"satisfied", "failed"}
     )
-    return skill_digest(
-        [str(run.id), run.closure_digest, evidence], domain="skill-disclosure.v1"
-    )
+    return skill_digest([str(run.id), run.closure_digest, evidence], domain="skill-disclosure.v1")
 
 
-def _obligation_verdicts(
-    run: SkillRun, by_ordinal: Mapping[int, SkillRunStep]
-) -> dict[str, str]:
+def _obligation_verdicts(run: SkillRun, by_ordinal: Mapping[int, SkillRunStep]) -> dict[str, str]:
     """Skill obligations are decided by their evidence steps' native outcomes; remote
     observations never satisfy them. Plan (base) obligations are decided only by a linked
     native verification report."""
@@ -2134,8 +2611,10 @@ def _obligation_verdicts(
         if ordinals is None:
             outcome = linked.get(obligation.id)
             verdicts[obligation.id] = (
-                "satisfied" if outcome == "satisfied"
-                else "violated" if outcome == "violated"
+                "satisfied"
+                if outcome == "satisfied"
+                else "violated"
+                if outcome == "violated"
                 else "unresolved"
             )
             continue
@@ -2155,4 +2634,3 @@ def _obligation_verdicts(
         else:
             verdicts[obligation.id] = "unresolved"
     return verdicts
-

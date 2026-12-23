@@ -64,7 +64,7 @@ def _parse_py(path: str, side: str, code: str) -> Any:
 
 
 def _make_structured_skill_manifest() -> SkillManifest:
-    return SkillManifest.model_validate(
+    manifest: SkillManifest = SkillManifest.model_validate(
         {
             "schema_version": 1,
             "namespace": "third-party",
@@ -126,6 +126,7 @@ def _make_structured_skill_manifest() -> SkillManifest:
             },
         }
     )
+    return manifest
 
 
 def _provider_case(
@@ -145,19 +146,19 @@ def _provider_case(
     args = arguments if arguments is not None else {"issue_key": "BL-1"}
     replay_doc = ProviderReplay(
         kind="provider_replay",
-        provider=provider,  # type: ignore[arg-type]
+        provider=provider,
         catalog=catalog,
         arguments=args,
         response=response,
         manual=manual,
-        classification=classification,  # type: ignore[arg-type]
+        classification=classification,
     ).model_dump(mode="json")
     grant_doc = (
         grant or GrantSimulation(kind="grant_simulation", permission_groups=("jira",))
     ).model_dump(mode="json")
     binding = ProviderScenarioBinding(
         kind="provider_scenario",
-        provider=provider,  # type: ignore[arg-type]
+        provider=provider,
         operation=operation,
         fixture=_write_fixture(root, replay_doc),
         grant=_write_fixture(root, grant_doc),
@@ -567,7 +568,7 @@ def test_external_integration_adapter_end_to_end(tmp_path: Path) -> None:
             tmp_path,
             name=f"ref-{tag}",
             oracle=Oracle(outcome="refused", required=[f"refused:{expected_code}"]),
-            **kwargs,  # type: ignore[arg-type]
+            **kwargs,
         )
         obs = milestone_g.execute(
             {

@@ -1,4 +1,5 @@
 """observability exports."""
+
 from alembic import op
 
 revision = "0036_observability_exports"

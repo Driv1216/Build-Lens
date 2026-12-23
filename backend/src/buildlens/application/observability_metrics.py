@@ -1,4 +1,5 @@
 """Measured subsets retain their denominators, units and missingness."""
+
 from collections import Counter, defaultdict
 from decimal import Decimal
 from math import ceil
@@ -6,8 +7,13 @@ from statistics import mean
 from typing import Any
 
 Data = dict[str, Any]
-GENERATORS = {"gemini.generate", "openai.generate", "semantic_local.send",
-              "semantic_gemini.send", "semantic_openai.send"}
+GENERATORS = {
+    "gemini.generate",
+    "openai.generate",
+    "semantic_local.send",
+    "semantic_gemini.send",
+    "semantic_openai.send",
+}
 
 
 def summarize(trace: Data) -> Data:
@@ -21,7 +27,9 @@ def summarize(trace: Data) -> Data:
             total = str(sum(Decimal(v) for v in values)) if values else None
         else:
             total = sum(values) if values else None
-        counters[part] = dict(measured=len(values), unknown=len(attempts)-len(values), total=total)
+        counters[part] = dict(
+            measured=len(values), unknown=len(attempts) - len(values), total=total
+        )
     roots = [s for s in spans if not s["parent"]]
     elapsed = roots[0]["duration_ns"] if len(roots) == 1 else None
     return dict(
@@ -46,22 +54,29 @@ def recent(traces: list[Data]) -> Data:
             outcomes["historical"] += 1
             continue
         if row["duration_ns"] is not None:
-            groups["elapsed"].append(row["duration_ns"]/1e6)
+            groups["elapsed"].append(row["duration_ns"] / 1e6)
         for s in trace["spans"]:
             if s["duration_ns"] is not None:
-                groups[s["operation"]].append(s["duration_ns"]/1e6)
+                groups[s["operation"]].append(s["duration_ns"] / 1e6)
         outcomes["with_errors" if row["errors"] else "no_recorded_errors"] += 1
         cost = row["usage"]["estimated_usd"]
         known += cost["measured"]
         unknown += cost["unknown"]
         if cost["total"] is not None:
             total_cost += Decimal(cost["total"])
-    return dict(window=len(traces), outcomes=outcomes, incomplete=incomplete,
-                estimated_usd=str(total_cost) if known else None,
-                priced_attempts=known, unpriced_attempts=unknown,
-                latency_ms={name: dict(n=len(xs), mean=mean(xs),
-                            p95=sorted(xs)[ceil(0.95*len(xs))-1]) for name,xs in groups.items()},
-                qualification="Most recent retained records. Timing is inclusive and can overlap.")
+    return dict(
+        window=len(traces),
+        outcomes=outcomes,
+        incomplete=incomplete,
+        estimated_usd=str(total_cost) if known else None,
+        priced_attempts=known,
+        unpriced_attempts=unknown,
+        latency_ms={
+            name: dict(n=len(xs), mean=mean(xs), p95=sorted(xs)[ceil(0.95 * len(xs)) - 1])
+            for name, xs in groups.items()
+        },
+        qualification="Most recent retained records. Timing is inclusive and can overlap.",
+    )
 
 
 def external_scores(calls: list[Data], feedback: list[Data]) -> Data:

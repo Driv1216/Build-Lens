@@ -73,15 +73,24 @@ def list_skills(
     api: str = API,
 ) -> None:
     """Discover trusted skills (default) or list every version for review."""
-    output(call(api, _project(
-        project, "/skills", view="inventory" if inventory else "discovery", q=query,
-        cursor=cursor,
-    )))
+    output(
+        call(
+            api,
+            _project(
+                project,
+                "/skills",
+                view="inventory" if inventory else "discovery",
+                q=query,
+                cursor=cursor,
+            ),
+        )
+    )
 
 
 @app.command()
 def inspect(
-    project: UUID, version: UUID,
+    project: UUID,
+    version: UUID,
     file: str | None = typer.Option(None, help="Show one package file (scripts are inert)."),
     api: str = API,
 ) -> None:
@@ -105,23 +114,42 @@ def import_zip(
     """Stream a local ZIP into a private import session; the result stays quarantined."""
     data = _read_archive(archive)
     expected = hashlib.sha256(data).hexdigest()
-    session = call(api, _project(project, "/skills/imports/sessions"), {
-        "request_id": str(uuid4()), "expected_total_bytes": len(data),
-        "expected_digest": expected, "publisher_claim": publisher,
-    })
+    session = call(
+        api,
+        _project(project, "/skills/imports/sessions"),
+        {
+            "request_id": str(uuid4()),
+            "expected_total_bytes": len(data),
+            "expected_digest": expected,
+            "publisher_claim": publisher,
+        },
+    )
     identifier = session["id"]
     revision = int(session["revision"])
     size = SKILL_IMPORT_BUDGET.chunk_bytes
     for offset in range(0, len(data), size):
-        part = data[offset:offset + size]
-        session = call(api, _project(project, f"/skills/imports/sessions/{identifier}/chunks"), {
-            "request_id": str(uuid4()), "offset": offset,
-            "data": base64.b64encode(part).decode("ascii"), "expected_revision": revision,
-        })
+        part = data[offset : offset + size]
+        session = call(
+            api,
+            _project(project, f"/skills/imports/sessions/{identifier}/chunks"),
+            {
+                "request_id": str(uuid4()),
+                "offset": offset,
+                "data": base64.b64encode(part).decode("ascii"),
+                "expected_revision": revision,
+            },
+        )
         revision = int(session["revision"])
-    output(call(api, _project(project, f"/skills/imports/sessions/{identifier}/commit"), {
-        "request_id": str(uuid4()), "expected_revision": revision,
-    }))
+    output(
+        call(
+            api,
+            _project(project, f"/skills/imports/sessions/{identifier}/commit"),
+            {
+                "request_id": str(uuid4()),
+                "expected_revision": revision,
+            },
+        )
+    )
 
 
 @app.command("import-github")
@@ -133,8 +161,7 @@ def import_github(
     api: str = API,
 ) -> None:
     """Import a package from completed, approved Stage 35 reads at one exact commit."""
-    body = GithubImport(request_id=uuid4(), root=root, attempts=attempts,
-                        publisher_claim=publisher)
+    body = GithubImport(request_id=uuid4(), root=root, attempts=attempts, publisher_claim=publisher)
     output(call(api, _project(project, "/skills/imports/github"), body.model_dump(mode="json")))
 
 
@@ -148,15 +175,26 @@ def import_project(
 
 
 def _decide(
-    project: UUID, version: UUID, digest: str, revision: int, api: str, confirmation: str | None,
-    body: Trust | Revoke, suffix: str,
+    project: UUID,
+    version: UUID,
+    digest: str,
+    revision: int,
+    api: str,
+    confirmation: str | None,
+    body: Trust | Revoke,
+    suffix: str,
 ) -> None:
     current = call(api, _project(project, f"/skills/versions/{version}"))
     if current.get("closure_digest") != digest or int(current.get("revision", 0)) != revision:
         raise typer.BadParameter("The version digest or revision differs from what you reviewed.")
     _confirm(body, confirmation)
-    output(call(api, _project(project, f"/skills/versions/{version}/{suffix}"),
-                body.model_dump(mode="json")))
+    output(
+        call(
+            api,
+            _project(project, f"/skills/versions/{version}/{suffix}"),
+            body.model_dump(mode="json"),
+        )
+    )
 
 
 @app.command()
@@ -176,10 +214,15 @@ def trust(
     """Terminal-only trust decision for one exact version closure."""
     if decision not in {"approved", "guidance_only", "rejected", "rolled_back"}:
         raise typer.BadParameter("Unknown decision.")
-    body = Trust.model_validate({
-        "request_id": str(request or uuid4()), "decision": decision, "closure_digest": digest,
-        "expected_revision": revision, "note": note,
-    })
+    body = Trust.model_validate(
+        {
+            "request_id": str(request or uuid4()),
+            "decision": decision,
+            "closure_digest": digest,
+            "expected_revision": revision,
+            "note": note,
+        }
+    )
     _decide(project, version, digest, revision, api, confirmation, body, "trust")
 
 
@@ -195,8 +238,9 @@ def revoke(
     api: str = API,
 ) -> None:
     """Terminal-only revocation: fences the next step of every dependent run."""
-    body = Revoke(request_id=request or uuid4(), closure_digest=digest,
-                  expected_revision=revision, note=note)
+    body = Revoke(
+        request_id=request or uuid4(), closure_digest=digest, expected_revision=revision, note=note
+    )
     _decide(project, version, digest, revision, api, confirmation, body, "revoke")
 
 
@@ -229,8 +273,15 @@ def run(
         if plan is None or plan_revision is None or strategy is None:
             raise typer.BadParameter("--plan, --plan-revision and --strategy go together.")
         reference = PlanRef(plan=plan, revision=plan_revision, strategy=strategy)
-    body = RunCreate(request_id=uuid4(), version=version, closure_digest=digest,
-                     snapshot=snapshot, snapshots=compare, inputs=values, plan=reference)
+    body = RunCreate(
+        request_id=uuid4(),
+        version=version,
+        closure_digest=digest,
+        snapshot=snapshot,
+        snapshots=compare,
+        inputs=values,
+        plan=reference,
+    )
     output(call(api, _project(project, "/skill-runs"), body.model_dump(mode="json")))
 
 
@@ -270,19 +321,27 @@ def advance(
             {"ordinal": ordinal, "kind": kind, "record": fields, "digest": disclosure_digest}
         )
     body = Advance(request_id=uuid4(), expected_revision=revision, link=link)
-    output(call(api, _project(project, f"/skill-runs/{quote(str(run_id))}/advance"),
-                body.model_dump(mode="json")))
+    output(
+        call(
+            api,
+            _project(project, f"/skill-runs/{quote(str(run_id))}/advance"),
+            body.model_dump(mode="json"),
+        )
+    )
 
 
 @app.command()
 def cancel(
-    project: UUID, run_id: UUID, revision: int = typer.Option(..., help="Expected revision."),
+    project: UUID,
+    run_id: UUID,
+    revision: int = typer.Option(..., help="Expected revision."),
     api: str = API,
 ) -> None:
     """Stop further admissions; an in-flight step still settles and stays visible."""
     body = Cancel(request_id=uuid4(), expected_revision=revision)
-    output(call(api, _project(project, f"/skill-runs/{run_id}/cancel"),
-                body.model_dump(mode="json")))
+    output(
+        call(api, _project(project, f"/skill-runs/{run_id}/cancel"), body.model_dump(mode="json"))
+    )
 
 
 @app.command()

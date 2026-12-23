@@ -127,8 +127,10 @@ class OAuthFlows:
         client_auth: bool = False,
     ) -> ExternalRequestEnvelope:
         origin, path = _origin(url)
-        if origin not in OAUTH_ORIGINS and origin != connection.origin and not (
-            connection.oauth is not None and origin == _origin(connection.oauth.issuer)[0]
+        if (
+            origin not in OAUTH_ORIGINS
+            and origin != connection.origin
+            and not (connection.oauth is not None and origin == _origin(connection.oauth.issuer)[0])
         ):
             raise ExternalError("denial", "OAUTH_ENDPOINT_NOT_APPROVED")
         query = urlsplit(url).query
@@ -203,8 +205,10 @@ class OAuthFlows:
         if not isinstance(servers, list) or client.issuer not in servers:
             raise ExternalError("denial", "OAUTH_ISSUER_NOT_ADVERTISED")
         issuer_origin, issuer_path = _origin(client.issuer)
-        well_known = issuer_origin + "/.well-known/oauth-authorization-server" + (
-            issuer_path.rstrip("/") if issuer_path != "/" else ""
+        well_known = (
+            issuer_origin
+            + "/.well-known/oauth-authorization-server"
+            + (issuer_path.rstrip("/") if issuer_path != "/" else "")
         )
         server = await self._call(connection, self._envelope(connection, "GET", well_known))
         data = server.body
@@ -248,7 +252,12 @@ class OAuthFlows:
             if len(self._pending) >= self._capacity:
                 raise ExternalError("exhausted_budget", "OAUTH_PENDING_CAPACITY")
             self._pending[hashlib.sha256(state.encode()).hexdigest()] = _Pending(
-                connection, session_digest, verifier, client.redirect_uri, metadata, route,
+                connection,
+                session_digest,
+                verifier,
+                client.redirect_uri,
+                metadata,
+                route,
                 now + STATE_SECONDS,
             )
         query = urlencode(
@@ -303,8 +312,13 @@ class OAuthFlows:
             form["client_id"] = client.client_id
         response = await self._call(
             connection,
-            self._envelope(connection, "POST", pending.metadata.token_endpoint, form,
-                           client_auth=credential is not None),
+            self._envelope(
+                connection,
+                "POST",
+                pending.metadata.token_endpoint,
+                form,
+                client_auth=credential is not None,
+            ),
             credential,
         )
         return self._grant(connection, pending.session_digest, pending.metadata.issuer, response)
@@ -330,14 +344,22 @@ class OAuthFlows:
                 form["client_id"] = client.client_id
             response = await self._call(
                 connection,
-                self._envelope(connection, "POST", metadata.token_endpoint, form,
-                               client_auth=credential is not None),
+                self._envelope(
+                    connection,
+                    "POST",
+                    metadata.token_endpoint,
+                    form,
+                    client_auth=credential is not None,
+                ),
                 credential,
             )
             return self._grant(connection, "refresh", metadata.issuer, response)
 
     def _grant(
-        self, connection: ConnectionRecord, session_digest: str, issuer: str,
+        self,
+        connection: ConnectionRecord,
+        session_digest: str,
+        issuer: str,
         response: WireResponse,
     ) -> OAuthGrant:
         body = response.body
@@ -345,8 +367,11 @@ class OAuthFlows:
             raise ExternalError("denial", "OAUTH_TOKEN_REJECTED")
         access = body.get("access_token")
         kind = body.get("token_type")
-        if not isinstance(access, str) or not access or not isinstance(kind, str) or (
-            kind.lower() != "bearer"
+        if (
+            not isinstance(access, str)
+            or not access
+            or not isinstance(kind, str)
+            or (kind.lower() != "bearer")
         ):
             raise ExternalError("unsupported_contract", "OAUTH_TOKEN_MALFORMED")
         refresh = body.get("refresh_token")
@@ -355,7 +380,8 @@ class OAuthFlows:
         expires_in: JsonValue = body.get("expires_in")
         expires_at = (
             datetime.now(UTC) + timedelta(seconds=int(expires_in))
-            if isinstance(expires_in, int) and 0 < expires_in < 10**8 else None
+            if isinstance(expires_in, int) and 0 < expires_in < 10**8
+            else None
         )
         return OAuthGrant(
             project=connection.project,
@@ -371,8 +397,7 @@ class OAuthFlows:
     def forget(self, connection: UUID) -> None:
         self._forgotten.add(connection)
         self._pending = {
-            key: value for key, value in self._pending.items()
-            if value.connection.id != connection
+            key: value for key, value in self._pending.items() if value.connection.id != connection
         }
         for key in [key for key in self._refresh if key[0] == connection]:
             self._refresh.pop(key, None)

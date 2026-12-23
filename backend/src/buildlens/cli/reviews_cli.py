@@ -51,14 +51,27 @@ def _project(project: UUID, suffix: str, **query: object) -> str:
     return f"/projects/{project}{suffix}" + ("?" + urlencode(params) if params else "")
 
 
-def _create(project: UUID, origin: dict[str, Any], series: str | None, mode: str | None,
-            cursor: str | None, model_pass: bool, api: str) -> None:
+def _create(
+    project: UUID,
+    origin: dict[str, Any],
+    series: str | None,
+    mode: str | None,
+    cursor: str | None,
+    model_pass: bool,
+    api: str,
+) -> None:
     if mode is not None and mode not in {"exact", "calibrated"}:
         raise typer.BadParameter("--mode must be exact or calibrated.")
-    body = ReviewCreate.model_validate({
-        "request_id": str(uuid4()), "origin": origin, "series": series,
-        "matcher_mode": mode, "cursor": cursor, "model_pass": model_pass,
-    })
+    body = ReviewCreate.model_validate(
+        {
+            "request_id": str(uuid4()),
+            "origin": origin,
+            "series": series,
+            "matcher_mode": mode,
+            "cursor": cursor,
+            "model_pass": model_pass,
+        }
+    )
     output(call(api, _project(project, "/reviews"), body.model_dump(mode="json")))
 
 
@@ -67,32 +80,57 @@ def _create(project: UUID, origin: dict[str, Any], series: str | None, mode: str
 
 @app.command()
 def snapshots(
-    project: UUID, base: UUID, head: UUID, series: str | None = Series,
-    mode: str | None = Mode, cursor: str | None = Cursor,
+    project: UUID,
+    base: UUID,
+    head: UUID,
+    series: str | None = Series,
+    mode: str | None = Mode,
+    cursor: str | None = Cursor,
     model_pass: bool = typer.Option(False, help="Request the separately approved model pass."),
     api: str = API,
 ) -> None:
     """Review a pair of admitted local snapshots."""
-    _create(project, {"kind": "snapshots", "base": str(base), "head": str(head)}, series,
-            mode, cursor, model_pass, api)
+    _create(
+        project,
+        {"kind": "snapshots", "base": str(base), "head": str(head)},
+        series,
+        mode,
+        cursor,
+        model_pass,
+        api,
+    )
 
 
 @app.command()
 def build(
-    project: UUID, run: UUID,
+    project: UUID,
+    run: UUID,
     checkpoint: str = typer.Option(..., help="Checkpoint retained by the same Build run."),
-    series: str | None = Series, mode: str | None = Mode, cursor: str | None = Cursor,
+    series: str | None = Series,
+    mode: str | None = Mode,
+    cursor: str | None = Cursor,
     api: str = API,
 ) -> None:
     """Review a sealed Build baseline against one retained checkpoint."""
-    _create(project, {"kind": "build", "run": str(run), "checkpoint": checkpoint}, series,
-            mode, cursor, False, api)
+    _create(
+        project,
+        {"kind": "build", "run": str(run), "checkpoint": checkpoint},
+        series,
+        mode,
+        cursor,
+        False,
+        api,
+    )
 
 
 @app.command()
 def patch(
-    project: UUID, base: UUID, diff: Path,
-    series: str | None = Series, mode: str | None = Mode, api: str = API,
+    project: UUID,
+    base: UUID,
+    diff: Path,
+    series: str | None = Series,
+    mode: str | None = Mode,
+    api: str = API,
 ) -> None:
     """Review an exact Stage 16 patch (eight files, 256 KiB, same-path hunks) over a snapshot."""
     with diff.open("rb") as handle:
@@ -103,8 +141,9 @@ def patch(
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         raise typer.BadParameter("The patch must be UTF-8.") from None
-    _create(project, {"kind": "patch", "base": str(base), "patch": text}, series, mode, None,
-            False, api)
+    _create(
+        project, {"kind": "patch", "base": str(base), "patch": text}, series, mode, None, False, api
+    )
 
 
 @app.command("pull-request")
@@ -116,17 +155,30 @@ def pull_request(
     files: list[UUID] = typer.Option(..., help="Completed github.pull_request_files attempts."),
     base_snapshot: UUID | None = typer.Option(None, help="Clean snapshot at the base commit."),
     head_snapshot: UUID | None = typer.Option(None, help="Clean snapshot at the head commit."),
-    series: str | None = Series, mode: str | None = Mode, cursor: str | None = Cursor,
+    series: str | None = Series,
+    mode: str | None = Mode,
+    cursor: str | None = Cursor,
     api: str = API,
 ) -> None:
     """Review a pull request from completed Stage 35 reads. Without matching clean local
     snapshots the review is a remote observation only (metadata-only)."""
-    _create(project, {
-        "kind": "github_pr", "connection": str(connection), "pull_number": number,
-        "pull_request": str(observation), "files": [str(item) for item in files],
-        "base_snapshot": str(base_snapshot) if base_snapshot else None,
-        "head_snapshot": str(head_snapshot) if head_snapshot else None,
-    }, series, mode, cursor, False, api)
+    _create(
+        project,
+        {
+            "kind": "github_pr",
+            "connection": str(connection),
+            "pull_number": number,
+            "pull_request": str(observation),
+            "files": [str(item) for item in files],
+            "base_snapshot": str(base_snapshot) if base_snapshot else None,
+            "head_snapshot": str(head_snapshot) if head_snapshot else None,
+        },
+        series,
+        mode,
+        cursor,
+        False,
+        api,
+    )
 
 
 # ------------------------------------------------------------------ inspect
@@ -146,8 +198,11 @@ def show(project: UUID, review: UUID, api: str = API) -> None:
 
 @app.command()
 def paths(
-    project: UUID, review: UUID, after: int = -1,
-    status: str | None = typer.Option(None, help="Filter by path status."), api: str = API,
+    project: UUID,
+    review: UUID,
+    after: int = -1,
+    status: str | None = typer.Option(None, help="Filter by path status."),
+    api: str = API,
 ) -> None:
     """Show path rows with fingerprints, eligibility, parse status and gaps."""
     output(call(api, _project(project, f"/reviews/{review}/paths", after=after, status=status)))
@@ -155,8 +210,11 @@ def paths(
 
 @app.command()
 def matches(
-    project: UUID, review: UUID, after: int = -1,
-    kind: str | None = typer.Option(None, help="Filter by match kind."), api: str = API,
+    project: UUID,
+    review: UUID,
+    after: int = -1,
+    kind: str | None = typer.Option(None, help="Filter by match kind."),
+    api: str = API,
 ) -> None:
     """Show declaration correspondences (scores are ranking heuristics, never proof)."""
     output(call(api, _project(project, f"/reviews/{review}/matches", after=after, kind=kind)))
@@ -164,13 +222,22 @@ def matches(
 
 @app.command()
 def findings(
-    project: UUID, review: UUID,
+    project: UUID,
+    review: UUID,
     include_unsupported: bool = typer.Option(False, help="Include omitted unsupported claims."),
     api: str = API,
 ) -> None:
     """Show findings with their policy decisions."""
-    output(call(api, _project(project, f"/reviews/{review}/findings",
-                              include_unsupported=str(include_unsupported).lower())))
+    output(
+        call(
+            api,
+            _project(
+                project,
+                f"/reviews/{review}/findings",
+                include_unsupported=str(include_unsupported).lower(),
+            ),
+        )
+    )
 
 
 @app.command()
@@ -188,9 +255,17 @@ def audit(project: UUID, cursor: str | None = None, api: str = API) -> None:
 # ------------------------------------------------------------------ policies
 
 
-def _terminal(project: UUID, current_path: str, digest: str, revision: int,
-              revision_field: str, confirmation: str | None, body: BaseModel,
-              suffix: str, api: str) -> None:
+def _terminal(
+    project: UUID,
+    current_path: str,
+    digest: str,
+    revision: int,
+    revision_field: str,
+    confirmation: str | None,
+    body: BaseModel,
+    suffix: str,
+    api: str,
+) -> None:
     current = call(api, _project(project, current_path))
     if current.get("digest") != digest or int(current.get(revision_field, 0)) != revision:
         raise typer.BadParameter("The digest or revision differs from what you reviewed.")
@@ -200,7 +275,8 @@ def _terminal(project: UUID, current_path: str, digest: str, revision: int,
 
 @policy_app.command("propose")
 def propose_policy(
-    project: UUID, body: Path,
+    project: UUID,
+    body: Path,
     effective_at: datetime | None = typer.Option(None, help="Effective time (ISO 8601)."),
     api: str = API,
 ) -> None:
@@ -242,7 +318,8 @@ def preview_policy(project: UUID, policy: UUID, limit: int = 10, api: str = API)
 
 @policy_app.command("activate")
 def activate_policy(
-    project: UUID, policy: UUID,
+    project: UUID,
+    policy: UUID,
     digest: str = typer.Option(..., help="Exact policy digest you reviewed."),
     revision: int = typer.Option(..., help="Expected record revision."),
     confirmation: str | None = typer.Option(
@@ -252,10 +329,18 @@ def activate_policy(
     api: str = API,
 ) -> None:
     """Terminal-only activation of one exact policy revision."""
-    body = PolicyActivate(request_id=request or uuid4(), digest=digest,
-                          expected_revision=revision)
-    _terminal(project, f"/review-policies/{policy}", digest, revision, "record_revision",
-              confirmation, body, f"/review-policies/{policy}/activate", api)
+    body = PolicyActivate(request_id=request or uuid4(), digest=digest, expected_revision=revision)
+    _terminal(
+        project,
+        f"/review-policies/{policy}",
+        digest,
+        revision,
+        "record_revision",
+        confirmation,
+        body,
+        f"/review-policies/{policy}/activate",
+        api,
+    )
 
 
 # ------------------------------------------------------------------ exceptions
@@ -263,16 +348,19 @@ def activate_policy(
 
 @exception_app.command("propose")
 def propose_exception(
-    project: UUID, finding_id: UUID,
+    project: UUID,
+    finding_id: UUID,
     reason: str = typer.Option(..., help="Why the exception is acceptable."),
     expires_at: datetime = typer.Option(..., help="Expiry (ISO 8601, within the policy cap)."),
     api: str = API,
 ) -> None:
     """Propose a scoped exception for one cause under the active policy revision."""
-    body = ExceptionPropose(request_id=uuid4(), finding=finding_id, reason=reason,
-                            expires_at=expires_at)
-    output(call(api, _project(project, "/review-policies/exceptions"),
-                body.model_dump(mode="json")))
+    body = ExceptionPropose(
+        request_id=uuid4(), finding=finding_id, reason=reason, expires_at=expires_at
+    )
+    output(
+        call(api, _project(project, "/review-policies/exceptions"), body.model_dump(mode="json"))
+    )
 
 
 @exception_app.command("list")
@@ -283,7 +371,8 @@ def list_exceptions(project: UUID, policy: UUID | None = None, api: str = API) -
 
 @exception_app.command("approve")
 def approve_exception(
-    project: UUID, exception: UUID,
+    project: UUID,
+    exception: UUID,
     digest: str = typer.Option(..., help="Exact exception digest you reviewed."),
     revision: int = typer.Option(..., help="Expected record revision."),
     confirmation: str | None = typer.Option(None, help="Browser confirmation digest."),
@@ -298,11 +387,17 @@ def approve_exception(
         raise typer.BadParameter("Exception not found.")
     if current.get("digest") != digest or int(current.get("record_revision", 0)) != revision:
         raise typer.BadParameter("The digest or revision differs from what you reviewed.")
-    body = ExceptionActivate(request_id=request or uuid4(), digest=digest,
-                             expected_revision=revision)
+    body = ExceptionActivate(
+        request_id=request or uuid4(), digest=digest, expected_revision=revision
+    )
     _confirm(body, confirmation)
-    output(call(api, _project(project, f"/review-policies/exceptions/{exception}/activate"),
-                body.model_dump(mode="json")))
+    output(
+        call(
+            api,
+            _project(project, f"/review-policies/exceptions/{exception}/activate"),
+            body.model_dump(mode="json"),
+        )
+    )
 
 
 # ------------------------------------------------------------------ publication
@@ -310,18 +405,25 @@ def approve_exception(
 
 @publication_app.command("preview")
 def preview_publication(
-    project: UUID, review: UUID,
+    project: UUID,
+    review: UUID,
     event: str | None = typer.Option(None, help="COMMENT | REQUEST_CHANGES (default: policy)."),
     select: list[UUID] = typer.Option([], "--finding", help="Publish only these findings."),
     api: str = API,
 ) -> None:
     """Render a commit-pinned publication preview. Nothing is sent."""
-    body = PublicationPreview.model_validate({
-        "request_id": str(uuid4()), "event": event,
-        "findings": [str(item) for item in select] or None,
-    })
-    output(call(api, _project(project, f"/reviews/{review}/publications"),
-                body.model_dump(mode="json")))
+    body = PublicationPreview.model_validate(
+        {
+            "request_id": str(uuid4()),
+            "event": event,
+            "findings": [str(item) for item in select] or None,
+        }
+    )
+    output(
+        call(
+            api, _project(project, f"/reviews/{review}/publications"), body.model_dump(mode="json")
+        )
+    )
 
 
 @publication_app.command("show")
@@ -332,7 +434,8 @@ def show_publication(project: UUID, publication: UUID, api: str = API) -> None:
 
 @publication_app.command("approve")
 def approve_publication(
-    project: UUID, publication: UUID,
+    project: UUID,
+    publication: UUID,
     digest: str = typer.Option(..., help="Exact publication digest you reviewed."),
     revision: int = typer.Option(..., help="Expected publication revision."),
     api: str = API,
@@ -342,16 +445,28 @@ def approve_publication(
     if current.get("digest") != digest or int(current.get("revision", 0)) != revision:
         raise typer.BadParameter("The digest or revision differs from what you reviewed.")
     body = PublicationApprove(request_id=uuid4(), digest=digest, expected_revision=revision)
-    output(call(api, _project(project, f"/reviews/publications/{publication}/approve"),
-                body.model_dump(mode="json")))
+    output(
+        call(
+            api,
+            _project(project, f"/reviews/publications/{publication}/approve"),
+            body.model_dump(mode="json"),
+        )
+    )
 
 
 @publication_app.command("reconcile")
 def reconcile_publication(
-    project: UUID, publication: UUID,
-    revision: int = typer.Option(..., help="Expected publication revision."), api: str = API,
+    project: UUID,
+    publication: UUID,
+    revision: int = typer.Option(..., help="Expected publication revision."),
+    api: str = API,
 ) -> None:
     """Re-read the Stage 35 attempt of an uncertain publication."""
     body = PublicationReconcile(request_id=uuid4(), expected_revision=revision)
-    output(call(api, _project(project, f"/reviews/publications/{publication}/reconcile"),
-                body.model_dump(mode="json")))
+    output(
+        call(
+            api,
+            _project(project, f"/reviews/publications/{publication}/reconcile"),
+            body.model_dump(mode="json"),
+        )
+    )

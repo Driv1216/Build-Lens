@@ -89,9 +89,14 @@ class SqlAlchemySkillStore:
         payload = _payload(event)
         session.execute(
             insert(AUDIT).values(
-                project_id=event.project, id=event.id, created_at=event.at, payload=payload,
-                fingerprint=fingerprint(payload), action=event.action,
-                decision=event.decision, subject_id=event.subject_id,
+                project_id=event.project,
+                id=event.id,
+                created_at=event.at,
+                payload=payload,
+                fingerprint=fingerprint(payload),
+                action=event.action,
+                decision=event.decision,
+                subject_id=event.subject_id,
             )
         )
 
@@ -129,7 +134,8 @@ class SqlAlchemySkillStore:
         return Page(
             items=tuple(items),
             cursor=encode_cursor("skills." + kind, project, last.created_at, last.id)
-            if last else None,
+            if last
+            else None,
         )
 
     def stored_response(
@@ -146,7 +152,9 @@ class SqlAlchemySkillStore:
         if row is None:
             return None
         return StoredResponse(
-            request_id=request_id, operation=operation, content_hash=row.content_hash,
+            request_id=request_id,
+            operation=operation,
+            content_hash=row.content_hash,
             response=row.response,
         )
 
@@ -155,8 +163,10 @@ class SqlAlchemySkillStore:
             session.execute(
                 pg_insert(REQUESTS)
                 .values(
-                    project_id=project, request_id=response.request_id,
-                    operation=response.operation, content_hash=response.content_hash,
+                    project_id=project,
+                    request_id=response.request_id,
+                    operation=response.operation,
+                    content_hash=response.content_hash,
                     response=response.response,
                 )
                 .on_conflict_do_nothing(index_elements=["project_id", "request_id", "operation"])
@@ -179,11 +189,16 @@ class SqlAlchemySkillStore:
     def _session_values(item: ImportSession) -> dict[str, object]:
         payload = _payload(item)
         return dict(
-            payload=payload, fingerprint=fingerprint(payload), state=item.state,
+            payload=payload,
+            fingerprint=fingerprint(payload),
+            state=item.state,
             expected_total_bytes=item.expected_total_bytes,
-            expected_digest=item.expected_digest, received_bytes=item.received_bytes,
-            next_offset=item.next_offset, expires_at=item.expires_at,
-            committed_version=item.committed_version, rejection_reason=item.rejection_reason,
+            expected_digest=item.expected_digest,
+            received_bytes=item.received_bytes,
+            next_offset=item.next_offset,
+            expires_at=item.expires_at,
+            committed_version=item.committed_version,
+            rejection_reason=item.rejection_reason,
             revision=item.revision,
         )
 
@@ -192,8 +207,11 @@ class SqlAlchemySkillStore:
             with self._tx() as session:
                 session.execute(
                     insert(SESSIONS).values(
-                        project_id=item.project, id=item.id, created_at=item.created_at,
-                        request_id=item.request_id, **self._session_values(item),
+                        project_id=item.project,
+                        id=item.id,
+                        created_at=item.created_at,
+                        request_id=item.request_id,
+                        **self._session_values(item),
                     )
                 )
                 self._audit(session, audit)
@@ -234,15 +252,20 @@ class SqlAlchemySkillStore:
                 if offset != current.next_offset:
                     raise skill_error(
                         "revision_conflict",
-                        "SKILL_CHUNK_OVERLAP" if offset < current.next_offset
+                        "SKILL_CHUNK_OVERLAP"
+                        if offset < current.next_offset
                         else "SKILL_CHUNK_GAP",
                     )
                 if current.received_bytes + len(data) > current.expected_total_bytes:
                     raise skill_error("exhausted_budget", "SKILL_CHUNK_EXCEEDS_TOTAL")
                 session.execute(
                     insert(CHUNKS).values(
-                        project_id=item.project, session=item.id, chunk_offset=offset,
-                        length=len(data), digest=hashlib.sha256(data).hexdigest(), data=data,
+                        project_id=item.project,
+                        session=item.id,
+                        chunk_offset=offset,
+                        length=len(data),
+                        digest=hashlib.sha256(data).hexdigest(),
+                        data=data,
                     )
                 )
                 updated: ImportSession = current.model_copy(
@@ -318,8 +341,12 @@ class SqlAlchemySkillStore:
     def _package_values(item: SkillPackage) -> dict[str, object]:
         payload = _payload(item)
         return dict(
-            payload=payload, fingerprint=fingerprint(payload), source=item.source,
-            namespace=item.namespace, name=item.name, current_version=item.current_version,
+            payload=payload,
+            fingerprint=fingerprint(payload),
+            source=item.source,
+            namespace=item.namespace,
+            name=item.name,
+            current_version=item.current_version,
             revision=item.revision,
         )
 
@@ -327,11 +354,17 @@ class SqlAlchemySkillStore:
     def _version_values(item: SkillVersion) -> dict[str, object]:
         payload = _payload(item)
         return dict(
-            payload=payload, fingerprint=fingerprint(payload), package=item.package,
-            version=item.version, content_digest=item.content_digest,
-            closure_digest=item.closure_digest, source_revision=item.source_revision,
-            trust_status=item.trust_status, guidance_only=item.guidance_only,
-            previous_version=item.previous_version, revision=item.revision,
+            payload=payload,
+            fingerprint=fingerprint(payload),
+            package=item.package,
+            version=item.version,
+            content_digest=item.content_digest,
+            closure_digest=item.closure_digest,
+            source_revision=item.source_revision,
+            trust_status=item.trust_status,
+            guidance_only=item.guidance_only,
+            previous_version=item.previous_version,
+            revision=item.revision,
         )
 
     def package_by_name(self, project: UUID, namespace: str, name: str) -> SkillPackage | None:
@@ -372,31 +405,39 @@ class SqlAlchemySkillStore:
                     initial = package.model_copy(update={"current_version": None})
                     session.execute(
                         insert(PACKAGES).values(
-                            project_id=package.project, id=package.id,
-                            created_at=package.created_at, **self._package_values(initial),
+                            project_id=package.project,
+                            id=package.id,
+                            created_at=package.created_at,
+                            **self._package_values(initial),
                         )
                     )
                 else:
                     locked = session.execute(
                         select(PACKAGES.c.revision)
-                        .where(PACKAGES.c.project_id == package.project,
-                               PACKAGES.c.id == package.id)
+                        .where(
+                            PACKAGES.c.project_id == package.project, PACKAGES.c.id == package.id
+                        )
                         .with_for_update()
                     ).first()
                     if locked is None:
                         raise skill_error("not_found", "SKILL_PACKAGE_NOT_FOUND")
                 session.execute(
                     insert(VERSIONS).values(
-                        project_id=version.project, id=version.id,
-                        created_at=version.created_at, **self._version_values(version),
+                        project_id=version.project,
+                        id=version.id,
+                        created_at=version.created_at,
+                        **self._version_values(version),
                     )
                 )
                 for pin in version.dependencies:
                     session.execute(
                         insert(DEPENDENCIES).values(
-                            project_id=version.project, version=version.id, alias=pin.alias,
+                            project_id=version.project,
+                            version=version.id,
+                            alias=pin.alias,
                             dependency_version=pin.version,
-                            dependency_digest=pin.content_digest, depth=pin.depth,
+                            dependency_digest=pin.content_digest,
+                            depth=pin.depth,
                         )
                     )
                 if package.current_version == version.id:
@@ -406,8 +447,9 @@ class SqlAlchemySkillStore:
                     )
                     session.execute(
                         update(PACKAGES)
-                        .where(PACKAGES.c.project_id == package.project,
-                               PACKAGES.c.id == package.id)
+                        .where(
+                            PACKAGES.c.project_id == package.project, PACKAGES.c.id == package.id
+                        )
                         .values(updated_at=text("now()"), **self._package_values(moved))
                     )
                 self._audit(session, audit)
@@ -462,8 +504,10 @@ class SqlAlchemySkillStore:
                 .select_from(
                     VERSIONS.join(
                         PACKAGES,
-                        and_(PACKAGES.c.project_id == VERSIONS.c.project_id,
-                             PACKAGES.c.id == VERSIONS.c.package),
+                        and_(
+                            PACKAGES.c.project_id == VERSIONS.c.project_id,
+                            PACKAGES.c.id == VERSIONS.c.package,
+                        ),
                     )
                 )
                 .where(
@@ -485,12 +529,20 @@ class SqlAlchemySkillStore:
     ) -> Page:
         where = VERSIONS.c.trust_status.in_(trust) if trust else None
         return self._page(
-            VERSIONS, "versions", project, cursor, limit, SkillVersion,
-            lambda item: _payload(item) | {
-                "qualified_name": item.qualified_name,
-                "executable": item.executable,
-                "untrusted_text": item.trust_status != "approved",
-            },
+            VERSIONS,
+            "versions",
+            project,
+            cursor,
+            limit,
+            SkillVersion,
+            lambda item: (
+                _payload(item)
+                | {
+                    "qualified_name": item.qualified_name,
+                    "executable": item.executable,
+                    "untrusted_text": item.trust_status != "approved",
+                }
+            ),
             where,
         )
 
@@ -503,8 +555,10 @@ class SqlAlchemySkillStore:
                 .select_from(
                     VERSIONS.join(
                         PACKAGES,
-                        and_(PACKAGES.c.project_id == VERSIONS.c.project_id,
-                             PACKAGES.c.current_version == VERSIONS.c.id),
+                        and_(
+                            PACKAGES.c.project_id == VERSIONS.c.project_id,
+                            PACKAGES.c.current_version == VERSIONS.c.id,
+                        ),
                     )
                 )
                 .where(VERSIONS.c.project_id == project, VERSIONS.c.trust_status == "approved")
@@ -566,17 +620,24 @@ class SqlAlchemySkillStore:
             payload = _payload(event)
             session.execute(
                 insert(TRUST_EVENTS).values(
-                    project_id=event.project, id=event.id, created_at=event.at,
-                    payload=payload, fingerprint=fingerprint(payload), version=event.version,
-                    decision=event.decision, closure_digest=event.closure_digest,
-                    auth_channel=event.auth_channel, operator_trust=event.operator_trust,
+                    project_id=event.project,
+                    id=event.id,
+                    created_at=event.at,
+                    payload=payload,
+                    fingerprint=fingerprint(payload),
+                    version=event.version,
+                    decision=event.decision,
+                    closure_digest=event.closure_digest,
+                    auth_channel=event.auth_channel,
+                    operator_trust=event.operator_trust,
                 )
             )
             if current_pointer != "keep":
                 locked = session.execute(
                     select(PACKAGES.c.payload, PACKAGES.c.fingerprint)
-                    .where(PACKAGES.c.project_id == version.project,
-                           PACKAGES.c.id == version.package)
+                    .where(
+                        PACKAGES.c.project_id == version.project, PACKAGES.c.id == version.package
+                    )
                     .with_for_update()
                 ).first()
                 if locked is None:
@@ -587,8 +648,9 @@ class SqlAlchemySkillStore:
                 )
                 session.execute(
                     update(PACKAGES)
-                    .where(PACKAGES.c.project_id == version.project,
-                           PACKAGES.c.id == version.package)
+                    .where(
+                        PACKAGES.c.project_id == version.project, PACKAGES.c.id == version.package
+                    )
                     .values(updated_at=text("now()"), **self._package_values(moved))
                 )
             self._audit(session, audit)
@@ -600,25 +662,37 @@ class SqlAlchemySkillStore:
     def _run_values(run: SkillRun) -> dict[str, object]:
         payload = _payload(run)
         return dict(
-            payload=payload, fingerprint=fingerprint(payload), version=run.version,
-            state=run.state, verification_outcome=run.verification_outcome,
-            revision=run.revision, correlation_id=run.correlation_id,
+            payload=payload,
+            fingerprint=fingerprint(payload),
+            version=run.version,
+            state=run.state,
+            verification_outcome=run.verification_outcome,
+            revision=run.revision,
+            correlation_id=run.correlation_id,
             pending_native_request_id=run.pending_native_request_id,
             steps_executed=run.usage.steps_executed,
             loaded_text_bytes=run.usage.loaded_text_bytes,
-            evidence_bytes=run.usage.evidence_bytes, provider_calls=run.usage.provider_calls,
+            evidence_bytes=run.usage.evidence_bytes,
+            provider_calls=run.usage.provider_calls,
         )
 
     @staticmethod
     def _step_values(step: SkillRunStep) -> dict[str, object]:
         payload = _payload(step)
         return dict(
-            payload=payload, fingerprint=fingerprint(payload), generation=step.generation,
-            name=step.spec.name, operation=step.spec.operation,
-            capability=step.spec.capability, status=step.status, inputs=step.inputs,
+            payload=payload,
+            fingerprint=fingerprint(payload),
+            generation=step.generation,
+            name=step.spec.name,
+            operation=step.spec.operation,
+            capability=step.spec.capability,
+            status=step.status,
+            inputs=step.inputs,
             pending_native_request_id=step.pending_native_request_id,
-            attempt_ref=step.attempt_ref, result_ref=step.result_ref,
-            output_digest=step.output_digest, loaded_ref_ids=list(step.loaded_ref_ids),
+            attempt_ref=step.attempt_ref,
+            result_ref=step.result_ref,
+            output_digest=step.output_digest,
+            loaded_ref_ids=list(step.loaded_ref_ids),
             bytes_loaded=step.bytes_loaded,
         )
 
@@ -629,8 +703,11 @@ class SqlAlchemySkillStore:
             with self._tx() as session:
                 session.execute(
                     insert(RUNS).values(
-                        project_id=run.project, id=run.id, created_at=run.created_at,
-                        request_id=run.request_id, **self._run_values(run),
+                        project_id=run.project,
+                        id=run.id,
+                        created_at=run.created_at,
+                        request_id=run.request_id,
+                        **self._run_values(run),
                     )
                 )
                 for step in steps:
@@ -638,7 +715,9 @@ class SqlAlchemySkillStore:
                         raise skill_error("invalid", "SKILL_STEP_SCOPE_MISMATCH")
                     session.execute(
                         insert(STEPS).values(
-                            project_id=run.project, run_id=run.id, ordinal=step.ordinal,
+                            project_id=run.project,
+                            run_id=run.id,
+                            ordinal=step.ordinal,
                             **self._step_values(step),
                         )
                     )
@@ -660,11 +739,19 @@ class SqlAlchemySkillStore:
 
     def list_runs(self, project: UUID, cursor: str | None, limit: int) -> Page:
         return self._page(
-            RUNS, "runs", project, cursor, limit, SkillRun,
+            RUNS,
+            "runs",
+            project,
+            cursor,
+            limit,
+            SkillRun,
             lambda item: {
-                "id": str(item.id), "qualified_name": item.qualified_name,
-                "version": str(item.version), "state": item.state,
-                "verification": item.verification_outcome, "revision": item.revision,
+                "id": str(item.id),
+                "qualified_name": item.qualified_name,
+                "version": str(item.version),
+                "state": item.state,
+                "verification": item.verification_outcome,
+                "revision": item.revision,
                 "created_at": item.created_at.isoformat(),
                 "updated_at": item.updated_at.isoformat(),
             },
@@ -705,8 +792,10 @@ class SqlAlchemySkillStore:
     ) -> tuple[SkillRun, SkillRunStep]:
         """Compare-and-set ``(project, run, ordinal, generation)`` together with the run row in
         one short transaction. Either mismatch rolls both back."""
-        if step.generation != expected_generation + 1 or step.run != run.id or (
-            step.project != run.project
+        if (
+            step.generation != expected_generation + 1
+            or step.run != run.id
+            or (step.project != run.project)
         ):
             raise skill_error("invalid", "SKILL_STEP_TRANSITION_INVALID")
         try:

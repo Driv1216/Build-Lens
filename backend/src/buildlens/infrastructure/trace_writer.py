@@ -1,4 +1,5 @@
 """Single bounded diagnostic writer with no inherited execution budget or agent state."""
+
 from contextvars import Context
 from queue import Empty, Full, Queue
 from threading import Event, Thread
@@ -16,8 +17,14 @@ class TraceWriter:
     def __init__(self, url: str, limit: int = 10000):
         self.limit = limit
         self.capacity_drops = 0
-        self.engine = create_engine(url, pool_size=1, max_overflow=0, pool_timeout=0.25,
-                                    hide_parameters=True, connect_args={"connect_timeout": 2})
+        self.engine = create_engine(
+            url,
+            pool_size=1,
+            max_overflow=0,
+            pool_timeout=0.25,
+            hide_parameters=True,
+            connect_args={"connect_timeout": 2},
+        )
         self.queue: Queue[tuple[UUID, dict[str, Any]]] = Queue(maxsize=64)
         self.stopping = Event()
         self.dropped = self.failed = self.saved = 0
@@ -47,9 +54,15 @@ class TraceWriter:
                             text("SELECT pg_advisory_xact_lock(:key)"),
                             {"key": int.from_bytes(project.bytes[:8], "big", signed=True)},
                         )
-                        full = session.scalar(select(TRACES.c.id).where(
-                            TRACES.c.project_id == project, TRACES.c.source == "observed",
-                        ).offset(self.limit - 1).limit(1))
+                        full = session.scalar(
+                            select(TRACES.c.id)
+                            .where(
+                                TRACES.c.project_id == project,
+                                TRACES.c.source == "observed",
+                            )
+                            .offset(self.limit - 1)
+                            .limit(1)
+                        )
                         if full:
                             self.capacity_drops += 1
                             continue

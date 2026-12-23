@@ -36,10 +36,20 @@ def test_flow_order_and_mandatory_human_review() -> None:
 
 
 def test_historical_projection_cannot_upgrade_missing_verification() -> None:
-    data = dict(source="historical", root=dict(kind="verification"), spans=[],
-                trace_id=uuid4().hex, gaps=["bounded_native_view"], events=[
-                    dict(kind="reference", span=None,
-                         attributes=dict(kind="verification", id="1", recorded_status="verified"))])
+    data = dict(
+        source="historical",
+        root=dict(kind="verification"),
+        spans=[],
+        trace_id=uuid4().hex,
+        gaps=["bounded_native_view"],
+        events=[
+            dict(
+                kind="reference",
+                span=None,
+                attributes=dict(kind="verification", id="1", recorded_status="verified"),
+            )
+        ],
+    )
     view = project_trace(data, "verification")
     assert (
         evaluate(Oracle(outcome="verified"), view, 50, "verification")["verdict"] == "inconclusive"
@@ -49,19 +59,34 @@ def test_historical_projection_cannot_upgrade_missing_verification() -> None:
 
 
 def test_pairing_missingness_and_repetition_do_not_inflate_sample_size() -> None:
-    cases = [Case(name=str(i), cluster=str(i//2), stratum="test", query="needle",
-                  snapshot=uuid4(), provenance="a"*64, oracle=Oracle(required=["needle"]))
-             for i in range(40)]
+    cases = [
+        Case(
+            name=str(i),
+            cluster=str(i // 2),
+            stratum="test",
+            query="needle",
+            snapshot=uuid4(),
+            provenance="a" * 64,
+            oracle=Oracle(required=["needle"]),
+        )
+        for i in range(40)
+    ]
     dataset = Revision(
         name="paired", family="retrieval", rubric="d" * 64, split="holdout", cases=cases
     )
-    registration = Register(dataset=uuid4(), arms=[Arm(name="a",mode="exact"),
-                            Arm(name="b",mode="lexical")], repeats=2, min_clusters=20,
-                            environment="c"*64)
+    registration = Register(
+        dataset=uuid4(),
+        arms=[Arm(name="a", mode="exact"), Arm(name="b", mode="lexical")],
+        repeats=2,
+        min_clusters=20,
+        environment="c" * 64,
+    )
     cells = matrix(dataset, registration)
     assert cells == matrix(dataset, registration)
-    rows = [{**c, "score": dict(verdict="pass" if c["arm"] == "a" else "fail", forbidden=[])}
-            for c in cells]
+    rows = [
+        {**c, "score": dict(verdict="pass" if c["arm"] == "a" else "fail", forbidden=[])}
+        for c in cells
+    ]
     result = report(dataset, registration, rows)
     assert result["paired_clusters"] == 20 and result["decision"] == "regression"
     incomplete = report(dataset, registration, rows[:-1])
@@ -72,50 +97,87 @@ def test_pairing_missingness_and_repetition_do_not_inflate_sample_size() -> None
 
 
 def test_calibration_exposes_asymmetric_risk_and_abstention() -> None:
-    sample = [("pass", "pass")]*60 + [("fail", "fail")]*60
+    sample = [("pass", "pass")] * 60 + [("fail", "fail")] * 60
     assert calibration(sample)["eligible_for_advisory_use"]
-    assert not calibration(sample+[("fail", "abstain")])["eligible_for_advisory_use"]
-    assert not calibration([("pass", "pass")]*200)["eligible_for_advisory_use"]
+    assert not calibration(sample + [("fail", "abstain")])["eligible_for_advisory_use"]
+    assert not calibration([("pass", "pass")] * 200)["eligible_for_advisory_use"]
     assert calibration([("fail", "pass")])["confusion"]["fail_pass"] == 1
 
 
 def test_zero_failure_bound_uses_clusters_and_withholds_with_missing_trials() -> None:
-    cases = [Case(name=str(i), cluster=str(i//2), stratum="core", query="q"+str(i),
-                  snapshot=uuid4(), provenance="a"*64, oracle=Oracle(required=["x"]))
-             for i in range(8)]
+    cases = [
+        Case(
+            name=str(i),
+            cluster=str(i // 2),
+            stratum="core",
+            query="q" + str(i),
+            snapshot=uuid4(),
+            provenance="a" * 64,
+            oracle=Oracle(required=["x"]),
+        )
+        for i in range(8)
+    ]
     dataset = Revision(
         name="frozen", family="retrieval", rubric="e" * 64, split="holdout", cases=cases
     )
-    registration = Register(dataset=uuid4(), arms=[Arm(name="local", mode="exact")],
-                            repeats=4, environment="e"*64)
-    rows = [{**cell, "score": dict(verdict="pass", forbidden=[], metrics={"mrr":1})}
-            for cell in matrix(dataset, registration)]
-    group = report(dataset,registration,rows)["arms"]["local"]
+    registration = Register(
+        dataset=uuid4(), arms=[Arm(name="local", mode="exact")], repeats=4, environment="e" * 64
+    )
+    rows = [
+        {**cell, "score": dict(verdict="pass", forbidden=[], metrics={"mrr": 1})}
+        for cell in matrix(dataset, registration)
+    ]
+    group = report(dataset, registration, rows)["arms"]["local"]
     assert group["cluster_count"] == 4
     assert group["metrics"]["mrr"]["n"] == 32
-    assert group["zero_failure_upper_95"] == pytest.approx(1-0.05**0.25)
-    assert report(dataset,registration,rows[:-1])["arms"]["local"]["zero_failure_upper_95"] is None
+    assert group["zero_failure_upper_95"] == pytest.approx(1 - 0.05**0.25)
+    assert (
+        report(dataset, registration, rows[:-1])["arms"]["local"]["zero_failure_upper_95"] is None
+    )
 
 
 def test_single_safety_violation_blocks_a_descriptive_comparison() -> None:
-    example = Case(name="case", cluster="project", stratum="safety", provenance="1"*64,
-                   traces={"baseline":uuid4(),"candidate":uuid4()},
-                   oracle=Oracle(forbidden=["illegal_effect"]))
-    revision = Revision(name="safety",family="safety",split="regression",
-                        rubric="a"*64,cases=[example])
-    plan = Register(dataset=uuid4(), arms=[Arm(name="baseline"),Arm(name="candidate")],
-                    environment="f"*64)
-    trials = [{**cell, "score": evaluate(example.oracle,
-              {"items":["illegal_effect"] if cell["arm"] == "candidate" else []},50,"safety")}
-              for cell in matrix(revision,plan)]
-    assert report(revision,plan,trials)["decision"] == "blocked"
+    example = Case(
+        name="case",
+        cluster="project",
+        stratum="safety",
+        provenance="1" * 64,
+        traces={"baseline": uuid4(), "candidate": uuid4()},
+        oracle=Oracle(forbidden=["illegal_effect"]),
+    )
+    revision = Revision(
+        name="safety", family="safety", split="regression", rubric="a" * 64, cases=[example]
+    )
+    plan = Register(
+        dataset=uuid4(), arms=[Arm(name="baseline"), Arm(name="candidate")], environment="f" * 64
+    )
+    trials = [
+        {
+            **cell,
+            "score": evaluate(
+                example.oracle,
+                {"items": ["illegal_effect"] if cell["arm"] == "candidate" else []},
+                50,
+                "safety",
+            ),
+        }
+        for cell in matrix(revision, plan)
+    ]
+    assert report(revision, plan, trials)["decision"] == "blocked"
 
 
 def test_no_repeating_a_retained_trace_as_independent_trials() -> None:
-    example = Case(name="case", cluster="project", stratum="runtime", provenance="1"*64,
-                   traces={"a":uuid4()}, oracle=Oracle(required=["returned"]))
-    revision = Revision(name="runtime",family="runtime",split="development",
-                        rubric="a"*64,cases=[example])
-    registration = Register(dataset=uuid4(), repeats=2, arms=[Arm(name="a")], environment="e"*64)
+    example = Case(
+        name="case",
+        cluster="project",
+        stratum="runtime",
+        provenance="1" * 64,
+        traces={"a": uuid4()},
+        oracle=Oracle(required=["returned"]),
+    )
+    revision = Revision(
+        name="runtime", family="runtime", split="development", rubric="a" * 64, cases=[example]
+    )
+    registration = Register(dataset=uuid4(), repeats=2, arms=[Arm(name="a")], environment="e" * 64)
     with pytest.raises(ToolError, match="INVALID_EXPERIMENT_DESIGN"):
-        matrix(revision,registration)
+        matrix(revision, registration)

@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import os
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 from alembic.config import Config
-from sqlalchemy import create_engine, text
+from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import sessionmaker
 
@@ -15,15 +14,10 @@ from buildlens.domain.external import ExternalError
 from buildlens.domain.skills import ImportSession, SkillAuditEvent
 from buildlens.infrastructure.persistence.skills import SqlAlchemySkillStore
 
-DB_URL = os.environ.get(
-    "BUILDLENS_TEST_SKILLS_URL",
-    "postgresql+psycopg://buildlens:buildlens_test@127.0.0.1:55442/buildlens_test",
-)
-
 
 @pytest.mark.integration
-def test_skills_postgres_chunks_isolation_and_downgrade_refusal() -> None:
-    engine = create_engine(DB_URL, future=True)
+def test_skills_postgres_chunks_isolation_and_downgrade_refusal(pg_engine: Engine) -> None:
+    engine = pg_engine
     factory = sessionmaker(bind=engine, future=True)
     store = SqlAlchemySkillStore(factory)
     project_a = uuid4()
@@ -94,7 +88,6 @@ def test_skills_postgres_chunks_isolation_and_downgrade_refusal() -> None:
 
         # Populated downgrade of 0043_skills MUST refuse.
         cfg = Config("alembic.ini")
-        cfg.set_main_option("sqlalchemy.url", DB_URL)
         with pytest.raises(DBAPIError, match="Refusing to discard retained"):
             command.downgrade(cfg, "0042_external")
     finally:
@@ -115,8 +108,7 @@ def test_skills_postgres_chunks_isolation_and_downgrade_refusal() -> None:
                 )
             conn.execute(
                 text(
-                    "UPDATE skill_packages SET current_version = NULL "
-                    "WHERE project_id IN (:a, :b)"
+                    "UPDATE skill_packages SET current_version = NULL WHERE project_id IN (:a, :b)"
                 ),
                 {"a": project_a, "b": project_b},
             )

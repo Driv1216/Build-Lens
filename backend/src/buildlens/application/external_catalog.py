@@ -56,8 +56,18 @@ _TOOL_KEYS: Final[frozenset[str]] = frozenset(
     {"name", "title", "description", "inputSchema", "outputSchema", "annotations", "icons", "_meta"}
 )
 _RESOURCE_KEYS: Final[frozenset[str]] = frozenset(
-    {"uri", "uriTemplate", "name", "title", "description", "mimeType", "size", "annotations",
-     "icons", "_meta"}
+    {
+        "uri",
+        "uriTemplate",
+        "name",
+        "title",
+        "description",
+        "mimeType",
+        "size",
+        "annotations",
+        "icons",
+        "_meta",
+    }
 )
 _PROMPT_KEYS: Final[frozenset[str]] = frozenset(
     {"name", "title", "description", "arguments", "icons", "_meta"}
@@ -82,9 +92,7 @@ def quoted_text(value: object, limit: int = MAX_TEXT) -> tuple[str, list[str]]:
     if not isinstance(value, str):
         return "", ["TEXT_NOT_STRING"]
     text = unicodedata.normalize("NFKC", value)
-    cleaned = "".join(
-        ch for ch in text if ch in "\n\t" or unicodedata.category(ch)[0] != "C"
-    )
+    cleaned = "".join(ch for ch in text if ch in "\n\t" or unicodedata.category(ch)[0] != "C")
     if cleaned != text:
         reasons.append("TEXT_CONTROL_CHARACTERS")
     if len(cleaned) > limit:
@@ -312,7 +320,8 @@ def carry_reviews(
             added.append(label)
             after.append(entry)
         elif old.entry_digest == entry.entry_digest and old.namespace in {
-            entry.namespace, verified_from
+            entry.namespace,
+            verified_from,
         }:
             unchanged.append(label)
             after.append(entry.model_copy(update={"review_status": old.review_status}))

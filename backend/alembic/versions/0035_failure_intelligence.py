@@ -1,4 +1,5 @@
 """failure intelligence."""
+
 from alembic import op
 
 revision = "0035_failure_intelligence"

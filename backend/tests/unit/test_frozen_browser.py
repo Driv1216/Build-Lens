@@ -49,9 +49,12 @@ def test_browser_oracle_is_scoped_e2_and_cannot_promote_workload_output() -> Non
         )
     )
     assert compiled.evidence_kind == "controlled_check"
-    assert NativeVerification(
-        cast(Any, None), cast(NativeVM, None), cast(Any, None)
-    ).definition(compiled) == check
+    assert (
+        NativeVerification(cast(Any, None), cast(NativeVM, None), cast(Any, None)).definition(
+            compiled
+        )
+        == check
+    )
     with pytest.raises(ValueError, match="protected browser"):
         NativeCheck(
             id="fake",

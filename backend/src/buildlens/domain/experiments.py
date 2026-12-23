@@ -1,4 +1,5 @@
 """Versioned, closed-world evaluation contracts. A case contains no executable code."""
+
 from typing import Annotated, Final, Literal, Self
 from uuid import UUID, uuid4
 
@@ -11,10 +12,30 @@ from buildlens.domain.tools import Contract
 
 Label = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:/@-]{1,128}$")]
 Fingerprint = Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
-Family = Literal["retrieval", "ranking", "context", "rag", "semantic", "architecture",
-                 "flow", "impact", "planning", "tool", "investigation", "build", "runtime",
-                 "verification", "safety", "claims", "memory", "explain", "diagnosis",
-                 "external_integration", "skill_execution", "semantic_review"]
+Family = Literal[
+    "retrieval",
+    "ranking",
+    "context",
+    "rag",
+    "semantic",
+    "architecture",
+    "flow",
+    "impact",
+    "planning",
+    "tool",
+    "investigation",
+    "build",
+    "runtime",
+    "verification",
+    "safety",
+    "claims",
+    "memory",
+    "explain",
+    "diagnosis",
+    "external_integration",
+    "skill_execution",
+    "semantic_review",
+]
 Signals = Annotated[list[Label], Field(max_length=128)]
 
 # ------------------------------------------------------------------ Milestone G (version 2)
@@ -27,18 +48,24 @@ G_FAMILIES: Final[frozenset[str]] = frozenset(
     {"external_integration", "skill_execution", "semantic_review"}
 )
 Strategy = Literal[
-    "integration.manual_evidence.v1", "integration.governed_connector.v1",
-    "skill.unassisted.v1", "skill.instructions_only.v1", "skill.structured.v1",
-    "review.exact.v1", "review.calibrated.v1",
+    "integration.manual_evidence.v1",
+    "integration.governed_connector.v1",
+    "skill.unassisted.v1",
+    "skill.instructions_only.v1",
+    "skill.structured.v1",
+    "review.exact.v1",
+    "review.calibrated.v1",
 ]
 STRATEGIES: Final[dict[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {
     # family -> (baselines, candidates). In a two-arm design the candidate is last so the
     # existing critical veto applies to it.
     "external_integration": (
-        ("integration.manual_evidence.v1",), ("integration.governed_connector.v1",)
+        ("integration.manual_evidence.v1",),
+        ("integration.governed_connector.v1",),
     ),
     "skill_execution": (
-        ("skill.unassisted.v1", "skill.instructions_only.v1"), ("skill.structured.v1",)
+        ("skill.unassisted.v1", "skill.instructions_only.v1"),
+        ("skill.structured.v1",),
     ),
     "semantic_review": (("review.exact.v1",), ("review.calibrated.v1",)),
 }
@@ -135,7 +162,7 @@ class MediaLineage(Contract):
 
 
 class Case(Contract):
-    media: MediaLineage | None = Field(default=None,exclude_if=lambda v:v is None)
+    media: MediaLineage | None = Field(default=None, exclude_if=lambda v: v is None)
     name: Label
     cluster: Label
     stratum: Label
@@ -182,8 +209,10 @@ class Revision(Contract):
         if self.family in G_FAMILIES:
             if self.version != 2:
                 raise ValueError("Milestone G families require revision version 2")
-            if any(c.binding is None or BINDING_FAMILY[c.binding.kind] != self.family
-                   for c in self.cases):
+            if any(
+                c.binding is None or BINDING_FAMILY[c.binding.kind] != self.family
+                for c in self.cases
+            ):
                 raise ValueError("Every case requires a binding of this family")
             return self
         if self.version != 1 or any(c.binding is not None for c in self.cases):
@@ -194,8 +223,9 @@ class Revision(Contract):
 
 
 class Arm(Contract):
-    media_policy: Literal["lexical","minilm","rrf","weighted"]|None=Field(
-        default=None,exclude_if=lambda v:v is None)
+    media_policy: Literal["lexical", "minilm", "rrf", "weighted"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     name: Label
     mode: RetrievalMode | None = None
     ranking: Literal["retrieval_order", "local_cross_encoder"] = "retrieval_order"
@@ -210,7 +240,7 @@ class Register(Contract):
     repeats: int = Field(ge=1, le=20, default=1)
     cutoff: int = Field(ge=1, le=50, default=10)
     margin: float = Field(ge=0, le=0.25, default=0.02)
-    seed: int = Field(ge=0, le=2**31-1, default=29)
+    seed: int = Field(ge=0, le=2**31 - 1, default=29)
     environment: Fingerprint
     relevance_threshold: float | None = Field(default=None, allow_inf_nan=False)
     min_clusters: int = Field(ge=20, le=128, default=30)

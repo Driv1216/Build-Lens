@@ -365,7 +365,8 @@ class ExternalService:
         self, connection: ConnectionRecord, role: Literal["primary", "installation"] = "primary"
     ) -> SecretMaterial | None:
         ref = (
-            connection.credential_ref if role == "primary"
+            connection.credential_ref
+            if role == "primary"
             else connection.installation_credential_ref
         )
         if ref is None:
@@ -511,9 +512,11 @@ class ExternalService:
             for ref in (request.credential_ref, request.installation_credential_ref):
                 if ref is not None and ref.store != self._secrets.name:
                     raise ExternalError("unavailable", "EXTERNAL_SECRET_STORE_MISMATCH")
-            if request.provider == "github" and request.installation_credential_ref == (
-                request.credential_ref
-            ) and request.credential_ref is not None:
+            if (
+                request.provider == "github"
+                and request.installation_credential_ref == (request.credential_ref)
+                and request.credential_ref is not None
+            ):
                 raise ExternalError("denial", "EXTERNAL_CREDENTIAL_AUDIENCE_REUSE")
         except ExternalError as error:
             await self._deny(project, actor, "connection.create", "connection", None, error)
@@ -554,11 +557,18 @@ class ExternalService:
             project,
             request.request_id,
             "connection.create",
-            [request.provider, origin, request.resource, request.tenant, scopes,
-             request.credential_ref.model_dump() if request.credential_ref else None,
-             request.installation_credential_ref.model_dump()
-             if request.installation_credential_ref else None,
-             request.oauth.model_dump() if request.oauth else None],
+            [
+                request.provider,
+                origin,
+                request.resource,
+                request.tenant,
+                scopes,
+                request.credential_ref.model_dump() if request.credential_ref else None,
+                request.installation_credential_ref.model_dump()
+                if request.installation_credential_ref
+                else None,
+                request.oauth.model_dump() if request.oauth else None,
+            ],
             compute,
         )
 
@@ -590,8 +600,14 @@ class ExternalService:
         await self._db(
             self._store.append_audit,
             self._event(
-                project, actor, "oauth.begin", "oauth", connection_id, "allowed",
-                "OAUTH_STARTED", {"state_digest": start.state_digest},
+                project,
+                actor,
+                "oauth.begin",
+                "oauth",
+                connection_id,
+                "allowed",
+                "OAUTH_STARTED",
+                {"state_digest": start.state_digest},
             ),
         )
         return {
@@ -646,18 +662,29 @@ class ExternalService:
             updated,
             connection.revision,
             self._event(
-                connection.project, None, "oauth.complete", "oauth", connection.id, "allowed",
-                "OAUTH_GRANTED", {"generation": generation},
+                connection.project,
+                None,
+                "oauth.complete",
+                "oauth",
+                connection.id,
+                "allowed",
+                "OAUTH_GRANTED",
+                {"generation": generation},
             ),
         )
-        await self._db(self._store.expire_catalog, connection.project, connection.id,
-                       self._clock.now())
+        await self._db(
+            self._store.expire_catalog, connection.project, connection.id, self._clock.now()
+        )
         if previous is not None and previous.service == "buildlens.external":
             await asyncio.to_thread(self._secrets.delete, previous)
         return {"status": "connected"}
 
     async def discover(
-        self, project: UUID, actor: Actor, connection_id: UUID, expected_revision: int,
+        self,
+        project: UUID,
+        actor: Actor,
+        connection_id: UUID,
+        expected_revision: int,
         request_id: UUID,
     ) -> Json:
         """Verify subjects, then list paginated catalogs under the actual grant."""
@@ -667,33 +694,34 @@ class ExternalService:
             try:
                 connection = await self._db(self._store.connection, project, connection_id)
                 if connection.revision != expected_revision:
-                    raise ExternalError(
-                        "revision_conflict", "EXTERNAL_CONNECTION_REVISION_CHANGED"
-                    )
+                    raise ExternalError("revision_conflict", "EXTERNAL_CONNECTION_REVISION_CHANGED")
                 if connection.status in {"revoked", "suspended"}:
                     raise ExternalError("stale_authority", "EXTERNAL_CONNECTION_NOT_ACTIVE")
                 with self._trace.operation(project, "external.discover"):
                     result = await self._discover(project, actor, connection)
                     self._trace.record(
                         correlation=correlation(project, connection.id),
-                        entries=len(result.get("catalog", [])) if isinstance(
-                            result.get("catalog"), list) else 0,
+                        entries=len(result.get("catalog", []))
+                        if isinstance(result.get("catalog"), list)
+                        else 0,
                         code="DISCOVERY_COMPLETE",
                     )
                 return result
             except ExternalError as error:
-                await self._deny(project, actor, "connection.discover", "connection",
-                                 connection_id, error)
+                await self._deny(
+                    project, actor, "connection.discover", "connection", connection_id, error
+                )
                 raise
 
         return await self._idempotent(
-            project, request_id, "connection.discover", [str(connection_id), expected_revision],
+            project,
+            request_id,
+            "connection.discover",
+            [str(connection_id), expected_revision],
             compute,
         )
 
-    async def _discover(
-        self, project: UUID, actor: Actor, connection: ConnectionRecord
-    ) -> Json:
+    async def _discover(self, project: UUID, actor: Actor, connection: ConnectionRecord) -> Json:
         adapter = self._adapter(connection.provider)
         profile = adapter.profile
         subjects: Json = {}
@@ -701,14 +729,16 @@ class ExternalService:
         updated = connection
         checks = adapter.subject_checks(connection)
         previous: list[CatalogEntry] = (
-            await self._db(self._store.catalog, project, connection.id,
-                           connection.grant_generation)
-            if connection.protocol == "mcp" else []
+            await self._db(self._store.catalog, project, connection.id, connection.grant_generation)
+            if connection.protocol == "mcp"
+            else []
         )
         for check in checks:
-            if check.catalog_tool is not None and approved_entry(
-                previous, connection, check.catalog_tool, self._clock.now()
-            ) is None:
+            if (
+                check.catalog_tool is not None
+                and approved_entry(previous, connection, check.catalog_tool, self._clock.now())
+                is None
+            ):
                 gaps.append("SUBJECT_PENDING_CATALOG_REVIEW")
                 continue
             credential = await self._credential(connection, check.role)
@@ -733,8 +763,15 @@ class ExternalService:
                     self._store.update_connection,
                     suspended,
                     updated.revision,
-                    self._event(project, actor, "connection.suspend", "connection",
-                                connection.id, "denied", "SUBJECT_CHANGED"),
+                    self._event(
+                        project,
+                        actor,
+                        "connection.suspend",
+                        "connection",
+                        connection.id,
+                        "denied",
+                        "SUBJECT_CHANGED",
+                    ),
                 )
                 raise ExternalError("stale_authority", "EXTERNAL_SUBJECT_CHANGED")
             updated = updated.model_copy(update={field: subject})
@@ -773,8 +810,10 @@ class ExternalService:
             diff["capabilities"] = capabilities
         else:
             gaps.append("REST_PROFILE_NO_REMOTE_CATALOG")
-        status = "active" if updated.subject is not None or connection.protocol == "mcp" else (
-            "pending_authorization"
+        status = (
+            "active"
+            if updated.subject is not None or connection.protocol == "mcp"
+            else ("pending_authorization")
         )
         if connection.protocol == "mcp" and updated.subject is None:
             gaps.append("SUBJECT_UNVERIFIED")
@@ -786,7 +825,12 @@ class ExternalService:
             }
         )
         event = self._event(
-            project, actor, "connection.discover", "connection", connection.id, "allowed",
+            project,
+            actor,
+            "connection.discover",
+            "connection",
+            connection.id,
+            "allowed",
             "DISCOVERY_COMPLETE",
             {
                 "entries": len(entries),
@@ -802,8 +846,16 @@ class ExternalService:
                 connection.id,
                 connection.grant_generation,
                 entries,
-                self._event(project, actor, "catalog.replace", "catalog", connection.id,
-                            "recorded", "CATALOG_SCREENED", {"entries": len(entries)}),
+                self._event(
+                    project,
+                    actor,
+                    "catalog.replace",
+                    "catalog",
+                    connection.id,
+                    "recorded",
+                    "CATALOG_SCREENED",
+                    {"entries": len(entries)},
+                ),
             )
         return {
             "connection": connection_view(saved),
@@ -833,8 +885,8 @@ class ExternalService:
         pages = 1
         for stage in adapter.discovery_stages(connection, capabilities):
             cursor: str | None = None
-            kind: CatalogKind = "tool" if stage == "tools" else (
-                "resource" if stage == "resources" else "prompt"
+            kind: CatalogKind = (
+                "tool" if stage == "tools" else ("resource" if stage == "resources" else "prompt")
             )
             while True:
                 if pages >= self.limits.discovery_pages:
@@ -872,8 +924,13 @@ class ExternalService:
         }
 
     async def review_catalog(
-        self, project: UUID, actor: Actor, connection_id: UUID, expected_revision: int,
-        decisions: tuple[CatalogDecision, ...], request_id: UUID,
+        self,
+        project: UUID,
+        actor: Actor,
+        connection_id: UUID,
+        expected_revision: int,
+        decisions: tuple[CatalogDecision, ...],
+        request_id: UUID,
     ) -> Json:
         """Terminal-only trust decision over exact entry digests."""
         self._enabled()
@@ -901,8 +958,10 @@ class ExternalService:
                     raise ExternalError("stale_authority", "EXTERNAL_CATALOG_STALE")
                 if item.decision == "approved" and review_blockers(entry):
                     raise ExternalError("denial", "EXTERNAL_CATALOG_ENTRY_BLOCKED")
-                if item.decision == "approved" and entry.kind == "tool" and (
-                    entry.mapped_operation is None
+                if (
+                    item.decision == "approved"
+                    and entry.kind == "tool"
+                    and (entry.mapped_operation is None)
                 ):
                     raise ExternalError("denial", "EXTERNAL_CATALOG_ENTRY_UNMAPPED")
                 rows.append((item.entry, item.entry_digest, item.decision, item.note))
@@ -912,11 +971,18 @@ class ExternalService:
 
         async def compute() -> Json:
             event = self._event(
-                project, actor, "catalog.review", "catalog", connection_id, "allowed",
+                project,
+                actor,
+                "catalog.review",
+                "catalog",
+                connection_id,
+                "allowed",
                 "CATALOG_REVIEWED",
-                {"approved": sum(1 for row in rows if row[2] == "approved"),
-                 "rejected": sum(1 for row in rows if row[2] == "rejected"),
-                 "digest": digest([[str(r[0]), r[1], r[2]] for r in rows])},
+                {
+                    "approved": sum(1 for row in rows if row[2] == "approved"),
+                    "rejected": sum(1 for row in rows if row[2] == "rejected"),
+                    "digest": digest([[str(r[0]), r[1], r[2]] for r in rows]),
+                },
             )
             reviewed = await self._db(
                 self._store.review_catalog, project, connection_id, rows, event
@@ -924,14 +990,19 @@ class ExternalService:
             return {"entries": [entry_summary(entry) for entry in reviewed]}
 
         return await self._idempotent(
-            project, request_id, "catalog.review",
-            [str(connection_id), expected_revision,
-             [[str(r[0]), r[1], r[2], r[3]] for r in rows]],
+            project,
+            request_id,
+            "catalog.review",
+            [str(connection_id), expected_revision, [[str(r[0]), r[1], r[2], r[3]] for r in rows]],
             compute,
         )
 
     async def revoke(
-        self, project: UUID, actor: Actor, connection_id: UUID, expected_revision: int,
+        self,
+        project: UUID,
+        actor: Actor,
+        connection_id: UUID,
+        expected_revision: int,
         request_id: UUID,
     ) -> Json:
         """Fence new calls, invalidate catalog cache, disable refresh, delete the local
@@ -973,23 +1044,33 @@ class ExternalService:
                     revoked,
                     connection.revision,
                     self._event(
-                        project, actor, "connection.revoke", "connection", connection.id,
-                        "allowed", "CONNECTION_REVOKED",
+                        project,
+                        actor,
+                        "connection.revoke",
+                        "connection",
+                        connection.id,
+                        "allowed",
+                        "CONNECTION_REVOKED",
                         {"local_credentials": len(deleted), "remote": "unconfirmed"},
                     ),
                 )
-                self._trace.record(correlation=correlation(project, connection.id),
-                                   code="CONNECTION_REVOKED")
+                self._trace.record(
+                    correlation=correlation(project, connection.id), code="CONNECTION_REVOKED"
+                )
             return {"connection": connection_view(saved), "local_credentials": deleted}
 
         try:
             return await self._idempotent(
-                project, request_id, "connection.revoke",
-                [str(connection_id), expected_revision], compute,
+                project,
+                request_id,
+                "connection.revoke",
+                [str(connection_id), expected_revision],
+                compute,
             )
         except ExternalError as error:
-            await self._deny(project, actor, "connection.revoke", "connection", connection_id,
-                             error)
+            await self._deny(
+                project, actor, "connection.revoke", "connection", connection_id, error
+            )
             raise
 
     # ------------------------------------------------------------- CI profiles
@@ -1009,16 +1090,23 @@ class ExternalService:
             if reasons:
                 raise ExternalError("denial", _code("EXTERNAL_" + reasons[0]))
         except ExternalError as error:
-            await self._deny(project, actor, "ci_profile.propose", "ci_profile", profile.id,
-                             error)
+            await self._deny(project, actor, "ci_profile.propose", "ci_profile", profile.id, error)
             raise
 
         async def compute() -> Json:
             saved = await self._db(
                 self._store.insert_ci_profile,
                 profile,
-                self._event(project, actor, "ci_profile.propose", "ci_profile", profile.id,
-                            "allowed", "CI_PROFILE_PROPOSED", {"digest": profile.digest}),
+                self._event(
+                    project,
+                    actor,
+                    "ci_profile.propose",
+                    "ci_profile",
+                    profile.id,
+                    "allowed",
+                    "CI_PROFILE_PROPOSED",
+                    {"digest": profile.digest},
+                ),
             )
             return ci_view(saved)
 
@@ -1027,8 +1115,13 @@ class ExternalService:
         )
 
     async def approve_ci_profile(
-        self, project: UUID, actor: Actor, profile_id: UUID, profile_digest: str,
-        expected_revision: int, request_id: UUID,
+        self,
+        project: UUID,
+        actor: Actor,
+        profile_id: UUID,
+        profile_digest: str,
+        expected_revision: int,
+        request_id: UUID,
     ) -> Json:
         self._enabled()
         try:
@@ -1048,8 +1141,7 @@ class ExternalService:
             if reasons:
                 raise ExternalError("denial", _code("EXTERNAL_" + reasons[0]))
         except ExternalError as error:
-            await self._deny(project, actor, "ci_profile.approve", "ci_profile", profile_id,
-                             error)
+            await self._deny(project, actor, "ci_profile.approve", "ci_profile", profile_id, error)
             raise
 
         async def compute() -> Json:
@@ -1064,14 +1156,25 @@ class ExternalService:
                 self._store.update_ci_profile,
                 approved,
                 profile.revision,
-                self._event(project, actor, "ci_profile.approve", "ci_profile", profile.id,
-                            "allowed", "CI_PROFILE_APPROVED", {"digest": profile.digest}),
+                self._event(
+                    project,
+                    actor,
+                    "ci_profile.approve",
+                    "ci_profile",
+                    profile.id,
+                    "allowed",
+                    "CI_PROFILE_APPROVED",
+                    {"digest": profile.digest},
+                ),
             )
             return ci_view(saved)
 
         return await self._idempotent(
-            project, request_id, "ci_profile.approve",
-            [str(profile_id), profile_digest, expected_revision], compute,
+            project,
+            request_id,
+            "ci_profile.approve",
+            [str(profile_id), profile_digest, expected_revision],
+            compute,
         )
 
     async def ci_profiles(self, project: UUID, cursor: str | None, limit: int) -> Page:
@@ -1086,16 +1189,22 @@ class ExternalService:
             try:
                 with self._trace.operation(project, "external.preview"):
                     preview = await self._prepare(project, actor, request)
-                    self._trace.record(correlation=correlation(project, preview.id),
-                                       effect=preview.effect, code="PREVIEW_CREATED")
+                    self._trace.record(
+                        correlation=correlation(project, preview.id),
+                        effect=preview.effect,
+                        code="PREVIEW_CREATED",
+                    )
             except ExternalError as error:
                 await self._deny(project, actor, "preview.create", "preview", None, error)
                 raise
             return preview_view(preview)
 
         return await self._idempotent(
-            project, request.request_id, "preview.create",
-            request.model_dump(mode="json") | {"session": actor.session_digest}, compute,
+            project,
+            request.request_id,
+            "preview.create",
+            request.model_dump(mode="json") | {"session": actor.session_digest},
+            compute,
         )
 
     async def _prepare(
@@ -1207,8 +1316,10 @@ class ExternalService:
             side_effects.append("REMOTE_STATE_CHANGES")
         target = target_key(connection, operation, arguments)
         now = self._clock.now()
-        principal = connection.subject if operation.protocol == "mcp" else (
-            connection.installation_subject or connection.subject
+        principal = (
+            connection.subject
+            if operation.protocol == "mcp"
+            else (connection.installation_subject or connection.subject)
         )
         draft = ExternalPreview(
             id=uuid4(),
@@ -1251,10 +1362,20 @@ class ExternalService:
         return await self._db(
             self._store.insert_preview,
             preview,
-            self._event(project, actor, "preview.create", "preview", preview.id, "allowed",
-                        "PREVIEW_CREATED",
-                        {"digest": preview.digest, "effect": preview.effect,
-                         "envelope": preview.envelope_digest}),
+            self._event(
+                project,
+                actor,
+                "preview.create",
+                "preview",
+                preview.id,
+                "allowed",
+                "PREVIEW_CREATED",
+                {
+                    "digest": preview.digest,
+                    "effect": preview.effect,
+                    "envelope": preview.envelope_digest,
+                },
+            ),
         )
 
     def _effect_enabled(self, operation: OperationSpec) -> None:
@@ -1280,7 +1401,11 @@ class ExternalService:
     # --------------------------------------------------- admit, dispatch, settle
 
     async def approve(
-        self, project: UUID, actor: Actor, preview_id: UUID, preview_digest: str,
+        self,
+        project: UUID,
+        actor: Actor,
+        preview_id: UUID,
+        preview_digest: str,
         request_id: UUID,
     ) -> Json:
         self._enabled()
@@ -1289,8 +1414,11 @@ class ExternalService:
             return await self._approve(project, actor, preview_id, preview_digest)
 
         return await self._idempotent(
-            project, request_id, "preview.approve",
-            [str(preview_id), preview_digest, actor.session_digest], compute,
+            project,
+            request_id,
+            "preview.approve",
+            [str(preview_id), preview_digest, actor.session_digest],
+            compute,
         )
 
     async def _approve(
@@ -1308,11 +1436,13 @@ class ExternalService:
                 await self._db(
                     self._store.catalog, project, connection.id, connection.grant_generation
                 )
-                if operation.protocol == "mcp" else []
+                if operation.protocol == "mcp"
+                else []
             )
             ci_profile = (
                 await self._db(self._store.ci_profile, project, preview.ci_profile)
-                if preview.ci_profile else None
+                if preview.ci_profile
+                else None
             )
             now = self._clock.now()
 
@@ -1331,9 +1461,10 @@ class ExternalService:
                     raise ExternalError("stale_authority", "EXTERNAL_GRANT_CHANGED")
                 if self._permits.fenced(connection.id, connection.grant_generation):
                     raise ExternalError("stale_authority", "EXTERNAL_CONNECTION_FENCED")
-                if operation.protocol == "mcp" and approved_entry(
-                    entries, connection, operation.remote_name, now
-                ) is None:
+                if (
+                    operation.protocol == "mcp"
+                    and approved_entry(entries, connection, operation.remote_name, now) is None
+                ):
                     raise ExternalError("stale_authority", "EXTERNAL_CATALOG_STALE")
                 if locked.ci_profile is not None:
                     if ci_profile is None or ci_profile.digest != locked.ci_profile_digest:
@@ -1358,9 +1489,9 @@ class ExternalService:
                 preview=preview.id,
                 connection=connection.id,
                 operation=operation.name,
-                target_key=preview.target if operation.effect == "remote_mutation" else (
-                    "read:" + str(preview.id)
-                ),
+                target_key=preview.target
+                if operation.effect == "remote_mutation"
+                else ("read:" + str(preview.id)),
                 state="admitted",
                 created_at=now,
                 updated_at=now,
@@ -1374,10 +1505,16 @@ class ExternalService:
                         preview_digest,
                         approval,
                         attempt,
-                        self._event(project, actor, "attempt.admit", "attempt", attempt.id,
-                                    "allowed", "ATTEMPT_ADMITTED",
-                                    {"preview": preview.digest,
-                                     "approval_channel": actor.channel}),
+                        self._event(
+                            project,
+                            actor,
+                            "attempt.admit",
+                            "attempt",
+                            attempt.id,
+                            "allowed",
+                            "ATTEMPT_ADMITTED",
+                            {"preview": preview.digest, "approval_channel": actor.channel},
+                        ),
                         recheck,
                     )
                 except ExternalError:
@@ -1387,13 +1524,15 @@ class ExternalService:
                     raise ExternalError(
                         "audit_unavailable", "EXTERNAL_ADMISSION_UNAVAILABLE"
                     ) from None
-                self._trace.record(correlation=correlation(project, admitted.id),
-                                   state=admitted.state)
+                self._trace.record(
+                    correlation=correlation(project, admitted.id), state=admitted.state
+                )
         except ExternalError as error:
             await self._deny(project, actor, "attempt.admit", "approval", preview_id, error)
             raise
-        return await self._dispatch(project, actor, connection, adapter, operation, preview,
-                                    admitted, ci_profile)
+        return await self._dispatch(
+            project, actor, connection, adapter, operation, preview, admitted, ci_profile
+        )
 
     async def _dispatch(
         self,
@@ -1412,17 +1551,30 @@ class ExternalService:
         mutation = operation.effect == "remote_mutation"
         async with self._guard:
             if mutation and attempt.target_key in self._targets:
-                await self._settle(project, attempt, ("admitted",), ExternalEffectResult(
-                    state="cancelled_before_send", code="EXTERNAL_TARGET_BUSY"), "not_required")
-                raise ExternalError("duplicate_intent", "EXTERNAL_TARGET_BUSY",
-                                    attempt=attempt.id)
+                await self._settle(
+                    project,
+                    attempt,
+                    ("admitted",),
+                    ExternalEffectResult(
+                        state="cancelled_before_send", code="EXTERNAL_TARGET_BUSY"
+                    ),
+                    "not_required",
+                )
+                raise ExternalError("duplicate_intent", "EXTERNAL_TARGET_BUSY", attempt=attempt.id)
             if mutation:
                 self._targets.add(attempt.target_key)
         try:
             with self._trace.operation(project, "external.dispatch"):
                 return await self._dispatch_locked(
-                    project, actor, connection, adapter, operation, preview, attempt,
-                    arguments, ci_profile,
+                    project,
+                    actor,
+                    connection,
+                    adapter,
+                    operation,
+                    preview,
+                    attempt,
+                    arguments,
+                    ci_profile,
                 )
         finally:
             if mutation:
@@ -1442,9 +1594,9 @@ class ExternalService:
         ci_profile: CIExecutionProfile | None,
     ) -> Json:
         role: Literal["primary", "installation"] = (
-            "installation" if operation.protocol == "rest" and (
-                connection.installation_credential_ref is not None
-            ) else "primary"
+            "installation"
+            if operation.protocol == "rest" and (connection.installation_credential_ref is not None)
+            else "primary"
         )
         try:
             credential = await self._credential(connection, role)
@@ -1453,22 +1605,26 @@ class ExternalService:
                 raise ExternalError("stale_authority", "EXTERNAL_ENVELOPE_CHANGED")
             check = adapter.precondition(connection, operation, arguments)
             if check is not None:
-                precheck = check.evaluate(
-                    await self._read(check.envelope, connection, credential)
-                )
+                precheck = check.evaluate(await self._read(check.envelope, connection, credential))
                 if not precheck.ok:
                     raise ExternalError("stale_authority", _code(precheck.code))
         except ExternalError as error:
             settled = await self._settle(
-                project, attempt, ("admitted",),
-                ExternalEffectResult(state="denied" if error.kind != "unavailable" else (
-                    "cancelled_before_send"), code=_code(error.code)),
+                project,
+                attempt,
+                ("admitted",),
+                ExternalEffectResult(
+                    state="denied" if error.kind != "unavailable" else ("cancelled_before_send"),
+                    code=_code(error.code),
+                ),
                 "not_required",
             )
             return attempt_view(settled) | {"code": _code(error.code)}
         except TransportFailure as failure:
             settled = await self._settle(
-                project, attempt, ("admitted",),
+                project,
+                attempt,
+                ("admitted",),
                 ExternalEffectResult(state="cancelled_before_send", code=_code(failure.code)),
                 "not_required",
             )
@@ -1484,8 +1640,16 @@ class ExternalService:
                 attempt.id,
                 permit_digest,
                 nonce_digest,
-                self._event(project, actor, "attempt.dispatch", "attempt", attempt.id,
-                            "allowed", "DISPATCH_BEGIN", {"permit": permit_digest}),
+                self._event(
+                    project,
+                    actor,
+                    "attempt.dispatch",
+                    "attempt",
+                    attempt.id,
+                    "allowed",
+                    "DISPATCH_BEGIN",
+                    {"permit": permit_digest},
+                ),
             )
 
         state: AttemptState
@@ -1493,8 +1657,9 @@ class ExternalService:
         try:
             if mutation:
                 response = await asyncio.wait_for(
-                    self._send(envelope, connection, credential, attempt=attempt.id,
-                               permit_hook=cas),
+                    self._send(
+                        envelope, connection, credential, attempt=attempt.id, permit_hook=cas
+                    ),
                     timeout=self.limits.deadline_seconds,
                 )
             else:
@@ -1503,8 +1668,13 @@ class ExternalService:
                     await cas(envelope.digest, digest([str(attempt.id), envelope.digest]))
 
                 response = await asyncio.wait_for(
-                    self._read(envelope, connection, credential, safe_retry=operation.safe_retry,
-                               before_send=before_send),
+                    self._read(
+                        envelope,
+                        connection,
+                        credential,
+                        safe_retry=operation.safe_retry,
+                        before_send=before_send,
+                    ),
                     timeout=self.limits.deadline_seconds,
                 )
         except ExternalError as error:
@@ -1512,7 +1682,9 @@ class ExternalService:
             if current.state == "admitted" or (current.state == "dispatching" and not mutation):
                 # Raised before the CAS, by the CAS, or (reads) before a retry was sent.
                 settled = await self._settle(
-                    project, attempt, (current.state,),
+                    project,
+                    attempt,
+                    (current.state,),
                     ExternalEffectResult(
                         state="denied" if current.state == "admitted" else "cancelled_before_send",
                         code=_code(error.code),
@@ -1520,22 +1692,33 @@ class ExternalService:
                     "not_required",
                 )
                 return attempt_view(settled) | {"code": _code(error.code)}
-            await self._settle(project, attempt, ("dispatching",), ExternalEffectResult(
-                state="delivery_unknown", code=_code(error.code)), "pending")
-            raise ExternalError("delivery_unknown", "EXTERNAL_DELIVERY_UNKNOWN",
-                                attempt=attempt.id) from None
+            await self._settle(
+                project,
+                attempt,
+                ("dispatching",),
+                ExternalEffectResult(state="delivery_unknown", code=_code(error.code)),
+                "pending",
+            )
+            raise ExternalError(
+                "delivery_unknown", "EXTERNAL_DELIVERY_UNKNOWN", attempt=attempt.id
+            ) from None
         except PermitRefusedError as refused:
             settled = await self._settle(
-                project, attempt, ("dispatching",),
-                ExternalEffectResult(state="cancelled_before_send", code=_code(
-                    "EXTERNAL_" + refused.code)),
+                project,
+                attempt,
+                ("dispatching",),
+                ExternalEffectResult(
+                    state="cancelled_before_send", code=_code("EXTERNAL_" + refused.code)
+                ),
                 "not_required",
             )
             return attempt_view(settled) | {"code": _code("EXTERNAL_" + refused.code)}
         except TransportFailure as failure:
             before = failure.phase == "before_send"
             settled = await self._settle(
-                project, attempt, ("dispatching",),
+                project,
+                attempt,
+                ("dispatching",),
                 ExternalEffectResult(
                     state="cancelled_before_send" if before else "delivery_unknown",
                     code=_code(failure.code),
@@ -1547,19 +1730,20 @@ class ExternalService:
             await asyncio.shield(self._settle_unknown(project, attempt, "EXTERNAL_DEADLINE"))
             if isinstance(interrupted, asyncio.CancelledError):
                 raise
-            raise ExternalError("delivery_unknown", "EXTERNAL_DELIVERY_UNKNOWN",
-                                attempt=attempt.id) from None
+            raise ExternalError(
+                "delivery_unknown", "EXTERNAL_DELIVERY_UNKNOWN", attempt=attempt.id
+            ) from None
         except Exception:
             await self._settle_unknown(project, attempt, "EXTERNAL_TRANSPORT_FAULT")
-            raise ExternalError("delivery_unknown", "EXTERNAL_DELIVERY_UNKNOWN",
-                                attempt=attempt.id) from None
+            raise ExternalError(
+                "delivery_unknown", "EXTERNAL_DELIVERY_UNKNOWN", attempt=attempt.id
+            ) from None
 
         if mutation:
             try:
                 effect = adapter.interpret_effect(operation, response, arguments)
             except (ValueError, TypeError, LookupError):
-                effect = ExternalEffectResult(state="malformed_response",
-                                              code="MALFORMED_RESPONSE")
+                effect = ExternalEffectResult(state="malformed_response", code="MALFORMED_RESPONSE")
             if effect.state in {"malformed_response", "json_rpc_error", "tool_error"} and (
                 response.status < 400
             ):
@@ -1589,21 +1773,30 @@ class ExternalService:
                     observed = observed | {"ci_drift": run_reasons(ci_profile, run)}
             effect = effect.model_copy(update={"observed": observed})
             settled = await self._settle(
-                project, attempt, ("dispatching",), effect,
+                project,
+                attempt,
+                ("dispatching",),
+                effect,
                 "pending" if state == "delivery_unknown" else "not_required",
             )
             return attempt_view(settled)
         try:
             read = adapter.interpret_read(operation, response, self.limits, arguments)
         except (ValueError, TypeError, LookupError):
-            read = ExternalReadResult(outcome="unavailable", operation=operation.name,
-                                      code="MALFORMED_RESPONSE")
+            read = ExternalReadResult(
+                outcome="unavailable", operation=operation.name, code="MALFORMED_RESPONSE"
+            )
         state = (
-            "succeeded" if read.outcome in {"complete", "partial", "empty"}
-            else "provider_rejection" if read.outcome == "denied"
-            else "malformed_response" if read.code == "MALFORMED_RESPONSE"
-            else "tool_error" if read.code == "TOOL_ERROR"
-            else "json_rpc_error" if read.code == "JSON_RPC_ERROR"
+            "succeeded"
+            if read.outcome in {"complete", "partial", "empty"}
+            else "provider_rejection"
+            if read.outcome == "denied"
+            else "malformed_response"
+            if read.code == "MALFORMED_RESPONSE"
+            else "tool_error"
+            if read.code == "TOOL_ERROR"
+            else "json_rpc_error"
+            if read.code == "JSON_RPC_ERROR"
             else "provider_rejection"
         )
         read = read.model_copy(update={"observed_at": self._clock.now()})
@@ -1613,15 +1806,27 @@ class ExternalService:
                 project,
                 attempt.id,
                 read,
-                {"items": list(read.items), "gaps": list(read.gaps),
-                 "continuation": read.continuation, "outcome": read.outcome},
+                {
+                    "items": list(read.items),
+                    "gaps": list(read.gaps),
+                    "continuation": read.continuation,
+                    "outcome": read.outcome,
+                },
             )
         settled = await self._settle(
-            project, attempt, ("dispatching",),
-            ExternalEffectResult(state=state, code=read.code,
-                                 observed={"outcome": read.outcome, "gaps": list(read.gaps),
-                                           "items": len(read.items),
-                                           "result_digest": read.result_digest}),
+            project,
+            attempt,
+            ("dispatching",),
+            ExternalEffectResult(
+                state=state,
+                code=read.code,
+                observed={
+                    "outcome": read.outcome,
+                    "gaps": list(read.gaps),
+                    "items": len(read.items),
+                    "result_digest": read.result_digest,
+                },
+            ),
             "not_required",
         )
         return attempt_view(settled) | {"read": read.model_dump(mode="json")}
@@ -1642,21 +1847,36 @@ class ExternalService:
             result,
             reconciliation,
             self._clock.now(),
-            self._event(project, None, "attempt.settle", "attempt", attempt.id, "recorded",
-                        _code("SETTLED_" + result.state.upper()),
-                        {"state": result.state, "code": result.code}),
+            self._event(
+                project,
+                None,
+                "attempt.settle",
+                "attempt",
+                attempt.id,
+                "recorded",
+                _code("SETTLED_" + result.state.upper()),
+                {"state": result.state, "code": result.code},
+            ),
         )
 
-    async def _settle_unknown(
-        self, project: UUID, attempt: ExternalAttempt, code: str
-    ) -> None:
+    async def _settle_unknown(self, project: UUID, attempt: ExternalAttempt, code: str) -> None:
         current = await self._db(self._store.attempt, project, attempt.id)
         if current.state == "dispatching":
-            await self._settle(project, attempt, ("dispatching",), ExternalEffectResult(
-                state="delivery_unknown", code=code), "pending")
+            await self._settle(
+                project,
+                attempt,
+                ("dispatching",),
+                ExternalEffectResult(state="delivery_unknown", code=code),
+                "pending",
+            )
         elif current.state == "admitted":
-            await self._settle(project, attempt, ("admitted",), ExternalEffectResult(
-                state="cancelled_before_send", code=code), "not_required")
+            await self._settle(
+                project,
+                attempt,
+                ("admitted",),
+                ExternalEffectResult(state="cancelled_before_send", code=code),
+                "not_required",
+            )
 
     async def _suspend_ci(
         self, project: UUID, actor: Actor, profile: CIExecutionProfile, code: str
@@ -1670,14 +1890,25 @@ class ExternalService:
                 update={"review_status": "suspended", "revision": current.revision + 1}
             ),
             current.revision,
-            self._event(project, actor, "ci_profile.suspend", "ci_profile", profile.id,
-                        "denied", _code(code)),
+            self._event(
+                project,
+                actor,
+                "ci_profile.suspend",
+                "ci_profile",
+                profile.id,
+                "denied",
+                _code(code),
+            ),
         )
 
     # -------------------------------------------------------------- reconcile
 
     async def reconcile(
-        self, project: UUID, actor: Actor, attempt_id: UUID, expected_revision: int,
+        self,
+        project: UUID,
+        actor: Actor,
+        attempt_id: UUID,
+        expected_revision: int,
         request_id: UUID,
     ) -> Json:
         """Available while the feature is disabled: outstanding reconciliation is preserved."""
@@ -1703,19 +1934,24 @@ class ExternalService:
                 if plan is None:
                     raise ExternalError("unsupported_contract", "EXTERNAL_NO_RECONCILIATION")
                 role: Literal["primary", "installation"] = (
-                    "installation" if operation.protocol == "rest"
-                    and connection.installation_credential_ref is not None else "primary"
+                    "installation"
+                    if operation.protocol == "rest"
+                    and connection.installation_credential_ref is not None
+                    else "primary"
                 )
                 credential = await self._credential(connection, role)
                 with self._trace.operation(project, "external.reconcile"):
-                    response = await self._read(plan.envelope, connection, credential,
-                                                safe_retry=True)
+                    response = await self._read(
+                        plan.envelope, connection, credential, safe_retry=True
+                    )
                     outcome = plan.evaluate(response)
-                    self._trace.record(correlation=correlation(project, attempt.id),
-                                       outcome=outcome.outcome, candidates=outcome.candidates)
+                    self._trace.record(
+                        correlation=correlation(project, attempt.id),
+                        outcome=outcome.outcome,
+                        candidates=outcome.candidates,
+                    )
             except ExternalError as error:
-                await self._deny(project, actor, "attempt.reconcile", "attempt", attempt_id,
-                                 error)
+                await self._deny(project, actor, "attempt.reconcile", "attempt", attempt_id, error)
                 raise
             except TransportFailure as failure:
                 raise ExternalError("unavailable", _code(failure.code)) from None
@@ -1733,20 +1969,31 @@ class ExternalService:
             )
             result = (
                 ExternalEffectResult(state="delivery_unknown", remote_ids=outcome.remote_ids)
-                if outcome.outcome == "confirmed_delivered" else None
+                if outcome.outcome == "confirmed_delivered"
+                else None
             )
             updated = await self._db(
                 self._store.record_reconciliation,
                 event,
                 result,
-                self._event(project, actor, "attempt.reconcile", "attempt", attempt.id,
-                            "recorded", _code("RECONCILED_" + outcome.outcome.upper()),
-                            {"candidates": outcome.candidates}),
+                self._event(
+                    project,
+                    actor,
+                    "attempt.reconcile",
+                    "attempt",
+                    attempt.id,
+                    "recorded",
+                    _code("RECONCILED_" + outcome.outcome.upper()),
+                    {"candidates": outcome.candidates},
+                ),
             )
             return attempt_view(updated) | {"reconciliation": event.model_dump(mode="json")}
 
         return await self._idempotent(
-            project, request_id, "attempt.reconcile", [str(attempt_id), expected_revision],
+            project,
+            request_id,
+            "attempt.reconcile",
+            [str(attempt_id), expected_revision],
             compute,
         )
 
@@ -1758,13 +2005,25 @@ class ExternalService:
             if attempt.target_key in self._targets:
                 continue
             if attempt.state == "admitted":
-                await self._settle(project, attempt, ("admitted",), ExternalEffectResult(
-                    state="cancelled_before_send", code="EXTERNAL_RECOVERED_BEFORE_SEND"),
-                    "not_required")
+                await self._settle(
+                    project,
+                    attempt,
+                    ("admitted",),
+                    ExternalEffectResult(
+                        state="cancelled_before_send", code="EXTERNAL_RECOVERED_BEFORE_SEND"
+                    ),
+                    "not_required",
+                )
             else:
-                await self._settle(project, attempt, ("dispatching",), ExternalEffectResult(
-                    state="delivery_unknown", code="EXTERNAL_RECOVERED_AFTER_DISPATCH"),
-                    "pending")
+                await self._settle(
+                    project,
+                    attempt,
+                    ("dispatching",),
+                    ExternalEffectResult(
+                        state="delivery_unknown", code="EXTERNAL_RECOVERED_AFTER_DISPATCH"
+                    ),
+                    "pending",
+                )
         return len(stale)
 
     async def attempt(self, project: UUID, attempt_id: UUID) -> Json:

@@ -38,8 +38,10 @@ class JsonSchemaValidator:
     def _cls(self, schema: Json) -> Any:
         assert jsonschema is not None
         dialect = schema.get("$schema")
-        if dialect in {"http://json-schema.org/draft-07/schema#",
-                       "http://json-schema.org/draft-07/schema"}:
+        if dialect in {
+            "http://json-schema.org/draft-07/schema#",
+            "http://json-schema.org/draft-07/schema",
+        }:
             return jsonschema.Draft7Validator
         return jsonschema.Draft202012Validator
 

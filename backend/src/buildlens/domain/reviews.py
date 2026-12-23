@@ -84,8 +84,17 @@ ImpactCoverage = Literal["complete", "partial", "none"]
 ExecutionCoverage = Literal["observed", "partial", "none"]
 MatcherMode = Literal["exact", "calibrated"]
 MatchKind = Literal[
-    "unchanged", "exact_move", "stable_identity", "exact_subtree_move", "edited_move",
-    "ambiguous", "split", "merged", "copied", "added", "removed",
+    "unchanged",
+    "exact_move",
+    "stable_identity",
+    "exact_subtree_move",
+    "edited_move",
+    "ambiguous",
+    "split",
+    "merged",
+    "copied",
+    "added",
+    "removed",
 ]
 MatchConfidence = Literal["exact", "heuristic", "none"]
 EvidenceClass = Literal[
@@ -100,25 +109,53 @@ Introduction = Literal["introduced", "pre_existing", "unknown"]
 HistoryState = Literal["open", "recurring", "resolved", "unassessed"]
 RunState = Literal["completed", "partial", "metadata_only", "failed"]
 RuleFamily = Literal[
-    "api", "architecture", "persistence", "configuration", "security", "behavior", "history",
-    "tests", "model",
+    "api",
+    "architecture",
+    "persistence",
+    "configuration",
+    "security",
+    "behavior",
+    "history",
+    "tests",
+    "model",
 ]
 EvidenceKind = Literal[
-    "native_witness", "paired_check", "observed_failure", "snapshot_fact", "remote_observation",
-    "model_hypothesis", "memory_note", "counterevidence",
+    "native_witness",
+    "paired_check",
+    "observed_failure",
+    "snapshot_fact",
+    "remote_observation",
+    "model_hypothesis",
+    "memory_note",
+    "counterevidence",
 ]
 PolicyState = Literal["proposed", "active", "superseded"]
 ExceptionState = Literal["proposed", "active", "expired", "revoked"]
 ReviewEvent = Literal["COMMENT", "APPROVE", "REQUEST_CHANGES"]
 PublicationState = Literal[
-    "previewed", "published", "published_stale", "delivery_unknown", "invalidated", "failed",
+    "previewed",
+    "published",
+    "published_stale",
+    "delivery_unknown",
+    "invalidated",
+    "failed",
 ]
 Outcome = Literal["request_changes", "comment", "incomplete", "no_blocking_findings"]
 Disposition = Literal["blocking", "advisory", "existing_debt", "excepted", "omitted"]
 ReviewErrorKind = Literal[
-    "invalid", "not_found", "revision_conflict", "stale_authority", "unsupported_contract",
-    "exhausted_budget", "denial", "disabled", "unavailable", "duplicate_intent",
-    "terminal_auth_required", "audit_unavailable", "delivery_unknown",
+    "invalid",
+    "not_found",
+    "revision_conflict",
+    "stale_authority",
+    "unsupported_contract",
+    "exhausted_budget",
+    "denial",
+    "disabled",
+    "unavailable",
+    "duplicate_intent",
+    "terminal_auth_required",
+    "audit_unavailable",
+    "delivery_unknown",
 ]
 
 
@@ -604,47 +641,103 @@ class RuleSpec(Contract):
 
 
 def _rule(
-    ident: str, family: RuleFamily, severity: Severity, limit: str, *, witness: bool,
+    ident: str,
+    family: RuleFamily,
+    severity: Severity,
+    limit: str,
+    *,
+    witness: bool,
     exceptable: bool = True,
 ) -> RuleSpec:
     return RuleSpec(
-        id=ident, family=family, version=1, default_severity=severity, claim_limit=limit,
-        native_witness=witness, exceptable=exceptable,
+        id=ident,
+        family=family,
+        version=1,
+        default_severity=severity,
+        claim_limit=limit,
+        native_witness=witness,
+        exceptable=exceptable,
     )
 
 
 RULES: Final[dict[str, RuleSpec]] = {
     rule.id: rule
     for rule in (
-        _rule("api.removed_declaration", "api", "high",
-              "A broken supported static binding is testable; dynamic dispatch or reflection "
-              "leaves a gap.", witness=True),
-        _rule("api.signature_compatibility", "api", "high",
-              "Incompatible arity at a resolved unchanged call site is a witness; other "
-              "consumers stay unassessed.", witness=True),
-        _rule("architecture.prohibited_dependency", "architecture", "medium",
-              "A new prohibited import proves a rule violation, not a runtime failure.",
-              witness=True),
-        _rule("persistence.destructive_migration", "persistence", "high",
-              "Syntax alone cannot establish data loss or deployment order.", witness=False),
-        _rule("configuration.default_changed", "configuration", "medium",
-              "A changed default is observed; downstream effect needs its readers.",
-              witness=False),
-        _rule("security.guard_removed", "security", "high",
-              "An absent local check may be enforced elsewhere; counterevidence is sought "
-              "before escalating.", witness=False),
-        _rule("behavior.constant_changed", "behavior", "low",
-              "A changed literal is observed; its behavioral effect is not proven.",
-              witness=False),
-        _rule("behavior.error_path_changed", "behavior", "medium",
-              "Changed raised types are observed; handlers may still cover them.",
-              witness=False),
-        _rule("tests.paired_regression", "tests", "high",
-              "Only a trustworthy paired check (baseline satisfied, candidate violated under "
-              "comparable conditions) establishes an introduced failure.", witness=True),
-        _rule("model.hypothesis", "model", "low",
-              "A model hypothesis guides inspection; it is never proof.", witness=False,
-              exceptable=True),
+        _rule(
+            "api.removed_declaration",
+            "api",
+            "high",
+            "A broken supported static binding is testable; dynamic dispatch or reflection "
+            "leaves a gap.",
+            witness=True,
+        ),
+        _rule(
+            "api.signature_compatibility",
+            "api",
+            "high",
+            "Incompatible arity at a resolved unchanged call site is a witness; other "
+            "consumers stay unassessed.",
+            witness=True,
+        ),
+        _rule(
+            "architecture.prohibited_dependency",
+            "architecture",
+            "medium",
+            "A new prohibited import proves a rule violation, not a runtime failure.",
+            witness=True,
+        ),
+        _rule(
+            "persistence.destructive_migration",
+            "persistence",
+            "high",
+            "Syntax alone cannot establish data loss or deployment order.",
+            witness=False,
+        ),
+        _rule(
+            "configuration.default_changed",
+            "configuration",
+            "medium",
+            "A changed default is observed; downstream effect needs its readers.",
+            witness=False,
+        ),
+        _rule(
+            "security.guard_removed",
+            "security",
+            "high",
+            "An absent local check may be enforced elsewhere; counterevidence is sought "
+            "before escalating.",
+            witness=False,
+        ),
+        _rule(
+            "behavior.constant_changed",
+            "behavior",
+            "low",
+            "A changed literal is observed; its behavioral effect is not proven.",
+            witness=False,
+        ),
+        _rule(
+            "behavior.error_path_changed",
+            "behavior",
+            "medium",
+            "Changed raised types are observed; handlers may still cover them.",
+            witness=False,
+        ),
+        _rule(
+            "tests.paired_regression",
+            "tests",
+            "high",
+            "Only a trustworthy paired check (baseline satisfied, candidate violated under "
+            "comparable conditions) establishes an introduced failure.",
+            witness=True,
+        ),
+        _rule(
+            "model.hypothesis",
+            "model",
+            "low",
+            "A model hypothesis guides inspection; it is never proof.",
+            witness=False,
+            exceptable=True,
+        ),
     )
 }
 SYSTEM_RESTRICTIONS: Final[tuple[str, ...]] = (
@@ -752,8 +845,9 @@ class ReviewPolicy(Contract):
     record_revision: int = Field(default=1, ge=1)
 
 
-def policy_digest(project: UUID, revision: int, author: str, effective: datetime,
-                  body: ReviewPolicyBody) -> str:
+def policy_digest(
+    project: UUID, revision: int, author: str, effective: datetime, body: ReviewPolicyBody
+) -> str:
     return review_digest(
         {
             "project": str(project),
@@ -790,13 +884,26 @@ class ReviewException(Contract):
         return self.state == "active" and self.expires_at > at
 
 
-def exception_digest(project: UUID, owner: str, reason: str, fingerprint: str, rule_id: str,
-                     policy: UUID, policy_revision: int, expires: datetime) -> str:
+def exception_digest(
+    project: UUID,
+    owner: str,
+    reason: str,
+    fingerprint: str,
+    rule_id: str,
+    policy: UUID,
+    policy_revision: int,
+    expires: datetime,
+) -> str:
     return review_digest(
         {
-            "project": str(project), "owner": owner, "reason": reason,
-            "fingerprint": fingerprint, "rule": rule_id, "policy": str(policy),
-            "policy_revision": policy_revision, "expires_at": expires.isoformat(),
+            "project": str(project),
+            "owner": owner,
+            "reason": reason,
+            "fingerprint": fingerprint,
+            "rule": rule_id,
+            "policy": str(policy),
+            "policy_revision": policy_revision,
+            "expires_at": expires.isoformat(),
         },
         domain=EXCEPTION_SCHEMA,
     )
@@ -826,7 +933,10 @@ class Recommendation(Contract):
     withheld: tuple[str, ...] = ()
     decisions: tuple[FindingDecision, ...] = ()
     order: tuple[str, ...] = (
-        "system_restrictions", "mandatory_project_rules", "evidence_and_coverage", "severity",
+        "system_restrictions",
+        "mandatory_project_rules",
+        "evidence_and_coverage",
+        "severity",
     )
 
 
@@ -907,10 +1017,15 @@ class Publication(Contract):
 
     def binding(self) -> Json:
         return {
-            "review": str(self.review), "policy": str(self.policy),
-            "policy_revision": self.policy_revision, "policy_digest": self.policy_digest,
-            "connection": str(self.connection), "repository": self.repository,
-            "pull_number": self.pull_number, "commit": self.commit, "event": self.event,
+            "review": str(self.review),
+            "policy": str(self.policy),
+            "policy_revision": self.policy_revision,
+            "policy_digest": self.policy_digest,
+            "connection": str(self.connection),
+            "repository": self.repository,
+            "pull_number": self.pull_number,
+            "commit": self.commit,
+            "event": self.event,
             "findings": [str(item) for item in self.findings],
             "inline": [item.model_dump(mode="json") for item in self.inline],
             "body_digest": self.body_digest,
@@ -958,8 +1073,9 @@ def normalize_condition(value: str) -> str:
     return re.sub(r"\s+", " ", value.strip().lower())[:300]
 
 
-def cause_fingerprint(family: str, project: UUID, anchor: str, contract: str,
-                      condition: str) -> str:
+def cause_fingerprint(
+    family: str, project: UUID, anchor: str, contract: str, condition: str
+) -> str:
     """Stable cause identity (SARIF partial-fingerprint style) over rule family, project,
     logical anchor, affected contract and normalized failure condition. Revision, path and
     span belong to the occurrence, not the cause."""

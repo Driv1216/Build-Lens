@@ -336,7 +336,8 @@ class LocalRuntime:
 
         self.trace_writer = (
             TraceWriter(settings.database_url, settings.trace_max_records_per_project)
-            if settings.observability_enabled else None
+            if settings.observability_enabled
+            else None
         )
 
     async def close(self) -> None:

@@ -67,9 +67,7 @@ def upgrade() -> None:
         CHECK (revision >= 1)
     )""")
     _page("skill_versions")
-    op.execute(
-        "CREATE INDEX ix_skill_versions_trust ON skill_versions (project_id,trust_status)"
-    )
+    op.execute("CREATE INDEX ix_skill_versions_trust ON skill_versions (project_id,trust_status)")
     op.execute(
         "ALTER TABLE skill_packages ADD CONSTRAINT fk_skill_packages_current_version "
         "FOREIGN KEY (project_id,current_version) REFERENCES skill_versions(project_id,id)"
@@ -148,9 +146,7 @@ def upgrade() -> None:
         CHECK (revision >= 1)
     )""")
     _page("skill_runs")
-    op.execute(
-        "CREATE INDEX ix_skill_runs_state ON skill_runs (project_id,state,updated_at)"
-    )
+    op.execute("CREATE INDEX ix_skill_runs_state ON skill_runs (project_id,state,updated_at)")
     op.execute("""CREATE TABLE skill_run_steps (
         project_id UUID NOT NULL REFERENCES projects(id),
         run_id UUID NOT NULL, ordinal INTEGER NOT NULL, generation INTEGER NOT NULL,
@@ -179,9 +175,7 @@ def upgrade() -> None:
         CHECK (decision IN ('allowed','denied','recorded'))
     )""")
     _page("skill_audit_events")
-    op.execute(
-        "CREATE INDEX ix_skill_audit_subject ON skill_audit_events (project_id,subject_id)"
-    )
+    op.execute("CREATE INDEX ix_skill_audit_subject ON skill_audit_events (project_id,subject_id)")
     op.execute("""CREATE TABLE skill_requests (
         project_id UUID NOT NULL REFERENCES projects(id),
         request_id UUID NOT NULL,
@@ -200,8 +194,6 @@ def downgrade() -> None:
         op.execute(f"""DO $$ BEGIN IF EXISTS (SELECT 1 FROM {table}) THEN
             RAISE EXCEPTION 'Refusing to discard retained evidence';
         END IF; END $$""")
-    op.execute(
-        "ALTER TABLE skill_packages DROP CONSTRAINT fk_skill_packages_current_version"
-    )
+    op.execute("ALTER TABLE skill_packages DROP CONSTRAINT fk_skill_packages_current_version")
     for table in _TABLES:
         op.drop_table(table)

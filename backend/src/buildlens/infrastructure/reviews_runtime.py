@@ -90,14 +90,18 @@ class SnapshotTrees:
                     else None
                 )
                 entries[item.locator] = TreeEntry(
-                    path=item.locator, fingerprint=fingerprint, mode=None,
-                    size=item.fingerprint_size_bytes or (
-                        metadata.size_bytes if metadata is not None else None),
+                    path=item.locator,
+                    fingerprint=fingerprint,
+                    mode=None,
+                    size=item.fingerprint_size_bytes
+                    or (metadata.size_bytes if metadata is not None else None),
                     content=metadata.content_hint if metadata is not None else "unknown",
                     excluded=excluded,
-                    reason=(metadata.exclusion_reasons[0][:80]
-                            if excluded and metadata is not None and metadata.exclusion_reasons
-                            else None),
+                    reason=(
+                        metadata.exclusion_reasons[0][:80]
+                        if excluded and metadata is not None and metadata.exclusion_reasons
+                        else None
+                    ),
                 )
         if total > limit:
             gaps.append("SNAPSHOT_INVENTORY_CAP")
@@ -107,16 +111,21 @@ class SnapshotTrees:
             gaps.append("SNAPSHOT_LEGACY_UNVERIFIED")
         git = version.git_metadata
         return SideTree(
-            authority="snapshot", identifier=str(snapshot), entries=entries,
-            complete=not gaps, commit=git.head_commit if git is not None else None,
-            dirty=git.dirty if git is not None else None, gaps=tuple(gaps),
+            authority="snapshot",
+            identifier=str(snapshot),
+            entries=entries,
+            complete=not gaps,
+            commit=git.head_commit if git is not None else None,
+            dirty=git.dirty if git is not None else None,
+            gaps=tuple(gaps),
         )
 
     def read(self, project: UUID, snapshot: UUID, path: str, limit: int) -> SourceBytes:
         version = self._version(project, snapshot)
         observation = version.root_observation or {}
         if (
-            not version.canonical_root or version.legacy_unverified
+            not version.canonical_root
+            or version.legacy_unverified
             or not {"device", "inode"} <= observation.keys()
         ):
             raise review_error("unavailable", "REVIEW_VERIFIED_ROOT_UNAVAILABLE")
@@ -128,9 +137,7 @@ class SnapshotTrees:
                 )
 
                 settings: Settings = self._state.settings
-                self._reader = SupervisedSourceReader(
-                    settings.structure_artifact_timeout_seconds
-                )
+                self._reader = SupervisedSourceReader(settings.structure_artifact_timeout_seconds)
             try:
                 result = self._reader.read_with_timeout(
                     version.canonical_root, path, limit, identity, _READ_SECONDS
@@ -138,8 +145,9 @@ class SnapshotTrees:
             except SourceReadError as error:
                 raise review_error("unavailable", "REVIEW_SOURCE_" + error.code) from None
         data = cast(bytes, result.data)
-        return SourceBytes(data, hashlib.sha256(data).hexdigest(),
-                           receipt=f"snapshot:{snapshot}:{path}"[:300])
+        return SourceBytes(
+            data, hashlib.sha256(data).hexdigest(), receipt=f"snapshot:{snapshot}:{path}"[:300]
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -174,13 +182,18 @@ class CheckpointBuilds:
         except (CheckpointStoreError, ToolError, OSError):
             raise review_error("unavailable", "REVIEW_BUILD_CHECKPOINT_UNAVAILABLE") from None
         entries = {
-            path: TreeEntry(path=path, fingerprint=item.fingerprint,
-                            mode="100755" if item.executable else "100644", size=item.size,
-                            content="unknown")
+            path: TreeEntry(
+                path=path,
+                fingerprint=item.fingerprint,
+                mode="100755" if item.executable else "100644",
+                size=item.size,
+                content="unknown",
+            )
             for path, item in index.files.items()
         }
-        return SideTree(authority="build_checkpoint", identifier=checkpoint, entries=entries,
-                        complete=True)
+        return SideTree(
+            authority="build_checkpoint", identifier=checkpoint, entries=entries, complete=True
+        )
 
     def sealed(self, project: UUID, run: UUID, checkpoint: str) -> tuple[SideTree, SideTree]:
         from buildlens.infrastructure.persistence.builds import SqlAlchemyBuilds
@@ -193,8 +206,7 @@ class CheckpointBuilds:
             raise review_error("invalid", "REVIEW_BUILD_CHECKPOINT_NOT_RETAINED")
         return self._tree(run, record.grant.baseline), self._tree(run, checkpoint)
 
-    def read(self, project: UUID, run: UUID, checkpoint: str, path: str,
-             limit: int) -> SourceBytes:
+    def read(self, project: UUID, run: UUID, checkpoint: str, path: str, limit: int) -> SourceBytes:
         from buildlens.infrastructure.build_checkpoints import CheckpointStoreError
 
         try:
@@ -203,8 +215,9 @@ class CheckpointBuilds:
             raise review_error("unavailable", "REVIEW_BUILD_READ_UNAVAILABLE") from None
         if len(file.content) > limit:
             raise review_error("exhausted_budget", "REVIEW_SOURCE_TOO_LARGE")
-        return SourceBytes(file.content, file.fingerprint,
-                           receipt=f"build:{run}:{checkpoint[:16]}:{path}"[:300])
+        return SourceBytes(
+            file.content, file.fingerprint, receipt=f"build:{run}:{checkpoint[:16]}:{path}"[:300]
+        )
 
 
 # ------------------------------------------------------------------ owner rules
@@ -236,9 +249,9 @@ class ExternalPullRequests:
 
         return external_runtime(self._state).service
 
-    async def _completed(self, project: UUID, attempt: UUID, operation: str) -> tuple[
-        Json, Json, Json
-    ]:
+    async def _completed(
+        self, project: UUID, attempt: UUID, operation: str
+    ) -> tuple[Json, Json, Json]:
         service = self._service()
         view = await service.attempt(project, attempt)
         try:
@@ -265,30 +278,34 @@ class ExternalPullRequests:
             raise review_error("invalid", "REVIEW_PULL_REQUEST_UNOBSERVED")
         changed = item.get("changed_files")
         return PullRequestObservation(
-            attempt=attempt, connection=UUID(str(view["connection"])),
+            attempt=attempt,
+            connection=UUID(str(view["connection"])),
             repository=str(view.get("resource", "")),
             pull_number=int(str(arguments.get("pull_number", 0))),
             state=str(item.get("state", "unknown")),
-            head_commit=str(item.get("head.sha", "")), base_tip=str(item.get("base.sha", "")),
+            head_commit=str(item.get("head.sha", "")),
+            base_tip=str(item.get("base.sha", "")),
             changed_files=changed if isinstance(changed, int) else None,
-            observed={"digest": review_digest(item, domain="review-pr-observation.v1"),
-                      "result_digest": view.get("result_digest")},
+            observed={
+                "digest": review_digest(item, domain="review-pr-observation.v1"),
+                "result_digest": view.get("result_digest"),
+            },
         )
 
     async def file_page(self, project: UUID, attempt: UUID) -> FilePage:
-        view, data, arguments = await self._completed(
-            project, attempt, "github.pull_request_files"
-        )
+        view, data, arguments = await self._completed(project, attempt, "github.pull_request_files")
         items = data.get("items")
         gaps = data.get("gaps")
         continuation = data.get("continuation")
         page = arguments.get("page", 1)
         return FilePage(
-            attempt=attempt, connection=UUID(str(view["connection"])),
+            attempt=attempt,
+            connection=UUID(str(view["connection"])),
             pull_number=int(str(arguments.get("pull_number", 0))),
             page=page if isinstance(page, int) else 1,
             rows=tuple(row for row in items if isinstance(row, dict))
-            if isinstance(items, list) else (),
+            if isinstance(items, list)
+            else (),
             gaps=tuple(str(gap) for gap in gaps) if isinstance(gaps, list) else (),
             continuation=continuation if isinstance(continuation, str) else None,
         )
@@ -302,11 +319,19 @@ class ExternalPullRequests:
         return int(view["revision"]), str(view["resource"])
 
     async def preview_review(
-        self, project: UUID, actor: Actor, request_id: UUID, connection: UUID,
-        connection_revision: int, arguments: Json, evidence: Any,
+        self,
+        project: UUID,
+        actor: Actor,
+        request_id: UUID,
+        connection: UUID,
+        connection_revision: int,
+        arguments: Json,
+        evidence: Any,
     ) -> Json:
         request = PreviewRequest(
-            request_id=request_id, connection=connection, operation="github.create_review",
+            request_id=request_id,
+            connection=connection,
+            operation="github.create_review",
             arguments=arguments,
             content_sources=(ContentSource(kind="operator_input", field="body"),),
             evidence_refs=tuple(str(item)[:200] for item in evidence)[:32],
@@ -314,11 +339,11 @@ class ExternalPullRequests:
         )
         return cast(Json, await self._service().preview(project, actor, request))
 
-    async def approve(self, project: UUID, actor: Actor, preview: UUID, preview_digest: str,
-                      request_id: UUID) -> Json:
+    async def approve(
+        self, project: UUID, actor: Actor, preview: UUID, preview_digest: str, request_id: UUID
+    ) -> Json:
         return cast(
-            Json, await self._service().approve(project, actor, preview, preview_digest,
-                                                request_id)
+            Json, await self._service().approve(project, actor, preview, preview_digest, request_id)
         )
 
     async def attempt(self, project: UUID, attempt: UUID) -> Json:
@@ -369,4 +394,3 @@ def reviews_runtime(state: Any) -> ReviewsRuntime:
             box.append(build_reviews_runtime(state))
         runtime: ReviewsRuntime = box[0]
         return runtime
-

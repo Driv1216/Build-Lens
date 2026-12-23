@@ -63,8 +63,8 @@ def _conn(
     return ConnectionRecord(
         id=uuid4(),
         project=uuid4(),
-        provider=provider,  # type: ignore[arg-type]
-        protocol=protocol,  # type: ignore[arg-type]
+        provider=provider,
+        protocol=protocol,
         origin=origin,
         resource=resource,
         tenant="octo",

@@ -203,7 +203,9 @@ def parse_discover(response: WireResponse) -> DiscoveryPage:
         elif key in {"logging", "completions"}:
             gaps.append("CAPABILITY_" + key.upper() + "_UNUSED")
     return DiscoveryPage(
-        entries=(reviewed,), cursor=None, protocol_version=MCP_PROTOCOL,
+        entries=(reviewed,),
+        cursor=None,
+        protocol_version=MCP_PROTOCOL,
         gaps=tuple(sorted(set(gaps))),
     )
 

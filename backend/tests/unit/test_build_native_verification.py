@@ -62,14 +62,18 @@ def test_comparison_defaults_are_paired_and_legacy_check_parameters_reopen_uncha
     from typing import Any, cast
 
     obligation = VerificationObligation(
-        id='run', origin='plan', property_class='toolchain', property='Executes'
+        id="run", origin="plan", property_class="toolchain", property="Executes"
     )
-    definition = NativeCheck(id='run',obligation='run',kind='exit',
-                             job=GuestJob(recipe='python_script',target='main.py'))
-    assert definition.repeats == 2 and definition.comparison_order == 'paired.v1'
-    legacy = definition.model_copy(
-        update={'repeats': 1, 'comparison_order': 'grouped.v1'}
-    ).compile(obligation)
-    assert 'comparison_order' not in legacy.parameters
+    definition = NativeCheck(
+        id="run",
+        obligation="run",
+        kind="exit",
+        job=GuestJob(recipe="python_script", target="main.py"),
+    )
+    assert definition.repeats == 2 and definition.comparison_order == "paired.v1"
+    legacy = definition.model_copy(update={"repeats": 1, "comparison_order": "grouped.v1"}).compile(
+        obligation
+    )
+    assert "comparison_order" not in legacy.parameters
     verifier = NativeVerification(cast(Any, None), cast(Any, None), cast(Any, None))
     assert verifier.definition(legacy).compile(obligation) == legacy

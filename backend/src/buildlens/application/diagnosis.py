@@ -1,4 +1,5 @@
 """Reference-free consistency checks over recorded facts. No action or replay permissions."""
+
 from collections import defaultdict
 from typing import Any
 
@@ -13,12 +14,19 @@ def inspect_trace(trace: Data) -> Data:
             events[event["span"]].append((index, event))
 
     def record(code: str, node: Data, indices: list[int], kind: str) -> None:
-        findings.append(dict(code=code, span=node["id"], events=indices,
-                             classification=kind, attribution="unresolved"))
+        findings.append(
+            dict(
+                code=code,
+                span=node["id"],
+                events=indices,
+                classification=kind,
+                attribution="unresolved",
+            )
+        )
 
     for node in trace["spans"]:
         entries = events[node["id"]]
-        results = [(i,e["attributes"]) for i,e in entries if e["kind"] == "result"]
+        results = [(i, e["attributes"]) for i, e in entries if e["kind"] == "result"]
         if node["status"] in {"error", "interrupted"}:
             record("execution_" + node["status"], node, [], "observation")
         if node["operation"] == "investigations.settle_runtime":
@@ -37,11 +45,11 @@ def inspect_trace(trace: Data) -> Data:
             ]
             if not confirmed and result["outcome"] == "released":
                 if len(transitions) == 1 and transitions[0][1]["released"]:
-                    record("premature_release", node, [i,j,transitions[0][0]], "violation")
+                    record("premature_release", node, [i, j, transitions[0][0]], "violation")
                 else:
-                    record("release_requires_journal_review", node, [i,j], "observation")
+                    record("release_requires_journal_review", node, [i, j], "observation")
             elif not confirmed and result["outcome"] == "reserved":
-                record("reservation_held", node, [i,j], "observation")
+                record("reservation_held", node, [i, j], "observation")
         if node["operation"].startswith("runtime_localization."):
             for i, result in results:
                 if result["outcome"] == "observed_divergence":
@@ -52,7 +60,7 @@ def inspect_trace(trace: Data) -> Data:
             for i, result in results:
                 if result["outcome"] == "same_failure_reproduced":
                     record("same_failure_reproduced", node, [i], "observation")
-        for i,e in entries:
+        for i, e in entries:
             a = e["attributes"]
             if e["kind"] == "selection" and len(set(a["items"])) != len(a["items"]):
                 record("duplicate_evidence", node, [i], "violation")

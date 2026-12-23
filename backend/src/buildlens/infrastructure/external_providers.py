@@ -65,8 +65,10 @@ Builder = Callable[[ConnectionRecord, Json], object]
 GITHUB_API: Final = "https://api.github.com"
 GITHUB_MCP: Final = "https://api.githubcopilot.com"
 GCP_COMPUTE: Final = "https://compute.googleapis.com"
-_GITHUB_HEADERS: Final = (("accept", "application/vnd.github+json"),
-                          ("x-github-api-version", "2022-11-28"))
+_GITHUB_HEADERS: Final = (
+    ("accept", "application/vnd.github+json"),
+    ("x-github-api-version", "2022-11-28"),
+)
 _JSON_HEADERS: Final = (("accept", "application/json"),)
 _TEXT_LIMIT: Final = 4000
 
@@ -140,9 +142,9 @@ def _not_seen(attempt: ExternalAttempt, quiet_seconds: float, code: str) -> Reco
 
 
 def _items(key: str | None, fields: tuple[str, ...]) -> Extract:
-    def extract(value: JsonValue, arguments: Json, limits: ExternalLimits) -> tuple[
-        list[JsonValue], list[str], str | None
-    ]:
+    def extract(
+        value: JsonValue, arguments: Json, limits: ExternalLimits
+    ) -> tuple[list[JsonValue], list[str], str | None]:
         rows = pick(value, key) if key else value
         if isinstance(rows, dict):
             rows = [rows]
@@ -210,9 +212,9 @@ class Adapter:
             grant_generation=connection.grant_generation,
             provider=connection.provider,
             operation=operation,
-            effect="remote_mutation" if kind == "mutation" else (
-                "discovery" if kind == "discovery" else "remote_read"
-            ),
+            effect="remote_mutation"
+            if kind == "mutation"
+            else ("discovery" if kind == "discovery" else "remote_read"),
             kind=kind,
             method=method,
             origin=origin or connection.origin,
@@ -277,31 +279,42 @@ class Adapter:
                 outcome: Literal["denied", "unavailable"] = (
                     "denied" if error.code in {"DENIED", "AUTH_CHALLENGE"} else "unavailable"
                 )
-                return ExternalReadResult(outcome=outcome, operation=operation.name,
-                                          code=error.code if error.code in {
-                                              "JSON_RPC_ERROR", "MALFORMED_RESPONSE"}
-                                          else "PROVIDER_REJECTION")
+                return ExternalReadResult(
+                    outcome=outcome,
+                    operation=operation.name,
+                    code=error.code
+                    if error.code in {"JSON_RPC_ERROR", "MALFORMED_RESPONSE"}
+                    else "PROVIDER_REJECTION",
+                )
             if is_error:
-                return ExternalReadResult(outcome="unavailable", operation=operation.name,
-                                          code="TOOL_ERROR", gaps=tuple(wire_gaps))
+                return ExternalReadResult(
+                    outcome="unavailable",
+                    operation=operation.name,
+                    code="TOOL_ERROR",
+                    gaps=tuple(wire_gaps),
+                )
             gaps.extend(wire_gaps)
         else:
             if response.status in {401, 403}:
-                return ExternalReadResult(outcome="denied", operation=operation.name,
-                                          code="PROVIDER_DENIED")
+                return ExternalReadResult(
+                    outcome="denied", operation=operation.name, code="PROVIDER_DENIED"
+                )
             if response.status != 200:
-                return ExternalReadResult(outcome="unavailable", operation=operation.name,
-                                          code="PROVIDER_REJECTION")
+                return ExternalReadResult(
+                    outcome="unavailable", operation=operation.name, code="PROVIDER_REJECTION"
+                )
             value = response.body
             if value is None:
-                return ExternalReadResult(outcome="unavailable", operation=operation.name,
-                                          code="MALFORMED_RESPONSE")
+                return ExternalReadResult(
+                    outcome="unavailable", operation=operation.name, code="MALFORMED_RESPONSE"
+                )
         assert route.extract is not None
         try:
             rows, more, continuation = route.extract(value, arguments, limits)
         except (ValueError, TypeError, LookupError):
-            return ExternalReadResult(outcome="unavailable", operation=operation.name,
-                                      code="MALFORMED_RESPONSE")
+            return ExternalReadResult(
+                outcome="unavailable", operation=operation.name, code="MALFORMED_RESPONSE"
+            )
         gaps.extend(more)
         items: list[Json] = [row for row in rows if isinstance(row, dict)]
         size = 0
@@ -380,8 +393,13 @@ class Adapter:
             return None
         params: Json = {"cursor": cursor} if cursor else {}
         return mcp.envelope(
-            connection, self.profile, method, params,
-            operation=f"{connection.provider}.discovery", effect="discovery", kind="discovery",
+            connection,
+            self.profile,
+            method,
+            params,
+            operation=f"{connection.provider}.discovery",
+            effect="discovery",
+            kind="discovery",
         )
 
     def parse_discovery(self, response: WireResponse, stage: str) -> DiscoveryPage:
@@ -412,18 +430,21 @@ def _spec(
     arguments: tuple[ArgumentSpec, ...] = (),
     **options: object,
 ) -> OperationSpec:
-    return cast(OperationSpec, OperationSpec.model_validate(
-        {
-            "name": name,
-            "provider": provider,
-            "protocol": protocol,
-            "effect": effect,
-            "remote_name": remote,
-            "description": description,
-            "arguments": [item.model_dump() for item in arguments],
-            **options,
-        }
-    ))
+    return cast(
+        OperationSpec,
+        OperationSpec.model_validate(
+            {
+                "name": name,
+                "provider": provider,
+                "protocol": protocol,
+                "effect": effect,
+                "remote_name": remote,
+                "description": description,
+                "arguments": [item.model_dump() for item in arguments],
+                **options,
+            }
+        ),
+    )
 
 
 def _arg(name: str, kind: str, **options: object) -> ArgumentSpec:
@@ -433,8 +454,9 @@ def _arg(name: str, kind: str, **options: object) -> ArgumentSpec:
 PR_NUMBER = _arg("pull_number", "integer", minimum=1, maximum=10**9)
 SHA = _arg("commit_id", "sha", max_length=40)
 RUN_ID = _arg("run_id", "integer", minimum=1, maximum=10**15)
-WORKFLOW = _arg("workflow", "string", injected=True, pattern=r"[A-Za-z0-9_.-]+\.ya?ml",
-                max_length=128)
+WORKFLOW = _arg(
+    "workflow", "string", injected=True, pattern=r"[A-Za-z0-9_.-]+\.ya?ml", max_length=128
+)
 EXPECTED_COMMIT = _arg("expected_commit", "sha", injected=True, max_length=40)
 CORRELATION = _arg("correlation", "string", injected=True, pattern=r"[0-9a-f]{24}", max_length=24)
 ISSUE_KEY = _arg("issue_key", "string", pattern=r"[A-Z][A-Z0-9_]{1,30}-[0-9]{1,9}", max_length=48)
@@ -444,14 +466,19 @@ ISO = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z"
 
 # =============================================================== GitHub (MCP + REST)
 
+
 def _github() -> Adapter:
-    def tool(method: str, **extra: Callable[[Json], JsonValue]) -> Callable[
-        [ConnectionRecord, Json], Json
-    ]:
+    def tool(
+        method: str, **extra: Callable[[Json], JsonValue]
+    ) -> Callable[[ConnectionRecord, Json], Json]:
         def build(connection: ConnectionRecord, arguments: Json) -> Json:
             owner, _, repo = connection.resource.partition("/")
-            data: Json = {"method": method, "owner": owner, "repo": repo,
-                          "pullNumber": arguments["pull_number"]}
+            data: Json = {
+                "method": method,
+                "owner": owner,
+                "repo": repo,
+                "pullNumber": arguments["pull_number"],
+            }
             for key, getter in extra.items():
                 value = getter(arguments)
                 if value is not None:
@@ -460,15 +487,34 @@ def _github() -> Adapter:
 
         return build
 
-    pr_fields = ("number", "state", "title", "draft", "merged", "head.sha", "head.ref",
-                 "base.sha", "base.ref", "changed_files", "additions", "deletions",
-                 "user.login")
-    file_fields = ("filename", "status", "additions", "deletions", "changes",
-                   "previous_filename", "sha")
+    pr_fields = (
+        "number",
+        "state",
+        "title",
+        "draft",
+        "merged",
+        "head.sha",
+        "head.ref",
+        "base.sha",
+        "base.ref",
+        "changed_files",
+        "additions",
+        "deletions",
+        "user.login",
+    )
+    file_fields = (
+        "filename",
+        "status",
+        "additions",
+        "deletions",
+        "changes",
+        "previous_filename",
+        "sha",
+    )
 
-    def files(value: JsonValue, arguments: Json, limits: ExternalLimits) -> tuple[
-        list[JsonValue], list[str], str | None
-    ]:
+    def files(
+        value: JsonValue, arguments: Json, limits: ExternalLimits
+    ) -> tuple[list[JsonValue], list[str], str | None]:
         rows = value if isinstance(value, list) else pick(value, "files")
         if not isinstance(rows, list):
             raise ValueError("files")
@@ -480,70 +526,122 @@ def _github() -> Adapter:
             # GitHub lists at most 3,000 files for a pull request; later files are a gap.
             gaps.append("GITHUB_FILE_LIST_CAP_REACHED")
             continuation = None
-        return [project(row, file_fields) for row in rows if isinstance(row, dict)], gaps, (
-            continuation
+        return (
+            [project(row, file_fields) for row in rows if isinstance(row, dict)],
+            gaps,
+            (continuation),
         )
 
-    def content(value: JsonValue, arguments: Json, limits: ExternalLimits) -> tuple[
-        list[JsonValue], list[str], str | None
-    ]:
+    def content(
+        value: JsonValue, arguments: Json, limits: ExternalLimits
+    ) -> tuple[list[JsonValue], list[str], str | None]:
         if isinstance(value, dict) and "text" in value:
             text = value.get("text")
-            return [{"path": arguments.get("path"), "text": str(text)[:_TEXT_LIMIT]}], (
-                ["CONTENT_TRUNCATED"] if isinstance(text, str) and len(text) > _TEXT_LIMIT
-                else []
-            ), None
+            return (
+                [{"path": arguments.get("path"), "text": str(text)[:_TEXT_LIMIT]}],
+                (
+                    ["CONTENT_TRUNCATED"]
+                    if isinstance(text, str) and len(text) > _TEXT_LIMIT
+                    else []
+                ),
+                None,
+            )
         return _items(None, ("name", "path", "sha", "size", "type"))(value, arguments, limits)
 
     specs = {
         "github.pull_request": _spec(
-            "github.pull_request", "github", "mcp", "remote_read", "pull_request_read",
+            "github.pull_request",
+            "github",
+            "mcp",
+            "remote_read",
+            "pull_request_read",
             "Read one pull request in the approved repository: state, title, head and base.",
-            (PR_NUMBER,), result_fields=pr_fields, safe_retry=True,
+            (PR_NUMBER,),
+            result_fields=pr_fields,
+            safe_retry=True,
             permission_group="github_read",
         ),
         "github.pull_request_files": _spec(
-            "github.pull_request_files", "github", "mcp", "remote_read", "pull_request_read",
+            "github.pull_request_files",
+            "github",
+            "mcp",
+            "remote_read",
+            "pull_request_read",
             "List changed files of one pull request (GitHub caps the list at 3,000 files).",
             (PR_NUMBER, _arg("page", "integer", required=False, minimum=1, maximum=30)),
-            result_fields=file_fields, safe_retry=True, permission_group="github_read",
+            result_fields=file_fields,
+            safe_retry=True,
+            permission_group="github_read",
         ),
         "github.reviews": _spec(
-            "github.reviews", "github", "mcp", "remote_read", "pull_request_read",
-            "List reviews of one pull request.", (PR_NUMBER,),
+            "github.reviews",
+            "github",
+            "mcp",
+            "remote_read",
+            "pull_request_read",
+            "List reviews of one pull request.",
+            (PR_NUMBER,),
             result_fields=("id", "state", "commit_id", "user.login", "submitted_at"),
-            safe_retry=True, permission_group="github_read",
+            safe_retry=True,
+            permission_group="github_read",
         ),
         "github.file_contents": _spec(
-            "github.file_contents", "github", "mcp", "remote_read", "get_file_contents",
+            "github.file_contents",
+            "github",
+            "mcp",
+            "remote_read",
+            "get_file_contents",
             "Read one file at an exact commit of the approved repository.",
-            (_arg("path", "path", max_length=1024, outbound_content=True),
-             _arg("ref", "sha", max_length=40)),
-            safe_retry=True, permission_group="github_read",
+            (
+                _arg("path", "path", max_length=1024, outbound_content=True),
+                _arg("ref", "sha", max_length=40),
+            ),
+            safe_retry=True,
+            permission_group="github_read",
         ),
         "github.me": _spec(
-            "github.me", "github", "mcp", "remote_read", "get_me",
+            "github.me",
+            "github",
+            "mcp",
+            "remote_read",
+            "get_me",
             "Identify the authenticated GitHub user behind the MCP consent.",
-            result_fields=("login", "id"), safe_retry=True, permission_group="github_read",
+            result_fields=("login", "id"),
+            safe_retry=True,
+            permission_group="github_read",
         ),
         "github.create_review": _spec(
-            "github.create_review", "github", "rest", "remote_mutation",
+            "github.create_review",
+            "github",
+            "rest",
+            "remote_mutation",
             "POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews",
             "Publish one review (COMMENT or REQUEST_CHANGES) against an explicit commit.",
-            (PR_NUMBER, SHA, _arg("event", "enum", choices=("COMMENT", "REQUEST_CHANGES")),
-             _arg("body", "text", max_length=65_536, outbound_content=True)),
-            target_fields=("pull_number",), revision_field="commit_id",
-            reconciliation="remote_id", permission_group="github_review",
+            (
+                PR_NUMBER,
+                SHA,
+                _arg("event", "enum", choices=("COMMENT", "REQUEST_CHANGES")),
+                _arg("body", "text", max_length=65_536, outbound_content=True),
+            ),
+            target_fields=("pull_number",),
+            revision_field="commit_id",
+            reconciliation="remote_id",
+            permission_group="github_review",
         ),
     }
 
-    def pull(connection: ConnectionRecord, number: JsonValue, operation: str) -> (
-        ExternalRequestEnvelope
-    ):
+    def pull(
+        connection: ConnectionRecord, number: JsonValue, operation: str
+    ) -> ExternalRequestEnvelope:
         owner, repo = _owner_repo(connection)
-        return adapter.rest(connection, operation, "GET",
-                            f"/repos/{owner}/{repo}/pulls/{_segment(number)}",
-                            origin=GITHUB_API, headers=_GITHUB_HEADERS)
+        return adapter.rest(
+            connection,
+            operation,
+            "GET",
+            f"/repos/{owner}/{repo}/pulls/{_segment(number)}",
+            origin=GITHUB_API,
+            headers=_GITHUB_HEADERS,
+        )
 
     def head_check(connection: ConnectionRecord, arguments: Json) -> RemoteCheck:
         def evaluate(response: WireResponse) -> CheckResult:
@@ -559,8 +657,9 @@ def _github() -> Adapter:
                 return CheckResult(False, "PULL_REQUEST_HEAD_MOVED")
             return CheckResult(True, "HEAD_MATCHES")
 
-        return RemoteCheck(pull(connection, arguments["pull_number"], "github.create_review"),
-                           evaluate)
+        return RemoteCheck(
+            pull(connection, arguments["pull_number"], "github.create_review"), evaluate
+        )
 
     def review_effect(response: WireResponse, arguments: Json) -> ExternalEffectResult:
         if response.status != 200:
@@ -578,22 +677,30 @@ def _github() -> Adapter:
             observed={"state": state, "commit_id": body.get("commit_id")},
         )
 
-    def post_head(connection: ConnectionRecord, arguments: Json,
-                  effect: ExternalEffectResult) -> RemoteCheck:
+    def post_head(
+        connection: ConnectionRecord, arguments: Json, effect: ExternalEffectResult
+    ) -> RemoteCheck:
         def evaluate(response: WireResponse) -> CheckResult:
             head = pick(response.body, "head.sha") if response.status == 200 else None
             if head == arguments.get("commit_id"):
                 return CheckResult(True, "HEAD_UNCHANGED")
             # A concurrent push: published against an older revision; never republished.
-            return CheckResult(False, "REVIEW_RACE_HEAD_MOVED",
-                               {"published_against_older_revision": True,
-                                "current_head": head if isinstance(head, str) else None})
+            return CheckResult(
+                False,
+                "REVIEW_RACE_HEAD_MOVED",
+                {
+                    "published_against_older_revision": True,
+                    "current_head": head if isinstance(head, str) else None,
+                },
+            )
 
-        return RemoteCheck(pull(connection, arguments["pull_number"], "github.create_review"),
-                           evaluate)
+        return RemoteCheck(
+            pull(connection, arguments["pull_number"], "github.create_review"), evaluate
+        )
 
-    def reconcile_review(connection: ConnectionRecord, arguments: Json,
-                         attempt: ExternalAttempt) -> RemoteReconciliation:
+    def reconcile_review(
+        connection: ConnectionRecord, arguments: Json, attempt: ExternalAttempt
+    ) -> RemoteReconciliation:
         owner, repo = _owner_repo(connection)
         expected = "COMMENTED" if arguments.get("event") == "COMMENT" else "CHANGES_REQUESTED"
 
@@ -602,14 +709,21 @@ def _github() -> Adapter:
             if response.status != 200 or not isinstance(rows, list):
                 return ReconcileResult("ambiguous", 0, "REVIEWS_UNAVAILABLE")
             matches = [
-                row for row in rows
-                if isinstance(row, dict) and row.get("commit_id") == arguments.get("commit_id")
-                and row.get("state") == expected and row.get("body") == arguments.get("body")
+                row
+                for row in rows
+                if isinstance(row, dict)
+                and row.get("commit_id") == arguments.get("commit_id")
+                and row.get("state") == expected
+                and row.get("body") == arguments.get("body")
             ]
             if len(matches) == 1 and isinstance(matches[0].get("id"), int):
-                return ReconcileResult("confirmed_delivered", 1, "REVIEW_MATCHED",
-                                       remote_id=str(matches[0]["id"]),
-                                       remote_ids={"review_id": matches[0]["id"]})
+                return ReconcileResult(
+                    "confirmed_delivered",
+                    1,
+                    "REVIEW_MATCHED",
+                    remote_id=str(matches[0]["id"]),
+                    remote_ids={"review_id": matches[0]["id"]},
+                )
             if len(matches) > 1:
                 return ReconcileResult("ambiguous", len(matches), "MULTIPLE_CANDIDATES")
             if len(rows) >= 100:
@@ -617,23 +731,30 @@ def _github() -> Adapter:
             return _not_seen(attempt, 120, "REVIEW_NOT_FOUND")
 
         return RemoteReconciliation(
-            adapter.rest(connection, "github.create_review", "GET",
-                         f"/repos/{owner}/{repo}/pulls/{_segment(arguments['pull_number'])}"
-                         "/reviews", query=(("per_page", "100"),), origin=GITHUB_API,
-                         headers=_GITHUB_HEADERS),
+            adapter.rest(
+                connection,
+                "github.create_review",
+                "GET",
+                f"/repos/{owner}/{repo}/pulls/{_segment(arguments['pull_number'])}/reviews",
+                query=(("per_page", "100"),),
+                origin=GITHUB_API,
+                headers=_GITHUB_HEADERS,
+            ),
             evaluate,
         )
 
     routes = {
-        "github.pull_request": Route(specs["github.pull_request"], tool=tool("get"),
-                                     extract=_items(None, pr_fields)),
+        "github.pull_request": Route(
+            specs["github.pull_request"], tool=tool("get"), extract=_items(None, pr_fields)
+        ),
         "github.pull_request_files": Route(
             specs["github.pull_request_files"],
             tool=tool("get_files", page=lambda a: a.get("page", 1), perPage=lambda a: 100),
             extract=files,
         ),
         "github.reviews": Route(
-            specs["github.reviews"], tool=tool("get_reviews"),
+            specs["github.reviews"],
+            tool=tool("get_reviews"),
             extract=_items(None, ("id", "state", "commit_id", "user.login", "submitted_at")),
         ),
         "github.file_contents": Route(
@@ -646,8 +767,11 @@ def _github() -> Adapter:
             },
             extract=content,
         ),
-        "github.me": Route(specs["github.me"], tool=lambda connection, arguments: {},
-                           extract=_items(None, ("login", "id"))),
+        "github.me": Route(
+            specs["github.me"],
+            tool=lambda connection, arguments: {},
+            extract=_items(None, ("login", "id")),
+        ),
         "github.create_review": Route(
             specs["github.create_review"],
             method="POST",
@@ -690,21 +814,37 @@ def _installation_check(adapter: Adapter, connection: ConnectionRecord) -> Remot
         if body.get("repository_selection") != "selected":
             return CheckResult(False, "INSTALLATION_NOT_RESTRICTED_TO_SELECTED_REPOSITORIES")
         rows = body.get("repositories")
-        names = sorted(
-            str(row.get("full_name")).lower() for row in rows or []
-            if isinstance(row, dict) and isinstance(row.get("full_name"), str)
-        ) if isinstance(rows, list) else []
+        names = (
+            sorted(
+                str(row.get("full_name")).lower()
+                for row in rows or []
+                if isinstance(row, dict) and isinstance(row.get("full_name"), str)
+            )
+            if isinstance(rows, list)
+            else []
+        )
         if connection.resource.lower() not in names:
             return CheckResult(False, "INSTALLATION_REPOSITORY_NOT_GRANTED")
-        return CheckResult(True, "INSTALLATION_VERIFIED", {
-            "subject": "github-installation:" + digest(names, domain="gh-installation.v1")[:24],
-            "repositories": len(names),
-        })
+        return CheckResult(
+            True,
+            "INSTALLATION_VERIFIED",
+            {
+                "subject": "github-installation:" + digest(names, domain="gh-installation.v1")[:24],
+                "repositories": len(names),
+            },
+        )
 
     return RemoteCheck(
-        adapter.rest(connection, f"{connection.provider}.subject", "GET",
-                     "/installation/repositories", query=(("per_page", "100"),),
-                     origin=GITHUB_API, kind="discovery", headers=_GITHUB_HEADERS),
+        adapter.rest(
+            connection,
+            f"{connection.provider}.subject",
+            "GET",
+            "/installation/repositories",
+            query=(("per_page", "100"),),
+            origin=GITHUB_API,
+            kind="discovery",
+            headers=_GITHUB_HEADERS,
+        ),
         evaluate,
     )
 
@@ -722,66 +862,126 @@ def _github_subjects(adapter: Adapter, connection: ConnectionRecord) -> tuple[Su
             return CheckResult(False, "GITHUB_USER_UNVERIFIED")
         return CheckResult(True, "GITHUB_USER_VERIFIED", {"subject": "github-user:" + login})
 
-    checks.append(SubjectCheck("primary", RemoteCheck(adapter.envelope(connection, me, {}),
-                                                      evaluate), catalog_tool="get_me"))
+    checks.append(
+        SubjectCheck(
+            "primary",
+            RemoteCheck(adapter.envelope(connection, me, {}), evaluate),
+            catalog_tool="get_me",
+        )
+    )
     return tuple(checks)
 
 
 # ===================================================================== GitHub Actions
 
+
 def _actions() -> Adapter:
-    run_fields = ("id", "name", "head_sha", "status", "conclusion", "run_attempt", "event",
-                  "path", "created_at")
+    run_fields = (
+        "id",
+        "name",
+        "head_sha",
+        "status",
+        "conclusion",
+        "run_attempt",
+        "event",
+        "path",
+        "created_at",
+    )
     job_fields = ("id", "name", "status", "conclusion", "run_attempt", "head_sha")
     specs = {
         "github_actions.workflow": _spec(
-            "github_actions.workflow", "github_actions", "rest", "remote_read",
+            "github_actions.workflow",
+            "github_actions",
+            "rest",
+            "remote_read",
             "GET /repos/{owner}/{repo}/actions/workflows/{workflow}",
             "Read one workflow definition record.",
             (_arg("workflow_file", "string", pattern=r"[A-Za-z0-9_.-]+\.ya?ml", max_length=128),),
-            result_fields=("id", "name", "path", "state"), safe_retry=True,
+            result_fields=("id", "name", "path", "state"),
+            safe_retry=True,
             permission_group="actions_read",
         ),
         "github_actions.runs": _spec(
-            "github_actions.runs", "github_actions", "rest", "remote_read",
+            "github_actions.runs",
+            "github_actions",
+            "rest",
+            "remote_read",
             "GET /repos/{owner}/{repo}/actions/workflows/{workflow}/runs",
             "List recent runs of one workflow.",
-            (_arg("workflow_file", "string", pattern=r"[A-Za-z0-9_.-]+\.ya?ml", max_length=128),
-             _arg("page", "integer", required=False, minimum=1, maximum=10)),
-            result_fields=run_fields, safe_retry=True, permission_group="actions_read",
+            (
+                _arg("workflow_file", "string", pattern=r"[A-Za-z0-9_.-]+\.ya?ml", max_length=128),
+                _arg("page", "integer", required=False, minimum=1, maximum=10),
+            ),
+            result_fields=run_fields,
+            safe_retry=True,
+            permission_group="actions_read",
         ),
         "github_actions.run": _spec(
-            "github_actions.run", "github_actions", "rest", "remote_read",
-            "GET /repos/{owner}/{repo}/actions/runs/{run_id}", "Read one workflow run.",
-            (RUN_ID,), result_fields=run_fields, safe_retry=True,
+            "github_actions.run",
+            "github_actions",
+            "rest",
+            "remote_read",
+            "GET /repos/{owner}/{repo}/actions/runs/{run_id}",
+            "Read one workflow run.",
+            (RUN_ID,),
+            result_fields=run_fields,
+            safe_retry=True,
             permission_group="actions_read",
         ),
         "github_actions.jobs": _spec(
-            "github_actions.jobs", "github_actions", "rest", "remote_read",
+            "github_actions.jobs",
+            "github_actions",
+            "rest",
+            "remote_read",
             "GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs",
             "List jobs of one run attempt (screened summaries only).",
             (RUN_ID, _arg("attempt", "integer", minimum=1, maximum=10)),
-            result_fields=job_fields, safe_retry=True, permission_group="actions_read",
+            result_fields=job_fields,
+            safe_retry=True,
+            permission_group="actions_read",
         ),
         "github_actions.dispatch": _spec(
-            "github_actions.dispatch", "github_actions", "rest", "remote_mutation",
+            "github_actions.dispatch",
+            "github_actions",
+            "rest",
+            "remote_mutation",
             "POST /repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches",
             "Dispatch the reviewed test workflow on its protected tag.",
-            (_arg("inputs", "object", required=False, max_length=8192), WORKFLOW,
-             _arg("ref", "string", injected=True, max_length=200,
-                  pattern=r"[A-Za-z0-9_./-]{1,200}"), EXPECTED_COMMIT),
-            target_fields=("workflow",), reconciliation="remote_id", requires_ci_profile=True,
+            (
+                _arg("inputs", "object", required=False, max_length=8192),
+                WORKFLOW,
+                _arg(
+                    "ref",
+                    "string",
+                    injected=True,
+                    max_length=200,
+                    pattern=r"[A-Za-z0-9_./-]{1,200}",
+                ),
+                EXPECTED_COMMIT,
+            ),
+            target_fields=("workflow",),
+            reconciliation="remote_id",
+            requires_ci_profile=True,
             permission_group="actions_dispatch",
         ),
         "github_actions.rerun_failed": _spec(
-            "github_actions.rerun_failed", "github_actions", "rest", "remote_mutation",
+            "github_actions.rerun_failed",
+            "github_actions",
+            "rest",
+            "remote_mutation",
             "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs",
             "Rerun failed jobs of one run of the reviewed workflow (original actor privileges).",
-            (RUN_ID, _arg("expected_attempt", "integer", minimum=1, maximum=10), WORKFLOW,
-             EXPECTED_COMMIT, _arg("max_attempt", "integer", injected=True, minimum=1,
-                                   maximum=10)),
-            target_fields=("run_id",), revision_field="expected_attempt",
-            reconciliation="revision", requires_ci_profile=True,
+            (
+                RUN_ID,
+                _arg("expected_attempt", "integer", minimum=1, maximum=10),
+                WORKFLOW,
+                EXPECTED_COMMIT,
+                _arg("max_attempt", "integer", injected=True, minimum=1, maximum=10),
+            ),
+            target_fields=("run_id",),
+            revision_field="expected_attempt",
+            reconciliation="revision",
+            requires_ci_profile=True,
             permission_group="actions_dispatch",
         ),
     }
@@ -790,14 +990,26 @@ def _actions() -> Adapter:
         owner, repo = _owner_repo(connection)
         return f"/repos/{owner}/{repo}{suffix}"
 
-    def get(connection: ConnectionRecord, operation: str, suffix: str,
-            query: tuple[tuple[str, str], ...] = ()) -> ExternalRequestEnvelope:
-        return adapter.rest(connection, operation, "GET", repo_path(connection, suffix),
-                            query=query, origin=GITHUB_API, headers=_GITHUB_HEADERS)
+    def get(
+        connection: ConnectionRecord,
+        operation: str,
+        suffix: str,
+        query: tuple[tuple[str, str], ...] = (),
+    ) -> ExternalRequestEnvelope:
+        return adapter.rest(
+            connection,
+            operation,
+            "GET",
+            repo_path(connection, suffix),
+            query=query,
+            origin=GITHUB_API,
+            headers=_GITHUB_HEADERS,
+        )
 
     def run_view(body: JsonValue) -> Json:
-        return project(body, ("id", "head_sha", "path", "run_attempt", "event", "status",
-                              "conclusion"))
+        return project(
+            body, ("id", "head_sha", "path", "run_attempt", "event", "status", "conclusion")
+        )
 
     def tag_check(connection: ConnectionRecord, arguments: Json) -> RemoteCheck:
         def evaluate(response: WireResponse) -> CheckResult:
@@ -811,8 +1023,13 @@ def _actions() -> Adapter:
             return CheckResult(True, "CI_TAG_MATCHES")
 
         return RemoteCheck(
-            get(connection, "github_actions.dispatch",
-                f"/git/ref/tags/{quote(str(arguments['ref']), safe='/')}"), evaluate)
+            get(
+                connection,
+                "github_actions.dispatch",
+                f"/git/ref/tags/{quote(str(arguments['ref']), safe='/')}",
+            ),
+            evaluate,
+        )
 
     def dispatch_effect(response: WireResponse, arguments: Json) -> ExternalEffectResult:
         if response.status == 204:
@@ -826,8 +1043,9 @@ def _actions() -> Adapter:
             return ExternalEffectResult(state="malformed_response", code="MALFORMED_RESPONSE")
         return ExternalEffectResult(state="succeeded", remote_ids={"run_id": run})
 
-    def observe_run(connection: ConnectionRecord, arguments: Json,
-                    effect: ExternalEffectResult) -> RemoteCheck | None:
+    def observe_run(
+        connection: ConnectionRecord, arguments: Json, effect: ExternalEffectResult
+    ) -> RemoteCheck | None:
         run = effect.remote_ids.get("run_id") or arguments.get("run_id")
         if not isinstance(run, int):
             return None
@@ -841,11 +1059,11 @@ def _actions() -> Adapter:
                 return CheckResult(False, "CI_RERUN_ATTEMPT_UNEXPECTED", {"run": view})
             return CheckResult(True, "CI_RUN_OBSERVED", {"run": view})
 
-        return RemoteCheck(get(connection, "github_actions.run", f"/actions/runs/{run}"),
-                           evaluate)
+        return RemoteCheck(get(connection, "github_actions.run", f"/actions/runs/{run}"), evaluate)
 
-    def reconcile_dispatch(connection: ConnectionRecord, arguments: Json,
-                           attempt: ExternalAttempt) -> RemoteReconciliation:
+    def reconcile_dispatch(
+        connection: ConnectionRecord, arguments: Json, attempt: ExternalAttempt
+    ) -> RemoteReconciliation:
         since = (attempt.updated_at - timedelta(seconds=10)).isoformat()
 
         def evaluate(response: WireResponse) -> ReconcileResult:
@@ -853,24 +1071,37 @@ def _actions() -> Adapter:
             if not isinstance(rows, list):
                 return ReconcileResult("ambiguous", 0, "RUNS_UNAVAILABLE")
             matches = [
-                row for row in rows
-                if isinstance(row, dict) and row.get("head_sha") == arguments.get(
-                    "expected_commit") and row.get("event") == "workflow_dispatch"
-                and isinstance(row.get("created_at"), str) and row["created_at"] >= since[:19]
+                row
+                for row in rows
+                if isinstance(row, dict)
+                and row.get("head_sha") == arguments.get("expected_commit")
+                and row.get("event") == "workflow_dispatch"
+                and isinstance(row.get("created_at"), str)
+                and row["created_at"] >= since[:19]
             ]
             if len(matches) == 1 and isinstance(matches[0].get("id"), int):
-                return ReconcileResult("confirmed_delivered", 1, "RUN_MATCHED",
-                                       remote_id=str(matches[0]["id"]),
-                                       remote_ids={"run_id": matches[0]["id"]})
+                return ReconcileResult(
+                    "confirmed_delivered",
+                    1,
+                    "RUN_MATCHED",
+                    remote_id=str(matches[0]["id"]),
+                    remote_ids={"run_id": matches[0]["id"]},
+                )
             if matches:
                 return ReconcileResult("ambiguous", len(matches), "MULTIPLE_CANDIDATES")
             return _not_seen(attempt, 300, "RUN_NOT_FOUND")
 
         return RemoteReconciliation(
-            get(connection, "github_actions.runs",
+            get(
+                connection,
+                "github_actions.runs",
                 f"/actions/workflows/{_segment(arguments['workflow'])}/runs",
-                (("event", "workflow_dispatch"), ("head_sha", str(arguments["expected_commit"])),
-                 ("per_page", "20"))),
+                (
+                    ("event", "workflow_dispatch"),
+                    ("head_sha", str(arguments["expected_commit"])),
+                    ("per_page", "20"),
+                ),
+            ),
             evaluate,
         )
 
@@ -896,16 +1127,18 @@ def _actions() -> Adapter:
                 return CheckResult(False, "CI_RERUN_LIMIT_REACHED")
             return CheckResult(True, "CI_RUN_RERUNNABLE")
 
-        return RemoteCheck(get(connection, "github_actions.run",
-                               f"/actions/runs/{arguments['run_id']}"), evaluate)
+        return RemoteCheck(
+            get(connection, "github_actions.run", f"/actions/runs/{arguments['run_id']}"), evaluate
+        )
 
     def rerun_effect(response: WireResponse, arguments: Json) -> ExternalEffectResult:
         if response.status == 201:
             return ExternalEffectResult(state="succeeded")
         return _status_failure(response)
 
-    def reconcile_rerun(connection: ConnectionRecord, arguments: Json,
-                        attempt: ExternalAttempt) -> RemoteReconciliation:
+    def reconcile_rerun(
+        connection: ConnectionRecord, arguments: Json, attempt: ExternalAttempt
+    ) -> RemoteReconciliation:
         def evaluate(response: WireResponse) -> ReconcileResult:
             body = response.body
             if response.status != 200 or not isinstance(body, dict):
@@ -913,8 +1146,9 @@ def _actions() -> Adapter:
             value = body.get("run_attempt")
             expected = arguments.get("expected_attempt")
             if isinstance(value, int) and isinstance(expected, int) and value > expected:
-                return ReconcileResult("confirmed_delivered", 1, "RERUN_OBSERVED",
-                                       revision=str(value))
+                return ReconcileResult(
+                    "confirmed_delivered", 1, "RERUN_OBSERVED", revision=str(value)
+                )
             if value == expected and body.get("status") == "completed":
                 return _not_seen(attempt, 300, "RERUN_NOT_STARTED")
             return ReconcileResult("pending", 0, "RUN_STATE_TRANSITIONAL")
@@ -928,46 +1162,66 @@ def _actions() -> Adapter:
         "github_actions.workflow": Route(
             specs["github_actions.workflow"],
             path=lambda c, a: repo_path(c, f"/actions/workflows/{_segment(a['workflow_file'])}"),
-            extract=_items(None, ("id", "name", "path", "state")), origin=GITHUB_API,
+            extract=_items(None, ("id", "name", "path", "state")),
+            origin=GITHUB_API,
             headers=_GITHUB_HEADERS,
         ),
         "github_actions.runs": Route(
             specs["github_actions.runs"],
             path=lambda c, a: repo_path(
-                c, f"/actions/workflows/{_segment(a['workflow_file'])}/runs"),
+                c, f"/actions/workflows/{_segment(a['workflow_file'])}/runs"
+            ),
             query=lambda c, a: (("page", str(a.get("page", 1))), ("per_page", "20")),
-            extract=_items("workflow_runs", run_fields), origin=GITHUB_API,
+            extract=_items("workflow_runs", run_fields),
+            origin=GITHUB_API,
             headers=_GITHUB_HEADERS,
         ),
         "github_actions.run": Route(
             specs["github_actions.run"],
             path=lambda c, a: repo_path(c, f"/actions/runs/{a['run_id']}"),
-            extract=_items(None, run_fields), origin=GITHUB_API, headers=_GITHUB_HEADERS,
+            extract=_items(None, run_fields),
+            origin=GITHUB_API,
+            headers=_GITHUB_HEADERS,
         ),
         "github_actions.jobs": Route(
             specs["github_actions.jobs"],
-            path=lambda c, a: repo_path(c, f"/actions/runs/{a['run_id']}/attempts/"
-                                           f"{a['attempt']}/jobs"),
+            path=lambda c, a: repo_path(
+                c, f"/actions/runs/{a['run_id']}/attempts/{a['attempt']}/jobs"
+            ),
             query=lambda c, a: (("per_page", "100"),),
-            extract=_items("jobs", job_fields), origin=GITHUB_API, headers=_GITHUB_HEADERS,
+            extract=_items("jobs", job_fields),
+            origin=GITHUB_API,
+            headers=_GITHUB_HEADERS,
         ),
         "github_actions.dispatch": Route(
             specs["github_actions.dispatch"],
             method="POST",
-            path=lambda c, a: repo_path(c, f"/actions/workflows/{_segment(a['workflow'])}"
-                                           "/dispatches"),
-            body=lambda c, a: {"ref": a["ref"], "inputs": a.get("inputs") or {},
-                               "return_run_details": True},
-            effect=dispatch_effect, origin=GITHUB_API, headers=_GITHUB_HEADERS,
-            precondition=tag_check, postcondition=observe_run, reconcile=reconcile_dispatch,
+            path=lambda c, a: repo_path(
+                c, f"/actions/workflows/{_segment(a['workflow'])}/dispatches"
+            ),
+            body=lambda c, a: {
+                "ref": a["ref"],
+                "inputs": a.get("inputs") or {},
+                "return_run_details": True,
+            },
+            effect=dispatch_effect,
+            origin=GITHUB_API,
+            headers=_GITHUB_HEADERS,
+            precondition=tag_check,
+            postcondition=observe_run,
+            reconcile=reconcile_dispatch,
         ),
         "github_actions.rerun_failed": Route(
             specs["github_actions.rerun_failed"],
             method="POST",
             path=lambda c, a: repo_path(c, f"/actions/runs/{a['run_id']}/rerun-failed-jobs"),
             body=lambda c, a: {"enable_debug_logging": False},
-            effect=rerun_effect, origin=GITHUB_API, headers=_GITHUB_HEADERS,
-            precondition=rerun_check, postcondition=observe_run, reconcile=reconcile_rerun,
+            effect=rerun_effect,
+            origin=GITHUB_API,
+            headers=_GITHUB_HEADERS,
+            precondition=rerun_check,
+            postcondition=observe_run,
+            reconcile=reconcile_rerun,
         ),
     }
     profile = ProviderProfile(
@@ -981,7 +1235,8 @@ def _actions() -> Adapter:
         operations=tuple(specs.values()),
     )
     adapter = Adapter(
-        profile, routes,
+        profile,
+        routes,
         lambda a, c: (SubjectCheck("primary", _installation_check(a, c)),),
         rest_headers=_GITHUB_HEADERS,
     )
@@ -990,61 +1245,115 @@ def _actions() -> Adapter:
 
 # ============================================================================ Jira
 
+
 def _adf(text: str) -> Json:
     paragraphs: list[JsonValue] = [
         {"type": "paragraph", "content": [{"type": "text", "text": line}]}
-        for line in text.split("\n") if line.strip()
+        for line in text.split("\n")
+        if line.strip()
     ]
     return {"type": "doc", "version": 1, "content": paragraphs}
 
 
 def _jira() -> Adapter:
-    issue_fields = ("key", "id", "fields.summary", "fields.status.name", "fields.issuetype.name",
-                    "fields.project.key", "fields.updated")
+    issue_fields = (
+        "key",
+        "id",
+        "fields.summary",
+        "fields.status.name",
+        "fields.issuetype.name",
+        "fields.project.key",
+        "fields.updated",
+    )
     specs = {
         "jira.project": _spec(
-            "jira.project", "jira", "rest", "remote_read", "GET /rest/api/3/project/{key}",
-            "Read the approved Jira project.", (),
-            result_fields=("id", "key", "name", "projectTypeKey"), safe_retry=True,
+            "jira.project",
+            "jira",
+            "rest",
+            "remote_read",
+            "GET /rest/api/3/project/{key}",
+            "Read the approved Jira project.",
+            (),
+            result_fields=("id", "key", "name", "projectTypeKey"),
+            safe_retry=True,
             permission_group="jira",
         ),
         "jira.issue": _spec(
-            "jira.issue", "jira", "rest", "remote_read", "GET /rest/api/3/issue/{key}",
-            "Read one issue's summary and state in the approved project.", (ISSUE_KEY,),
-            result_fields=issue_fields, safe_retry=True, permission_group="jira",
+            "jira.issue",
+            "jira",
+            "rest",
+            "remote_read",
+            "GET /rest/api/3/issue/{key}",
+            "Read one issue's summary and state in the approved project.",
+            (ISSUE_KEY,),
+            result_fields=issue_fields,
+            safe_retry=True,
+            permission_group="jira",
         ),
         "jira.transitions": _spec(
-            "jira.transitions", "jira", "rest", "remote_read",
-            "GET /rest/api/3/issue/{key}/transitions", "List valid transitions of one issue.",
-            (ISSUE_KEY,), result_fields=("id", "name", "to.name"), safe_retry=True,
+            "jira.transitions",
+            "jira",
+            "rest",
+            "remote_read",
+            "GET /rest/api/3/issue/{key}/transitions",
+            "List valid transitions of one issue.",
+            (ISSUE_KEY,),
+            result_fields=("id", "name", "to.name"),
+            safe_retry=True,
             permission_group="jira",
         ),
         "jira.create_issue": _spec(
-            "jira.create_issue", "jira", "rest", "remote_mutation", "POST /rest/api/3/issue",
+            "jira.create_issue",
+            "jira",
+            "rest",
+            "remote_mutation",
+            "POST /rest/api/3/issue",
             "Create one issue in the approved project.",
-            (_arg("summary", "text", max_length=255, outbound_content=True),
-             _arg("description", "text", required=False, max_length=32_000,
-                  outbound_content=True),
-             _arg("issue_type", "enum", choices=("Task", "Bug", "Story")), CORRELATION),
-            target_fields=("correlation",), reconciliation="correlation",
+            (
+                _arg("summary", "text", max_length=255, outbound_content=True),
+                _arg(
+                    "description", "text", required=False, max_length=32_000, outbound_content=True
+                ),
+                _arg("issue_type", "enum", choices=("Task", "Bug", "Story")),
+                CORRELATION,
+            ),
+            target_fields=("correlation",),
+            reconciliation="correlation",
             permission_group="jira",
         ),
         "jira.add_comment": _spec(
-            "jira.add_comment", "jira", "rest", "remote_mutation",
-            "POST /rest/api/3/issue/{key}/comment", "Add one comment to an issue.",
-            (ISSUE_KEY, _arg("body", "text", max_length=32_000, outbound_content=True),
-             CORRELATION),
-            target_fields=("issue_key",), reconciliation="correlation", permission_group="jira",
+            "jira.add_comment",
+            "jira",
+            "rest",
+            "remote_mutation",
+            "POST /rest/api/3/issue/{key}/comment",
+            "Add one comment to an issue.",
+            (
+                ISSUE_KEY,
+                _arg("body", "text", max_length=32_000, outbound_content=True),
+                CORRELATION,
+            ),
+            target_fields=("issue_key",),
+            reconciliation="correlation",
+            permission_group="jira",
         ),
         "jira.transition": _spec(
-            "jira.transition", "jira", "rest", "remote_mutation",
+            "jira.transition",
+            "jira",
+            "rest",
+            "remote_mutation",
             "POST /rest/api/3/issue/{key}/transitions",
             "Perform one allowed transition from an expected status.",
-            (ISSUE_KEY, _arg("transition_id", "string", pattern=r"[0-9]{1,10}", max_length=10),
-             _arg("expected_status", "string", max_length=80),
-             _arg("target_status", "string", max_length=80)),
-            target_fields=("issue_key",), revision_field="expected_status",
-            reconciliation="revision", permission_group="jira",
+            (
+                ISSUE_KEY,
+                _arg("transition_id", "string", pattern=r"[0-9]{1,10}", max_length=10),
+                _arg("expected_status", "string", max_length=80),
+                _arg("target_status", "string", max_length=80),
+            ),
+            target_fields=("issue_key",),
+            revision_field="expected_status",
+            reconciliation="revision",
+            permission_group="jira",
         ),
     }
 
@@ -1054,8 +1363,12 @@ def _jira() -> Adapter:
             raise ExternalError("denial", "EXTERNAL_ISSUE_OUTSIDE_PROJECT")
         return f"/rest/api/3/issue/{_segment(key)}{suffix}"
 
-    def get(connection: ConnectionRecord, operation: str, path: str,
-            query: tuple[tuple[str, str], ...] = ()) -> ExternalRequestEnvelope:
+    def get(
+        connection: ConnectionRecord,
+        operation: str,
+        path: str,
+        query: tuple[tuple[str, str], ...] = (),
+    ) -> ExternalRequestEnvelope:
         return adapter.rest(connection, operation, "GET", path, query=query)
 
     def project_check(connection: ConnectionRecord, arguments: Json) -> RemoteCheck:
@@ -1063,17 +1376,28 @@ def _jira() -> Adapter:
             ok = response.status == 200 and pick(response.body, "key") == connection.resource
             return CheckResult(ok, "PROJECT_PRESENT" if ok else "PROJECT_UNAVAILABLE")
 
-        return RemoteCheck(get(connection, "jira.project",
-                               f"/rest/api/3/project/{_segment(connection.resource)}"), evaluate)
+        return RemoteCheck(
+            get(connection, "jira.project", f"/rest/api/3/project/{_segment(connection.resource)}"),
+            evaluate,
+        )
 
     def issue_check(connection: ConnectionRecord, arguments: Json) -> RemoteCheck:
         def evaluate(response: WireResponse) -> CheckResult:
-            ok = response.status == 200 and pick(
-                response.body, "fields.project.key") == connection.resource
+            ok = (
+                response.status == 200
+                and pick(response.body, "fields.project.key") == connection.resource
+            )
             return CheckResult(ok, "ISSUE_IN_PROJECT" if ok else "ISSUE_UNAVAILABLE")
 
-        return RemoteCheck(get(connection, "jira.issue", issue_path(connection, arguments),
-                               (("fields", "project"),)), evaluate)
+        return RemoteCheck(
+            get(
+                connection,
+                "jira.issue",
+                issue_path(connection, arguments),
+                (("fields", "project"),),
+            ),
+            evaluate,
+        )
 
     def transition_check(connection: ConnectionRecord, arguments: Json) -> RemoteCheck:
         def evaluate(response: WireResponse) -> CheckResult:
@@ -1086,16 +1410,24 @@ def _jira() -> Adapter:
                 return CheckResult(False, "ISSUE_STATUS_CHANGED")
             transitions = body.get("transitions")
             allowed = isinstance(transitions, list) and any(
-                isinstance(item, dict) and str(item.get("id")) == arguments.get("transition_id")
+                isinstance(item, dict)
+                and str(item.get("id")) == arguments.get("transition_id")
                 and pick(item, "to.name") == arguments.get("target_status")
                 for item in transitions
             )
-            return CheckResult(allowed, "TRANSITION_ALLOWED" if allowed else
-                               "TRANSITION_NOT_AVAILABLE")
+            return CheckResult(
+                allowed, "TRANSITION_ALLOWED" if allowed else "TRANSITION_NOT_AVAILABLE"
+            )
 
-        return RemoteCheck(get(connection, "jira.issue", issue_path(connection, arguments),
-                               (("expand", "transitions"), ("fields", "status,project"))),
-                           evaluate)
+        return RemoteCheck(
+            get(
+                connection,
+                "jira.issue",
+                issue_path(connection, arguments),
+                (("expand", "transitions"), ("fields", "status,project")),
+            ),
+            evaluate,
+        )
 
     def created(response: WireResponse, arguments: Json) -> ExternalEffectResult:
         if response.status != 201:
@@ -1103,8 +1435,9 @@ def _jira() -> Adapter:
         key, ident = pick(response.body, "key"), pick(response.body, "id")
         if not isinstance(key, str) or not isinstance(ident, str):
             return ExternalEffectResult(state="malformed_response", code="MALFORMED_RESPONSE")
-        return ExternalEffectResult(state="succeeded", remote_ids={"issue_id": ident,
-                                                                    "issue_key": key})
+        return ExternalEffectResult(
+            state="succeeded", remote_ids={"issue_id": ident, "issue_key": key}
+        )
 
     def commented(response: WireResponse, arguments: Json) -> ExternalEffectResult:
         if response.status != 201:
@@ -1119,8 +1452,9 @@ def _jira() -> Adapter:
             return ExternalEffectResult(state="succeeded")
         return _status_failure(response)
 
-    def reconcile_issue(connection: ConnectionRecord, arguments: Json,
-                        attempt: ExternalAttempt) -> RemoteReconciliation:
+    def reconcile_issue(
+        connection: ConnectionRecord, arguments: Json, attempt: ExternalAttempt
+    ) -> RemoteReconciliation:
         label = "buildlens-" + str(arguments["correlation"])
 
         def evaluate(response: WireResponse) -> ReconcileResult:
@@ -1128,36 +1462,54 @@ def _jira() -> Adapter:
             if not isinstance(rows, list):
                 return ReconcileResult("ambiguous", 0, "SEARCH_UNAVAILABLE")
             if len(rows) == 1 and isinstance(rows[0], dict):
-                return ReconcileResult("confirmed_delivered", 1, "CORRELATION_MATCHED",
-                                       remote_id=str(rows[0].get("key")),
-                                       remote_ids={"issue_key": rows[0].get("key"),
-                                                   "issue_id": rows[0].get("id")})
+                return ReconcileResult(
+                    "confirmed_delivered",
+                    1,
+                    "CORRELATION_MATCHED",
+                    remote_id=str(rows[0].get("key")),
+                    remote_ids={"issue_key": rows[0].get("key"), "issue_id": rows[0].get("id")},
+                )
             if rows:
                 return ReconcileResult("ambiguous", len(rows), "MULTIPLE_CANDIDATES")
             return _not_seen(attempt, 120, "CORRELATION_NOT_FOUND")
 
         jql = f'project = "{connection.resource}" AND labels = "{label}"'
         return RemoteReconciliation(
-            get(connection, "jira.issue", "/rest/api/3/search/jql",
-                (("jql", jql), ("fields", "key"), ("maxResults", "5"))), evaluate)
+            get(
+                connection,
+                "jira.issue",
+                "/rest/api/3/search/jql",
+                (("jql", jql), ("fields", "key"), ("maxResults", "5")),
+            ),
+            evaluate,
+        )
 
-    def reconcile_comment(connection: ConnectionRecord, arguments: Json,
-                          attempt: ExternalAttempt) -> RemoteReconciliation:
+    def reconcile_comment(
+        connection: ConnectionRecord, arguments: Json, attempt: ExternalAttempt
+    ) -> RemoteReconciliation:
         def evaluate(response: WireResponse) -> ReconcileResult:
             rows = pick(response.body, "comments") if response.status == 200 else None
             if not isinstance(rows, list):
                 return ReconcileResult("ambiguous", 0, "COMMENTS_UNAVAILABLE")
             matches = [
-                row for row in rows if isinstance(row, dict) and any(
-                    isinstance(prop, dict) and prop.get("key") == "buildlens"
+                row
+                for row in rows
+                if isinstance(row, dict)
+                and any(
+                    isinstance(prop, dict)
+                    and prop.get("key") == "buildlens"
                     and pick(prop, "value.correlation") == arguments.get("correlation")
                     for prop in row.get("properties") or []
                 )
             ]
             if len(matches) == 1:
-                return ReconcileResult("confirmed_delivered", 1, "CORRELATION_MATCHED",
-                                       remote_id=str(matches[0].get("id")),
-                                       remote_ids={"comment_id": matches[0].get("id")})
+                return ReconcileResult(
+                    "confirmed_delivered",
+                    1,
+                    "CORRELATION_MATCHED",
+                    remote_id=str(matches[0].get("id")),
+                    remote_ids={"comment_id": matches[0].get("id")},
+                )
             if matches:
                 return ReconcileResult("ambiguous", len(matches), "MULTIPLE_CANDIDATES")
             if len(rows) >= 100:
@@ -1165,75 +1517,108 @@ def _jira() -> Adapter:
             return _not_seen(attempt, 120, "CORRELATION_NOT_FOUND")
 
         return RemoteReconciliation(
-            get(connection, "jira.issue", issue_path(connection, arguments, "/comment"),
-                (("expand", "properties"), ("maxResults", "100"), ("orderBy", "-created"))),
-            evaluate)
+            get(
+                connection,
+                "jira.issue",
+                issue_path(connection, arguments, "/comment"),
+                (("expand", "properties"), ("maxResults", "100"), ("orderBy", "-created")),
+            ),
+            evaluate,
+        )
 
-    def reconcile_transition(connection: ConnectionRecord, arguments: Json,
-                             attempt: ExternalAttempt) -> RemoteReconciliation:
+    def reconcile_transition(
+        connection: ConnectionRecord, arguments: Json, attempt: ExternalAttempt
+    ) -> RemoteReconciliation:
         def evaluate(response: WireResponse) -> ReconcileResult:
             status = pick(response.body, "fields.status.name") if response.status == 200 else None
             if status == arguments.get("target_status"):
-                return ReconcileResult("confirmed_delivered", 1, "STATUS_REACHED",
-                                       revision=str(status))
+                return ReconcileResult(
+                    "confirmed_delivered", 1, "STATUS_REACHED", revision=str(status)
+                )
             if status == arguments.get("expected_status"):
                 return _not_seen(attempt, 120, "STATUS_UNCHANGED")
             return ReconcileResult("ambiguous", 0, "STATUS_CHANGED_ELSEWHERE")
 
         return RemoteReconciliation(
-            get(connection, "jira.issue", issue_path(connection, arguments),
-                (("fields", "status"),)), evaluate)
+            get(
+                connection, "jira.issue", issue_path(connection, arguments), (("fields", "status"),)
+            ),
+            evaluate,
+        )
 
     routes = {
         "jira.project": Route(
             specs["jira.project"],
             path=lambda c, a: f"/rest/api/3/project/{_segment(c.resource)}",
-            extract=_items(None, ("id", "key", "name", "projectTypeKey")), scheme="basic",
+            extract=_items(None, ("id", "key", "name", "projectTypeKey")),
+            scheme="basic",
         ),
         "jira.issue": Route(
-            specs["jira.issue"], path=lambda c, a: issue_path(c, a),
+            specs["jira.issue"],
+            path=lambda c, a: issue_path(c, a),
             query=lambda c, a: (("fields", "summary,status,issuetype,project,updated"),),
-            extract=_items(None, issue_fields), scheme="basic",
+            extract=_items(None, issue_fields),
+            scheme="basic",
         ),
         "jira.transitions": Route(
-            specs["jira.transitions"], path=lambda c, a: issue_path(c, a, "/transitions"),
-            extract=_items("transitions", ("id", "name", "to.name")), scheme="basic",
+            specs["jira.transitions"],
+            path=lambda c, a: issue_path(c, a, "/transitions"),
+            extract=_items("transitions", ("id", "name", "to.name")),
+            scheme="basic",
         ),
         "jira.create_issue": Route(
-            specs["jira.create_issue"], method="POST", path=lambda c, a: "/rest/api/3/issue",
-            body=lambda c, a: {"fields": {
-                "project": {"key": c.resource},
-                "summary": a["summary"],
-                "issuetype": {"name": a["issue_type"]},
-                **({"description": _adf(str(a["description"]))} if a.get("description")
-                   else {}),
-                "labels": ["buildlens-" + str(a["correlation"])],
-            }},
-            effect=created, scheme="basic", precondition=project_check,
+            specs["jira.create_issue"],
+            method="POST",
+            path=lambda c, a: "/rest/api/3/issue",
+            body=lambda c, a: {
+                "fields": {
+                    "project": {"key": c.resource},
+                    "summary": a["summary"],
+                    "issuetype": {"name": a["issue_type"]},
+                    **(
+                        {"description": _adf(str(a["description"]))} if a.get("description") else {}
+                    ),
+                    "labels": ["buildlens-" + str(a["correlation"])],
+                }
+            },
+            effect=created,
+            scheme="basic",
+            precondition=project_check,
             reconcile=reconcile_issue,
         ),
         "jira.add_comment": Route(
-            specs["jira.add_comment"], method="POST",
+            specs["jira.add_comment"],
+            method="POST",
             path=lambda c, a: issue_path(c, a, "/comment"),
             body=lambda c, a: {
                 "body": _adf(str(a["body"])),
                 "properties": [{"key": "buildlens", "value": {"correlation": a["correlation"]}}],
             },
-            effect=commented, scheme="basic", precondition=issue_check,
+            effect=commented,
+            scheme="basic",
+            precondition=issue_check,
             reconcile=reconcile_comment,
         ),
         "jira.transition": Route(
-            specs["jira.transition"], method="POST",
+            specs["jira.transition"],
+            method="POST",
             path=lambda c, a: issue_path(c, a, "/transitions"),
             body=lambda c, a: {"transition": {"id": a["transition_id"]}},
-            effect=transitioned, scheme="basic", precondition=transition_check,
+            effect=transitioned,
+            scheme="basic",
+            precondition=transition_check,
             reconcile=reconcile_transition,
         ),
     }
     profile = ProviderProfile(
-        provider="jira", title="Jira", protocols=("rest",), default_origins=(),
-        audience="jira", scopes=("read:jira-work", "write:jira-work"),
-        permission_groups=("jira",), operations=tuple(specs.values()),
+        provider="jira",
+        title="Jira",
+        protocols=("rest",),
+        default_origins=(),
+        audience="jira",
+        scopes=("read:jira-work", "write:jira-work"),
+        permission_groups=("jira",),
+        operations=tuple(specs.values()),
     )
 
     adapter = Adapter(profile, routes, _atlassian_subjects("jira"), rest_scheme="basic")
@@ -1241,6 +1626,7 @@ def _jira() -> Adapter:
 
 
 # ====================================================================== Confluence
+
 
 def _storage(text: str) -> str:
     return "".join(f"<p>{html.escape(line)}</p>" for line in text.split("\n") if line.strip())
@@ -1253,40 +1639,72 @@ def _confluence() -> Adapter:
     page_fields = ("id", "title", "status", "spaceId", "version.number", "body.storage.value")
     specs = {
         "confluence.space": _spec(
-            "confluence.space", "confluence", "rest", "remote_read",
-            "GET /wiki/api/v2/spaces/{id}", "Read the approved Confluence space.", (),
-            result_fields=("id", "key", "name", "type", "status"), safe_retry=True,
+            "confluence.space",
+            "confluence",
+            "rest",
+            "remote_read",
+            "GET /wiki/api/v2/spaces/{id}",
+            "Read the approved Confluence space.",
+            (),
+            result_fields=("id", "key", "name", "type", "status"),
+            safe_retry=True,
             permission_group="confluence",
         ),
         "confluence.page": _spec(
-            "confluence.page", "confluence", "rest", "remote_read",
-            "GET /wiki/api/v2/pages/{id}", "Read one page and its current version.", (PAGE_ID,),
-            result_fields=page_fields, safe_retry=True, permission_group="confluence",
+            "confluence.page",
+            "confluence",
+            "rest",
+            "remote_read",
+            "GET /wiki/api/v2/pages/{id}",
+            "Read one page and its current version.",
+            (PAGE_ID,),
+            result_fields=page_fields,
+            safe_retry=True,
+            permission_group="confluence",
         ),
         "confluence.versions": _spec(
-            "confluence.versions", "confluence", "rest", "remote_read",
-            "GET /wiki/api/v2/pages/{id}/versions", "List recent versions of one page.",
-            (PAGE_ID,), result_fields=("number", "createdAt", "authorId", "message"),
-            safe_retry=True, permission_group="confluence",
+            "confluence.versions",
+            "confluence",
+            "rest",
+            "remote_read",
+            "GET /wiki/api/v2/pages/{id}/versions",
+            "List recent versions of one page.",
+            (PAGE_ID,),
+            result_fields=("number", "createdAt", "authorId", "message"),
+            safe_retry=True,
+            permission_group="confluence",
         ),
         "confluence.update_page": _spec(
-            "confluence.update_page", "confluence", "rest", "remote_mutation",
+            "confluence.update_page",
+            "confluence",
+            "rest",
+            "remote_mutation",
             "PUT /wiki/api/v2/pages/{id}",
             "Replace the body of one simple page at an expected version.",
-            (PAGE_ID, _arg("title", "text", max_length=255, outbound_content=True),
-             _arg("body", "text", max_length=65_536, outbound_content=True),
-             _arg("expected_version", "integer", minimum=1, maximum=10**7), CORRELATION),
-            target_fields=("page_id",), revision_field="expected_version",
-            reconciliation="correlation", permission_group="confluence",
+            (
+                PAGE_ID,
+                _arg("title", "text", max_length=255, outbound_content=True),
+                _arg("body", "text", max_length=65_536, outbound_content=True),
+                _arg("expected_version", "integer", minimum=1, maximum=10**7),
+                CORRELATION,
+            ),
+            target_fields=("page_id",),
+            revision_field="expected_version",
+            reconciliation="correlation",
+            permission_group="confluence",
         ),
     }
 
-    def page_get(connection: ConnectionRecord, arguments: Json, body: bool) -> (
-        ExternalRequestEnvelope
-    ):
-        return adapter.rest(connection, "confluence.page", "GET",
-                            f"/wiki/api/v2/pages/{_segment(arguments['page_id'])}",
-                            query=(("body-format", "storage"),) if body else ())
+    def page_get(
+        connection: ConnectionRecord, arguments: Json, body: bool
+    ) -> ExternalRequestEnvelope:
+        return adapter.rest(
+            connection,
+            "confluence.page",
+            "GET",
+            f"/wiki/api/v2/pages/{_segment(arguments['page_id'])}",
+            query=(("body-format", "storage"),) if body else (),
+        )
 
     def page_check(connection: ConnectionRecord, arguments: Json) -> RemoteCheck:
         def evaluate(response: WireResponse) -> CheckResult:
@@ -1312,13 +1730,15 @@ def _confluence() -> Adapter:
         number = pick(response.body, "version.number")
         if not isinstance(number, int):
             return ExternalEffectResult(state="malformed_response", code="MALFORMED_RESPONSE")
-        return ExternalEffectResult(state="succeeded",
-                                    remote_ids={"page_id": pick(response.body, "id"),
-                                                "version": number},
-                                    observed={"version": number})
+        return ExternalEffectResult(
+            state="succeeded",
+            remote_ids={"page_id": pick(response.body, "id"), "version": number},
+            observed={"version": number},
+        )
 
-    def reconcile_page(connection: ConnectionRecord, arguments: Json,
-                       attempt: ExternalAttempt) -> RemoteReconciliation:
+    def reconcile_page(
+        connection: ConnectionRecord, arguments: Json, attempt: ExternalAttempt
+    ) -> RemoteReconciliation:
         def evaluate(response: WireResponse) -> ReconcileResult:
             body = response.body
             if response.status != 200 or not isinstance(body, dict):
@@ -1328,13 +1748,18 @@ def _confluence() -> Adapter:
             expected = arguments.get("expected_version")
             if not isinstance(number, int) or not isinstance(expected, int):
                 return ReconcileResult("ambiguous", 0, "PAGE_VERSION_UNKNOWN")
-            if number == expected + 1 and isinstance(message, str) and str(
-                arguments.get("correlation")
-            ) in message:
-                return ReconcileResult("confirmed_delivered", 1, "VERSION_MATCHED",
-                                       revision=str(number),
-                                       remote_ids={"page_id": arguments.get("page_id"),
-                                                   "version": number})
+            if (
+                number == expected + 1
+                and isinstance(message, str)
+                and str(arguments.get("correlation")) in message
+            ):
+                return ReconcileResult(
+                    "confirmed_delivered",
+                    1,
+                    "VERSION_MATCHED",
+                    revision=str(number),
+                    remote_ids={"page_id": arguments.get("page_id"), "version": number},
+                )
             if number == expected:
                 return _not_seen(attempt, 120, "VERSION_UNCHANGED")
             return ReconcileResult("ambiguous", 0, "VERSION_CHANGED_ELSEWHERE")
@@ -1360,7 +1785,8 @@ def _confluence() -> Adapter:
             extract=_items("results", ("number", "createdAt", "authorId", "message")),
         ),
         "confluence.update_page": Route(
-            specs["confluence.update_page"], method="PUT",
+            specs["confluence.update_page"],
+            method="PUT",
             path=lambda c, a: f"/wiki/api/v2/pages/{_segment(a['page_id'])}",
             body=lambda c, a: {
                 "id": a["page_id"],
@@ -1368,16 +1794,25 @@ def _confluence() -> Adapter:
                 "title": a["title"],
                 "spaceId": c.resource,
                 "body": {"representation": "storage", "value": _storage(str(a["body"]))},
-                "version": {"number": int(str(a["expected_version"])) + 1,
-                            "message": "BuildLens " + str(a["correlation"])},
+                "version": {
+                    "number": int(str(a["expected_version"])) + 1,
+                    "message": "BuildLens " + str(a["correlation"]),
+                },
             },
-            effect=updated, precondition=page_check, reconcile=reconcile_page,
+            effect=updated,
+            precondition=page_check,
+            reconcile=reconcile_page,
         ),
     }
     profile = ProviderProfile(
-        provider="confluence", title="Confluence", protocols=("rest",), default_origins=(),
-        audience="confluence", scopes=("read:page:confluence", "write:page:confluence"),
-        permission_groups=("confluence",), operations=tuple(specs.values()),
+        provider="confluence",
+        title="Confluence",
+        protocols=("rest",),
+        default_origins=(),
+        audience="confluence",
+        scopes=("read:page:confluence", "write:page:confluence"),
+        permission_groups=("confluence",),
+        operations=tuple(specs.values()),
     )
 
     adapter = Adapter(profile, routes, _atlassian_subjects("confluence"), rest_scheme="basic")
@@ -1386,37 +1821,52 @@ def _confluence() -> Adapter:
 
 # =================================================================== Grafana Cloud
 
+
 def _grafana() -> Adapter:
     specs = {
         "grafana.dashboards": _spec(
-            "grafana.dashboards", "grafana_cloud", "rest", "remote_read", "GET /api/search",
+            "grafana.dashboards",
+            "grafana_cloud",
+            "rest",
+            "remote_read",
+            "GET /api/search",
             "List dashboard titles in the approved folder (read only).",
             (_arg("page", "integer", required=False, minimum=1, maximum=10),),
-            result_fields=("uid", "title", "folderUid", "tags"), safe_retry=True,
+            result_fields=("uid", "title", "folderUid", "tags"),
+            safe_retry=True,
         ),
         "grafana.alerts": _spec(
-            "grafana.alerts", "grafana_cloud", "rest", "remote_read",
+            "grafana.alerts",
+            "grafana_cloud",
+            "rest",
+            "remote_read",
             "GET /api/prometheus/grafana/api/v1/rules",
             "Summarize alert rule states in the approved folder for a time range (read only).",
-            (_arg("from_time", "string", pattern=ISO, max_length=40),
-             _arg("to_time", "string", pattern=ISO, max_length=40)),
-            result_fields=("name", "state", "health", "alerts_in_range"), safe_retry=True,
+            (
+                _arg("from_time", "string", pattern=ISO, max_length=40),
+                _arg("to_time", "string", pattern=ISO, max_length=40),
+            ),
+            result_fields=("name", "state", "health", "alerts_in_range"),
+            safe_retry=True,
         ),
     }
 
-    def dashboards(value: JsonValue, arguments: Json, limits: ExternalLimits) -> tuple[
-        list[JsonValue], list[str], str | None
-    ]:
+    def dashboards(
+        value: JsonValue, arguments: Json, limits: ExternalLimits
+    ) -> tuple[list[JsonValue], list[str], str | None]:
         if not isinstance(value, list):
             raise ValueError("search")
-        rows = [project(row, ("uid", "title", "folderUid", "tags")) for row in value
-                if isinstance(row, dict) and row.get("type") == "dash-db"]
+        rows = [
+            project(row, ("uid", "title", "folderUid", "tags"))
+            for row in value
+            if isinstance(row, dict) and row.get("type") == "dash-db"
+        ]
         page = arguments.get("page", 1)
         return rows, [], str(int(str(page)) + 1) if len(value) >= 100 else None
 
-    def alerts(value: JsonValue, arguments: Json, limits: ExternalLimits) -> tuple[
-        list[JsonValue], list[str], str | None
-    ]:
+    def alerts(
+        value: JsonValue, arguments: Json, limits: ExternalLimits
+    ) -> tuple[list[JsonValue], list[str], str | None]:
         groups = pick(value, "data.groups")
         if not isinstance(groups, list):
             raise ValueError("rules")
@@ -1427,30 +1877,45 @@ def _grafana() -> Adapter:
                 if not isinstance(rule, dict):
                     continue
                 active = [
-                    item for item in rule.get("alerts") or []
-                    if isinstance(item, dict) and isinstance(item.get("activeAt"), str)
+                    item
+                    for item in rule.get("alerts") or []
+                    if isinstance(item, dict)
+                    and isinstance(item.get("activeAt"), str)
                     and start <= item["activeAt"] <= end
                 ]
-                rows.append(project(rule, ("name", "state", "health")) |
-                            {"alerts_in_range": len(active)})
+                rows.append(
+                    project(rule, ("name", "state", "health")) | {"alerts_in_range": len(active)}
+                )
         return rows, [], None
 
     routes = {
         "grafana.dashboards": Route(
-            specs["grafana.dashboards"], path=lambda c, a: "/api/search",
-            query=lambda c, a: (("type", "dash-db"), ("folderUIDs", c.resource),
-                                ("limit", "100"), ("page", str(a.get("page", 1)))),
+            specs["grafana.dashboards"],
+            path=lambda c, a: "/api/search",
+            query=lambda c, a: (
+                ("type", "dash-db"),
+                ("folderUIDs", c.resource),
+                ("limit", "100"),
+                ("page", str(a.get("page", 1))),
+            ),
             extract=dashboards,
         ),
         "grafana.alerts": Route(
-            specs["grafana.alerts"], path=lambda c, a: "/api/prometheus/grafana/api/v1/rules",
-            query=lambda c, a: (("folder_uid", c.resource),), extract=alerts,
+            specs["grafana.alerts"],
+            path=lambda c, a: "/api/prometheus/grafana/api/v1/rules",
+            query=lambda c, a: (("folder_uid", c.resource),),
+            extract=alerts,
         ),
     }
     profile = ProviderProfile(
-        provider="grafana_cloud", title="Grafana Cloud", protocols=("rest",),
-        default_origins=(), audience="grafana", scopes=("dashboards:read", "alert.rules:read"),
-        operations=tuple(specs.values()), read_only=True,
+        provider="grafana_cloud",
+        title="Grafana Cloud",
+        protocols=("rest",),
+        default_origins=(),
+        audience="grafana",
+        scopes=("dashboards:read", "alert.rules:read"),
+        operations=tuple(specs.values()),
+        read_only=True,
     )
     return Adapter(profile, routes, _grafana_subjects)
 
@@ -1462,25 +1927,45 @@ def _grafana_subjects(a: Adapter, connection: ConnectionRecord) -> tuple[Subject
             return CheckResult(False, "GRAFANA_ACCOUNT_UNVERIFIED")
         return CheckResult(True, "GRAFANA_ACCOUNT_VERIFIED", {"subject": f"grafana:{ident}"})
 
-    return (SubjectCheck("primary", RemoteCheck(
-        a.rest(connection, "grafana.subject", "GET", "/api/user", kind="discovery"), evaluate)),)
+    return (
+        SubjectCheck(
+            "primary",
+            RemoteCheck(
+                a.rest(connection, "grafana.subject", "GET", "/api/user", kind="discovery"),
+                evaluate,
+            ),
+        ),
+    )
 
 
 # ==================================================================== Google Cloud
 
+
 def _gcp() -> Adapter:
     spec = _spec(
-        "google_cloud.list_instances", "google_cloud", "mcp", "remote_read", "list_instances",
+        "google_cloud.list_instances",
+        "google_cloud",
+        "mcp",
+        "remote_read",
+        "list_instances",
         "List Compute Engine instances in the approved project and zone (name, status, type).",
-        (_arg("max_results", "integer", required=False, minimum=1, maximum=100),
-         _arg("page_token", "string", required=False, max_length=512,
-              pattern=r"[A-Za-z0-9_=+/-]{1,512}")),
-        result_fields=("name", "status", "machine_type"), safe_retry=True,
+        (
+            _arg("max_results", "integer", required=False, minimum=1, maximum=100),
+            _arg(
+                "page_token",
+                "string",
+                required=False,
+                max_length=512,
+                pattern=r"[A-Za-z0-9_=+/-]{1,512}",
+            ),
+        ),
+        result_fields=("name", "status", "machine_type"),
+        safe_retry=True,
     )
 
-    def instances(value: JsonValue, arguments: Json, limits: ExternalLimits) -> tuple[
-        list[JsonValue], list[str], str | None
-    ]:
+    def instances(
+        value: JsonValue, arguments: Json, limits: ExternalLimits
+    ) -> tuple[list[JsonValue], list[str], str | None]:
         rows = pick(value, "instances")
         if rows is None:
             rows = pick(value, "items")
@@ -1493,31 +1978,45 @@ def _gcp() -> Adapter:
             if not isinstance(row, dict):
                 continue
             machine = row.get("machineType")
-            out.append({
-                "name": str(row.get("name", ""))[:200],
-                "status": str(row.get("status", ""))[:40],
-                "machine_type": machine.rsplit("/", 1)[-1][:120] if isinstance(machine, str)
-                else None,
-            })
+            out.append(
+                {
+                    "name": str(row.get("name", ""))[:200],
+                    "status": str(row.get("status", ""))[:40],
+                    "machine_type": machine.rsplit("/", 1)[-1][:120]
+                    if isinstance(machine, str)
+                    else None,
+                }
+            )
         token = pick(value, "nextPageToken")
         return out, [], token if isinstance(token, str) and len(token) <= 512 else None
 
     def tool(connection: ConnectionRecord, arguments: Json) -> Json:
         project_id, _, zone = connection.resource.partition("/")
-        data: Json = {"project": project_id, "zone": zone,
-                      "maxResults": arguments.get("max_results", 50)}
+        data: Json = {
+            "project": project_id,
+            "zone": zone,
+            "maxResults": arguments.get("max_results", 50),
+        }
         if arguments.get("page_token"):
             data["pageToken"] = arguments["page_token"]
         return data
 
     profile = ProviderProfile(
-        provider="google_cloud", title="Google Cloud (Compute Engine)", protocols=("mcp",),
-        default_origins=(GCP_COMPUTE,), audience=GCP_COMPUTE + "/",
+        provider="google_cloud",
+        title="Google Cloud (Compute Engine)",
+        protocols=("mcp",),
+        default_origins=(GCP_COMPUTE,),
+        audience=GCP_COMPUTE + "/",
         scopes=("https://www.googleapis.com/auth/compute.readonly",),
-        operations=(spec,), mcp_path="/mcp", read_only=True,
+        operations=(spec,),
+        mcp_path="/mcp",
+        read_only=True,
     )
-    return Adapter(profile, {spec.name: Route(spec, tool=tool, extract=instances)},
-                   lambda adapter, connection: ())
+    return Adapter(
+        profile,
+        {spec.name: Route(spec, tool=tool, extract=instances)},
+        lambda adapter, connection: (),
+    )
 
 
 def default_adapters() -> dict[Provider, Adapter]:
@@ -1526,9 +2025,9 @@ def default_adapters() -> dict[Provider, Adapter]:
     return {adapter.profile.provider: adapter for adapter in adapters}
 
 
-def _atlassian_subjects(kind: Literal["jira", "confluence"]) -> Callable[
-    [Adapter, ConnectionRecord], tuple[SubjectCheck, ...]
-]:
+def _atlassian_subjects(
+    kind: Literal["jira", "confluence"],
+) -> Callable[[Adapter, ConnectionRecord], tuple[SubjectCheck, ...]]:
     path = "/rest/api/3/myself" if kind == "jira" else "/wiki/rest/api/user/current"
 
     def subjects(a: Adapter, connection: ConnectionRecord) -> tuple[SubjectCheck, ...]:
@@ -1536,11 +2035,18 @@ def _atlassian_subjects(kind: Literal["jira", "confluence"]) -> Callable[
             account = pick(response.body, "accountId") if response.status == 200 else None
             if not isinstance(account, str):
                 return CheckResult(False, "ATLASSIAN_ACCOUNT_UNVERIFIED")
-            return CheckResult(True, "ATLASSIAN_ACCOUNT_VERIFIED",
-                               {"subject": "atlassian:" + account})
+            return CheckResult(
+                True, "ATLASSIAN_ACCOUNT_VERIFIED", {"subject": "atlassian:" + account}
+            )
 
-        return (SubjectCheck("primary", RemoteCheck(
-            a.rest(connection, f"{kind}.subject", "GET", path, kind="discovery"), evaluate)),)
+        return (
+            SubjectCheck(
+                "primary",
+                RemoteCheck(
+                    a.rest(connection, f"{kind}.subject", "GET", path, kind="discovery"), evaluate
+                ),
+            ),
+        )
 
     return subjects
 

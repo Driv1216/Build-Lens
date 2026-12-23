@@ -1,4 +1,5 @@
 """Operator client. Every mutation is one explicit, bounded request."""
+
 from enum import StrEnum
 from pathlib import Path
 from uuid import UUID
@@ -45,8 +46,14 @@ class Action(StrEnum):
 
 
 @app.command()
-def records(project: UUID, kind: Collection, key: UUID | None = None,
-            owner: UUID | None = None, offset: int = 0, api: str = API) -> None:
+def records(
+    project: UUID,
+    kind: Collection,
+    key: UUID | None = None,
+    owner: UUID | None = None,
+    offset: int = 0,
+    api: str = API,
+) -> None:
     path = f"/projects/{project}/observability/records/{kind.value}"
     query = f"?offset={offset}" + (f"&owner={owner}" if owner else "")
     output(call_endpoint(api, path + (f"/{key}" if key else query)))
@@ -86,8 +93,9 @@ def analytics(project: UUID, limit: int = 25, api: str = API) -> None:
 
 
 @app.command("advance")
-def advance_trials(project: UUID, experiment: UUID, slots: int = typer.Option(1, min=1, max=512),
-                   api: str = API) -> None:
+def advance_trials(
+    project: UUID, experiment: UUID, slots: int = typer.Option(1, min=1, max=512), api: str = API
+) -> None:
     """Advance at most the requested number of local or retained trials, stopping on any gap."""
     root = f"/projects/{project}/observability"
     expected_cursor: int | None = None
@@ -97,13 +105,22 @@ def advance_trials(project: UUID, experiment: UUID, slots: int = typer.Option(1,
             raise typer.BadParameter("Experiment details unavailable.")
         cursor = row["payload"]["cursor"]
         if row["state"] != "ready" or (expected_cursor is not None and expected_cursor != cursor):
-            output({"state":row["state"], "cursor":cursor})
+            output({"state": row["state"], "cursor": cursor})
             return
-        trial = call_endpoint(api, root + "/control", {
-            "experiment": str(experiment), "fingerprint":row["fingerprint"], "action":"advance",
-        })
+        trial = call_endpoint(
+            api,
+            root + "/control",
+            {
+                "experiment": str(experiment),
+                "fingerprint": row["fingerprint"],
+                "action": "advance",
+            },
+        )
         output(trial)
-        if (not isinstance(trial, dict) or trial.get("state") != "scored"
-                or trial.get("observed", {}).get("gaps")):
+        if (
+            not isinstance(trial, dict)
+            or trial.get("state") != "scored"
+            or trial.get("observed", {}).get("gaps")
+        ):
             return
         expected_cursor = cursor + 1

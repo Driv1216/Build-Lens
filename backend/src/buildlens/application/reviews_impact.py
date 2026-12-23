@@ -75,9 +75,9 @@ class SideGraph:
         return item.path if item else None
 
 
-def _resolve_python(module: str, level: int, path: str, modules: Mapping[str, set[str]]) -> (
-    str | None
-):
+def _resolve_python(
+    module: str, level: int, path: str, modules: Mapping[str, set[str]]
+) -> str | None:
     if level:
         package = list(PurePosixPath(path).parent.parts)
         if level > 1:
@@ -131,13 +131,16 @@ def build_graph(side: Side, files: Mapping[str, FileFacts], producer: str) -> Si
         for item in facts.imports:
             target = (
                 _resolve_python(item.module, item.level, path, modules)
-                if facts.language == "python" else _resolve_script(item.module, path, files)
+                if facts.language == "python"
+                else _resolve_script(item.module, path, files)
             )
             if target is None and facts.language == "python" and item.names:
                 # ``from package import module`` imports a module, not a name.
                 for name in item.names:
                     nested = _resolve_python(
-                        f"{item.module}.{name}" if item.module else name, item.level, path,
+                        f"{item.module}.{name}" if item.module else name,
+                        item.level,
+                        path,
                         modules,
                     )
                     if nested is not None:
@@ -182,13 +185,15 @@ def build_graph(side: Side, files: Mapping[str, FileFacts], producer: str) -> Si
                 return local[0]
             source = imported_names.get(short)
             if source is not None:
-                found = [item for item in by_name.get(source, {}).get(short, [])
-                         if item.parent is None]
+                found = [
+                    item for item in by_name.get(source, {}).get(short, []) if item.parent is None
+                ]
                 return found[0] if len(found) == 1 else None
             return None
 
         owners: list[tuple[str, tuple[CallSite, ...]]] = [
-            (item.key, item.calls) for item in facts.declarations
+            (item.key, item.calls)
+            for item in facts.declarations
             if item.role == "callable" or item.kind == "class"
         ]
         owners.append((graph.file_node(path), facts.module_calls))
@@ -209,13 +214,53 @@ def build_graph(side: Side, files: Mapping[str, FileFacts], producer: str) -> Si
     return graph
 
 
-_BUILTINS = frozenset({
-    "len", "str", "int", "float", "bool", "list", "dict", "set", "tuple", "print", "range",
-    "isinstance", "getattr", "setattr", "hasattr", "super", "min", "max", "sum", "any", "all",
-    "sorted", "enumerate", "zip", "map", "filter", "repr", "type", "open", "iter", "next",
-    "ValueError", "TypeError", "KeyError", "RuntimeError", "Exception", "Error", "console.log",
-    "JSON.stringify", "JSON.parse", "Object.keys", "Promise", "Array.isArray",
-})
+_BUILTINS = frozenset(
+    {
+        "len",
+        "str",
+        "int",
+        "float",
+        "bool",
+        "list",
+        "dict",
+        "set",
+        "tuple",
+        "print",
+        "range",
+        "isinstance",
+        "getattr",
+        "setattr",
+        "hasattr",
+        "super",
+        "min",
+        "max",
+        "sum",
+        "any",
+        "all",
+        "sorted",
+        "enumerate",
+        "zip",
+        "map",
+        "filter",
+        "repr",
+        "type",
+        "open",
+        "iter",
+        "next",
+        "ValueError",
+        "TypeError",
+        "KeyError",
+        "RuntimeError",
+        "Exception",
+        "Error",
+        "console.log",
+        "JSON.stringify",
+        "JSON.parse",
+        "Object.keys",
+        "Promise",
+        "Array.isArray",
+    }
+)
 
 
 @dataclass
@@ -229,8 +274,9 @@ class Traversal:
     edges: int = 0
 
 
-def traverse(graph: SideGraph, seeds: Iterable[str], unchanged: set[str],
-             limits: ReviewLimits) -> Traversal:
+def traverse(
+    graph: SideGraph, seeds: Iterable[str], unchanged: set[str], limits: ReviewLimits
+) -> Traversal:
     """Bounded reverse BFS from each changed declaration. A shortest path is the minimal
     witness; visited nodes are shared so total work stays within the slice caps."""
     result = Traversal(graph.side)
@@ -286,11 +332,16 @@ def traverse(graph: SideGraph, seeds: Iterable[str], unchanged: set[str],
                     result.exposure.add(caller)
                 bucket = result.witnesses.setdefault(seed, [])
                 if len(bucket) < 8:
-                    bucket.append(WitnessPath(
-                        side=graph.side, changed=seed, nodes=tuple(path_nodes[:4]),
-                        edges=tuple(path_edges[:3]), producer=graph.producer,
-                        caller_unchanged=caller_unchanged,
-                    ))
+                    bucket.append(
+                        WitnessPath(
+                            side=graph.side,
+                            changed=seed,
+                            nodes=tuple(path_nodes[:4]),
+                            edges=tuple(path_edges[:3]),
+                            producer=graph.producer,
+                            caller_unchanged=caller_unchanged,
+                        )
+                    )
             if result.caps:
                 break
         if result.caps:
@@ -298,9 +349,9 @@ def traverse(graph: SideGraph, seeds: Iterable[str], unchanged: set[str],
     return result
 
 
-def affected_tests(graph: SideGraph, changed_paths: set[str], changed_keys: set[str]) -> list[
-    dict[str, object]
-]:
+def affected_tests(
+    graph: SideGraph, changed_paths: set[str], changed_keys: set[str]
+) -> list[dict[str, object]]:
     """Tests that directly reference a changed declaration or import a changed module."""
     selected: dict[str, dict[str, object]] = {}
     for path, facts in graph.files.items():
@@ -316,15 +367,18 @@ def affected_tests(graph: SideGraph, changed_paths: set[str], changed_keys: set[
             reasons.append("direct_reference")
         if reasons:
             selected[path] = {
-                "path": path, "reasons": reasons, "relevance": "predicted",
+                "path": path,
+                "reasons": reasons,
+                "relevance": "predicted",
                 "execution": "not_observed",
                 "note": "Relevance predicts a useful test; it is not an observed outcome.",
             }
     return [selected[key] for key in sorted(selected)][:128]
 
 
-def summarize(base: Traversal, head: Traversal, tests: list[dict[str, object]],
-              analyzed_all: bool) -> ImpactSummary:
+def summarize(
+    base: Traversal, head: Traversal, tests: list[dict[str, object]], analyzed_all: bool
+) -> ImpactSummary:
     witnesses = [
         *[item for items in base.witnesses.values() for item in items],
         *[item for items in head.witnesses.values() for item in items],
@@ -335,7 +389,11 @@ def summarize(base: Traversal, head: Traversal, tests: list[dict[str, object]],
         "complete" if analyzed_all and not caps and not frontier else "partial"
     )
     return ImpactSummary(
-        baseline_exposure=len(base.exposure), current_reachability=len(head.exposure),
-        witnesses=tuple(witnesses), frontier=tuple(frontier), affected_tests=tuple(tests),
-        coverage=coverage, caps_reached=tuple(caps),
+        baseline_exposure=len(base.exposure),
+        current_reachability=len(head.exposure),
+        witnesses=tuple(witnesses),
+        frontier=tuple(frontier),
+        affected_tests=tuple(tests),
+        coverage=coverage,
+        caps_reached=tuple(caps),
     )

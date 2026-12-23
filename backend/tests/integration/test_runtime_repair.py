@@ -492,8 +492,7 @@ def test_real_vm_failed_candidate_repair_and_frozen_comparison(
                             action = {"kind": "task_implemented", "task": "source"}
                         provider.body = {
                             "rationale": (
-                                "Scripted candidate fix; independently frozen "
-                                "oracle remains native"
+                                "Scripted candidate fix; independently frozen oracle remains native"
                             ),
                             "action": action,
                         }

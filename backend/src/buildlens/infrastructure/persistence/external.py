@@ -170,7 +170,9 @@ class SqlAlchemyExternalStore:
         if row is None:
             return None
         return StoredResponse(
-            request_id=request_id, operation=operation, content_hash=row.content_hash,
+            request_id=request_id,
+            operation=operation,
+            content_hash=row.content_hash,
             response=row.response,
         )
 
@@ -228,7 +230,9 @@ class SqlAlchemyExternalStore:
             with self._tx() as session:
                 session.execute(
                     insert(CONNECTIONS).values(
-                        project_id=record.project, id=record.id, created_at=record.created_at,
+                        project_id=record.project,
+                        id=record.id,
+                        created_at=record.created_at,
                         **self._connection_values(record),
                     )
                 )
@@ -298,8 +302,10 @@ class SqlAlchemyExternalStore:
                 .values(superseded_at=text("now()"))
             )
             for entry in entries:
-                if entry.project != project or entry.connection != connection or (
-                    entry.grant_generation != grant_generation
+                if (
+                    entry.project != project
+                    or entry.connection != connection
+                    or (entry.grant_generation != grant_generation)
                 ):
                     raise ExternalError("invalid", "EXTERNAL_CATALOG_SCOPE_MISMATCH")
                 payload = _payload(entry)
@@ -430,7 +436,12 @@ class SqlAlchemyExternalStore:
 
     def list_ci_profiles(self, project: UUID, cursor: str | None, limit: int) -> Page:
         return self._page(
-            CI_PROFILES, "ci_profiles", project, cursor, limit, CIExecutionProfile,
+            CI_PROFILES,
+            "ci_profiles",
+            project,
+            cursor,
+            limit,
+            CIExecutionProfile,
             lambda item: _payload(item) | {"digest": item.digest},
         )
 
@@ -576,8 +587,10 @@ class SqlAlchemyExternalStore:
                         .with_for_update(read=True)
                     ).first()
                     profile = _load(profile_row, CIExecutionProfile) if profile_row else None
-                    if profile is None or profile.review_status != "approved" or (
-                        profile.digest != locked.ci_profile_digest
+                    if (
+                        profile is None
+                        or profile.review_status != "approved"
+                        or (profile.digest != locked.ci_profile_digest)
                     ):
                         raise ExternalError("stale_authority", "EXTERNAL_CI_PROFILE_CHANGED")
                 if locked.digest != preview_digest:
@@ -602,7 +615,8 @@ class SqlAlchemyExternalStore:
                 ).first()
                 if blocking is not None:
                     raise ExternalError(
-                        "duplicate_intent", "EXTERNAL_DUPLICATE_INTENT_UNRESOLVED",
+                        "duplicate_intent",
+                        "EXTERNAL_DUPLICATE_INTENT_UNRESOLVED",
                         attempt=blocking.id,
                     )
                 approval_payload = _payload(approval)
@@ -623,9 +637,7 @@ class SqlAlchemyExternalStore:
                 self._set_preview_state(session, locked, "approved")
                 self._audit(session, audit)
         except IntegrityError:
-            raise ExternalError(
-                "duplicate_intent", "EXTERNAL_ADMISSION_CONFLICT"
-            ) from None
+            raise ExternalError("duplicate_intent", "EXTERNAL_ADMISSION_CONFLICT") from None
         return attempt
 
     def _insert_attempt(self, session: Session, attempt: ExternalAttempt) -> None:
@@ -724,14 +736,18 @@ class SqlAlchemyExternalStore:
                         "remote_ids": result.remote_ids,
                     }
                     updated_late: ExternalAttempt = current.model_copy(
-                        update={"observed": late, "revision": current.revision + 1,
-                                "updated_at": observed_at}
+                        update={
+                            "observed": late,
+                            "revision": current.revision + 1,
+                            "updated_at": observed_at,
+                        }
                     )
                     self._write_attempt(session, updated_late)
                     self._audit(session, audit)
                     return updated_late
-                raise ExternalError("revision_conflict", "EXTERNAL_ATTEMPT_STATE_CHANGED",
-                                    attempt=attempt)
+                raise ExternalError(
+                    "revision_conflict", "EXTERNAL_ATTEMPT_STATE_CHANGED", attempt=attempt
+                )
             updated: ExternalAttempt = current.model_copy(
                 update={
                     "state": result.state,
@@ -739,8 +755,9 @@ class SqlAlchemyExternalStore:
                     "observed": dict(result.observed),
                     "failure_class": result.failure_class or result.code,
                     "reconciliation": reconciliation,
-                    "result_digest": digest([result.remote_ids, result.observed],
-                                            domain="external-attempt-result.v1"),
+                    "result_digest": digest(
+                        [result.remote_ids, result.observed], domain="external-attempt-result.v1"
+                    ),
                     "observed_at": observed_at,
                     "updated_at": observed_at,
                     "revision": current.revision + 1,
@@ -828,7 +845,12 @@ class SqlAlchemyExternalStore:
 
     def list_attempts(self, project: UUID, cursor: str | None, limit: int) -> Page:
         return self._page(
-            ATTEMPTS, "attempts", project, cursor, limit, ExternalAttempt,
+            ATTEMPTS,
+            "attempts",
+            project,
+            cursor,
+            limit,
+            ExternalAttempt,
             lambda item: _payload(item) | {"unresolved": item.unresolved},
         )
 

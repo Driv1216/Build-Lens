@@ -98,7 +98,7 @@ def test_reservation_is_exclusive_across_connections_and_late_cancelled_return_s
 
 
 def test_uncertain_stop_remains_reserved_until_exact_operation_stop_is_confirmed(
-    native_context: NativeContext
+    native_context: NativeContext,
 ) -> None:
     native, state, sessions = native_context
     operation = uuid4()
@@ -123,7 +123,7 @@ def test_uncertain_stop_remains_reserved_until_exact_operation_stop_is_confirmed
 
 
 def test_observability_tracks_post_commit_stop_without_duplicate_refund(
-    native_context: NativeContext
+    native_context: NativeContext,
 ) -> None:
     from buildlens.application.diagnosis import inspect_trace
     from buildlens.application.tracing import Episode, span
@@ -149,8 +149,9 @@ def test_observability_tracks_post_commit_stop_without_duplicate_refund(
     assert replay.usage == settled.usage
     assert replay.checkpoint == settled.checkpoint
     data = episode.finish()
-    changes = [e["attributes"]["released"] for e in data["events"]
-               if e["kind"] == "reservation_transition"]
+    changes = [
+        e["attributes"]["released"] for e in data["events"] if e["kind"] == "reservation_transition"
+    ]
     assert changes == [False, True]
     checks = inspect_trace(data)
     assert checks["attribution"] == "unresolved"

@@ -46,8 +46,11 @@ def test_serialization_rejects_both_directions_and_constructor_fallback() -> Non
     for kind in ("json", "pickle", "bytes", "unknown"):
         with pytest.raises(RuntimeConflict):
             serde.loads_typed((kind, b"{}"))
-    for code, args in ((2, ["os", "system", {"command": "bad"}]),
-                       (2, ["langgraph.types", "Send", {}]), (7, ["a"])):
+    for code, args in (
+        (2, ["os", "system", {"command": "bad"}]),
+        (2, ["langgraph.types", "Send", {}]),
+        (7, ["a"]),
+    ):
         # A denied constructor must raise, not become an ordinary dict/list.
         wire = ormsgpack.packb(ormsgpack.Ext(code, ormsgpack.packb(args)))
         with pytest.raises((RuntimeConflict, ValueError)):
@@ -139,8 +142,12 @@ def test_persistent_subgraph_interrupt_is_effect_free_and_resumes_once() -> None
         assert len(dispatched) == 1
         # Reconstruct the graph object, as after a process restart.
         graph = construct_graph(saver, "investigation")
-        await graph.ainvoke(Command(resume={snapshot.interrupts[0].id: str(uuid4())}), config,
-                            context=ctx, durability="sync")
+        await graph.ainvoke(
+            Command(resume={snapshot.interrupts[0].id: str(uuid4())}),
+            config,
+            context=ctx,
+            durability="sync",
+        )
         assert len(dispatched) == 2
         final = await graph.aget_state(config)
         assert not final.next and final.values["phase"] == "complete"

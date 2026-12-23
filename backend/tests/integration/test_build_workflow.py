@@ -103,11 +103,19 @@ def test_upgrade_preserves_approved_plan_and_normal_build_controls(
             EngineeringApprovalRecord,
             EngineeringRevisionRecord,
         )
+
         with client.app.state.session_factory.begin() as session:
-            row=session.get(EngineeringRevisionRecord,(project,UUID(plan),UUID(revision)))
-            row.payload={**row.payload,"contract":"plan.v1"}
-            row.payload_digest=published["digest"]=digest(row.payload)
-            session.add(EngineeringApprovalRecord(project_id=project,plan_id=UUID(plan),revision_id=UUID(revision),revision_digest=row.payload_digest))
+            row = session.get(EngineeringRevisionRecord, (project, UUID(plan), UUID(revision)))
+            row.payload = {**row.payload, "contract": "plan.v1"}
+            row.payload_digest = published["digest"] = digest(row.payload)
+            session.add(
+                EngineeringApprovalRecord(
+                    project_id=project,
+                    plan_id=UUID(plan),
+                    revision_id=UUID(revision),
+                    revision_digest=row.payload_digest,
+                )
+            )
         retained = client.get(revision_path).json()
         config = Config(str(Path(__file__).parents[2] / "alembic.ini"))
         config.set_main_option("script_location", str(Path(__file__).parents[2] / "alembic"))
@@ -280,19 +288,30 @@ def test_upgrade_preserves_approved_plan_and_normal_build_controls(
             await setup(dsn, pg_engine.url.username)
             records = WorkflowStore(client.app.state.session_factory)
             runtime = LangGraphRuntime(records, NativeServices(None, builds, engine), dsn, dsn)
-            workflow = await runtime.create(project, WorkflowSpec(
-                definition="verification_repair", native_run=build.grant.run,
-                revision=build.checkpoint, verification=state.id,
-            ), uuid4())
+            workflow = await runtime.create(
+                project,
+                WorkflowSpec(
+                    definition="verification_repair",
+                    native_run=build.grant.run,
+                    revision=build.checkpoint,
+                    verification=state.id,
+                ),
+                uuid4(),
+            )
             workflow = await runtime.advance(project, workflow.id, 0, uuid4())
             assert workflow.status == "paused" and workflow.pending_ref == str(state.id)
             assert journal.get(project, build.grant.run, state.id).receipts == ()
             decision = records.decide(workflow, uuid4(), workflow.generation, state.approval_digest)
             prior_generation, resume_request = workflow.generation, uuid4()
-            workflow = await runtime.advance(project, workflow.id, prior_generation,
-                                             resume_request, decision.id)
-            assert await runtime.advance(project, workflow.id, prior_generation,
-                                         resume_request, decision.id) == workflow
+            workflow = await runtime.advance(
+                project, workflow.id, prior_generation, resume_request, decision.id
+            )
+            assert (
+                await runtime.advance(
+                    project, workflow.id, prior_generation, resume_request, decision.id
+                )
+                == workflow
+            )
             while workflow.status == "paused":
                 workflow = await runtime.advance(project, workflow.id, workflow.generation, uuid4())
             assert workflow.status == "complete" and workflow.phase == "verified"
@@ -302,6 +321,7 @@ def test_upgrade_preserves_approved_plan_and_normal_build_controls(
         assert report.report is not None and report.report.status == "verified"
         from buildlens.domain.knowledge import Reference
         from buildlens.infrastructure.persistence.learning import Learning
+
         with client.app.state.session_factory.begin() as session:
             learning = Learning(session, project, verifier.authenticate)
             ref = Reference(kind="verification", id=report.id, parent=build.grant.run)
@@ -351,6 +371,7 @@ def test_upgrade_preserves_approved_plan_and_normal_build_controls(
             from buildlens.domain.build_verification_session import VerificationSession
             from buildlens.infrastructure.build_native_verification import NativeVerification
             from buildlens.infrastructure.build_runtime import load_runtime
+
             native_vm = load_runtime(Path(os.environ["BUILDLENS_TEST_NATIVE_RUNTIME"]))
             native_key = HostReceiptKey(Path(os.environ["BUILDLENS_TEST_NATIVE_RUNTIME"]) / "keys")
             native_auth = ReceiptVerifier({native_key.key_id: native_key.public_key})

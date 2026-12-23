@@ -61,14 +61,25 @@ CONNECTIONS = _base(
     Column("updated_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
     Column("revoked_at", DateTime(timezone=True)),
 )
-Index("ix_external_connections_page", CONNECTIONS.c.project_id, CONNECTIONS.c.created_at,
-      CONNECTIONS.c.id)
-Index("ix_external_connections_subject", CONNECTIONS.c.project_id, CONNECTIONS.c.subject,
-      CONNECTIONS.c.grant_generation)
+Index(
+    "ix_external_connections_page",
+    CONNECTIONS.c.project_id,
+    CONNECTIONS.c.created_at,
+    CONNECTIONS.c.id,
+)
+Index(
+    "ix_external_connections_subject",
+    CONNECTIONS.c.project_id,
+    CONNECTIONS.c.subject,
+    CONNECTIONS.c.grant_generation,
+)
 Index(
     "ux_external_connections_source",
-    CONNECTIONS.c.project_id, CONNECTIONS.c.provider, CONNECTIONS.c.origin,
-    CONNECTIONS.c.resource, CONNECTIONS.c.tenant,
+    CONNECTIONS.c.project_id,
+    CONNECTIONS.c.provider,
+    CONNECTIONS.c.origin,
+    CONNECTIONS.c.resource,
+    CONNECTIONS.c.tenant,
     unique=True,
     postgresql_where=text("status <> 'revoked'"),
 )
@@ -87,13 +98,19 @@ CATALOG = _base(
     Column("superseded_at", DateTime(timezone=True)),
     _parent("connection", "external_connections"),
 )
-Index("ix_external_catalog_entries_page", CATALOG.c.project_id, CATALOG.c.created_at,
-      CATALOG.c.id)
-Index("ix_external_catalog_generation", CATALOG.c.project_id, CATALOG.c.connection,
-      CATALOG.c.grant_generation)
+Index("ix_external_catalog_entries_page", CATALOG.c.project_id, CATALOG.c.created_at, CATALOG.c.id)
+Index(
+    "ix_external_catalog_generation",
+    CATALOG.c.project_id,
+    CATALOG.c.connection,
+    CATALOG.c.grant_generation,
+)
 Index(
     "ux_external_catalog_current",
-    CATALOG.c.project_id, CATALOG.c.connection, CATALOG.c.grant_generation, CATALOG.c.kind,
+    CATALOG.c.project_id,
+    CATALOG.c.connection,
+    CATALOG.c.grant_generation,
+    CATALOG.c.kind,
     CATALOG.c.name,
     unique=True,
     postgresql_where=text("superseded_at IS NULL"),
@@ -108,8 +125,12 @@ CI_PROFILES = _base(
     Column("updated_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
     _parent("connection", "external_connections"),
 )
-Index("ix_external_ci_profiles_page", CI_PROFILES.c.project_id, CI_PROFILES.c.created_at,
-      CI_PROFILES.c.id)
+Index(
+    "ix_external_ci_profiles_page",
+    CI_PROFILES.c.project_id,
+    CI_PROFILES.c.created_at,
+    CI_PROFILES.c.id,
+)
 
 PREVIEWS = _base(
     "external_previews",
@@ -137,8 +158,7 @@ APPROVALS = _base(
     _parent("preview", "external_previews"),
     UniqueConstraint("project_id", "preview"),
 )
-Index("ix_external_approvals_page", APPROVALS.c.project_id, APPROVALS.c.created_at,
-      APPROVALS.c.id)
+Index("ix_external_approvals_page", APPROVALS.c.project_id, APPROVALS.c.created_at, APPROVALS.c.id)
 
 ATTEMPTS = _base(
     "external_attempts",
@@ -161,12 +181,15 @@ ATTEMPTS = _base(
 Index("ix_external_attempts_page", ATTEMPTS.c.project_id, ATTEMPTS.c.created_at, ATTEMPTS.c.id)
 Index(
     "ix_external_attempts_unresolved",
-    ATTEMPTS.c.project_id, ATTEMPTS.c.state, ATTEMPTS.c.updated_at,
+    ATTEMPTS.c.project_id,
+    ATTEMPTS.c.state,
+    ATTEMPTS.c.updated_at,
     postgresql_where=text(UNRESOLVED),
 )
 Index(
     "ux_external_attempts_target",
-    ATTEMPTS.c.project_id, ATTEMPTS.c.target_key,
+    ATTEMPTS.c.project_id,
+    ATTEMPTS.c.target_key,
     unique=True,
     postgresql_where=text(UNRESOLVED),
 )
@@ -177,8 +200,12 @@ OBSERVATIONS = _base(
     _parent("attempt", "external_attempts"),
     UniqueConstraint("project_id", "attempt"),
 )
-Index("ix_external_observations_page", OBSERVATIONS.c.project_id, OBSERVATIONS.c.created_at,
-      OBSERVATIONS.c.id)
+Index(
+    "ix_external_observations_page",
+    OBSERVATIONS.c.project_id,
+    OBSERVATIONS.c.created_at,
+    OBSERVATIONS.c.id,
+)
 
 RECONCILIATIONS = _base(
     "external_reconciliations",
@@ -186,10 +213,18 @@ RECONCILIATIONS = _base(
     Column("outcome", Text, nullable=False),
     _parent("attempt", "external_attempts"),
 )
-Index("ix_external_reconciliations_page", RECONCILIATIONS.c.project_id,
-      RECONCILIATIONS.c.created_at, RECONCILIATIONS.c.id)
-Index("ix_external_reconciliations_attempt", RECONCILIATIONS.c.project_id,
-      RECONCILIATIONS.c.attempt, RECONCILIATIONS.c.created_at)
+Index(
+    "ix_external_reconciliations_page",
+    RECONCILIATIONS.c.project_id,
+    RECONCILIATIONS.c.created_at,
+    RECONCILIATIONS.c.id,
+)
+Index(
+    "ix_external_reconciliations_attempt",
+    RECONCILIATIONS.c.project_id,
+    RECONCILIATIONS.c.attempt,
+    RECONCILIATIONS.c.created_at,
+)
 
 AUDIT = _base(
     "external_audit_events",

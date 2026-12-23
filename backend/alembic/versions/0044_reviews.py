@@ -58,9 +58,7 @@ def upgrade() -> None:
         CHECK (revision >= 1)
     )""")
     _page("review_runs")
-    op.execute(
-        "CREATE INDEX ix_review_runs_series ON review_runs (project_id,series,created_at)"
-    )
+    op.execute("CREATE INDEX ix_review_runs_series ON review_runs (project_id,series,created_at)")
     op.execute(f"""CREATE TABLE review_paths ({_CHILD}
         ordinal INTEGER NOT NULL, path TEXT NOT NULL, status TEXT NOT NULL,
         PRIMARY KEY (project_id,review_id,ordinal),
@@ -141,8 +139,7 @@ def upgrade() -> None:
     )""")
     _page("review_exceptions")
     op.execute(
-        "CREATE INDEX ix_review_exceptions_policy "
-        "ON review_exceptions (project_id,policy,state)"
+        "CREATE INDEX ix_review_exceptions_policy ON review_exceptions (project_id,policy,state)"
     )
     op.execute(f"""CREATE TABLE review_publications ({_BASE}
         request_id UUID NOT NULL, review_id UUID NOT NULL, policy UUID NOT NULL,

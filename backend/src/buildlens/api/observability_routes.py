@@ -1,4 +1,5 @@
 """Operator-only, no-store observability and evaluation endpoints."""
+
 import asyncio
 import json
 from collections.abc import Callable
@@ -39,10 +40,19 @@ from buildlens.infrastructure.persistence.models import ProjectRecord
 
 router = APIRouter(prefix="/api/v1/projects/{project}/observability", tags=["observability"])
 TABLES = {
-    "traces": db.TRACES, "anchors": db.ANCHORS, "datasets": db.DATASETS,
-    "experiments": db.EXPERIMENTS, "trials": db.TRIALS, "reviews": db.REVIEWS,
-    "failures": db.INCIDENTS, "findings": db.FINDINGS, "regressions": db.REGRESSIONS,
-    "exports": db.EXPORTS, "attempts": db.ATTEMPTS, "feedback": db.FEEDBACK, "archives": db.LEGACY,
+    "traces": db.TRACES,
+    "anchors": db.ANCHORS,
+    "datasets": db.DATASETS,
+    "experiments": db.EXPERIMENTS,
+    "trials": db.TRIALS,
+    "reviews": db.REVIEWS,
+    "failures": db.INCIDENTS,
+    "findings": db.FINDINGS,
+    "regressions": db.REGRESSIONS,
+    "exports": db.EXPORTS,
+    "attempts": db.ATTEMPTS,
+    "feedback": db.FEEDBACK,
+    "archives": db.LEGACY,
 }
 
 
@@ -67,8 +77,13 @@ def access(request: Request, project: UUID) -> None:
     authorize(request, project, observatory=True)
 
 
-async def perform(request: Request, project: UUID, call: Callable[[Failures], Any] | None = None,
-                  *, standalone: Callable[[], Any] | None = None) -> Any:
+async def perform(
+    request: Request,
+    project: UUID,
+    call: Callable[[Failures], Any] | None = None,
+    *,
+    standalone: Callable[[], Any] | None = None,
+) -> Any:
     def execute() -> Any:
         if standalone:
             return standalone()
@@ -77,9 +92,10 @@ async def perform(request: Request, project: UUID, call: Callable[[Failures], An
                 raise ToolError("PROJECT_NOT_FOUND")
             assert call
             result = call(Failures(session, project))
-            if len(json.dumps(result, default=str).encode()) > 2*1024**2:
+            if len(json.dumps(result, default=str).encode()) > 2 * 1024**2:
                 raise ToolError("RESPONSE_LIMIT", "invalid")
             return result
+
     try:
         return await asyncio.to_thread(execute)
     except ToolError as error:
@@ -94,11 +110,17 @@ async def perform(request: Request, project: UUID, call: Callable[[Failures], An
 async def health(request: Request, project: UUID) -> Any:
     access(request, project)
     writer = request.app.state.trace_writer
-    return {"writer_alive": writer.worker.is_alive(), "queued": writer.queue.qsize(),
-            "saved": writer.saved, "failed": writer.failed, "dropped": writer.dropped,
-            "capacity_drops": writer.capacity_drops, "project_limit": writer.limit,
-            "scope": "process",
-            "export_enabled": request.app.state.settings.langsmith_export_enabled}
+    return {
+        "writer_alive": writer.worker.is_alive(),
+        "queued": writer.queue.qsize(),
+        "saved": writer.saved,
+        "failed": writer.failed,
+        "dropped": writer.dropped,
+        "capacity_drops": writer.capacity_drops,
+        "project_limit": writer.limit,
+        "scope": "process",
+        "export_enabled": request.app.state.settings.langsmith_export_enabled,
+    }
 
 
 @router.get("/analytics")
@@ -108,17 +130,26 @@ async def analytics(
     access(request, project)
 
     def sample(store: Failures) -> Any:
-        rows = store.s.execute(store.query(db.TRACES).order_by(
-            db.TRACES.c.created_at.desc(), db.TRACES.c.id).limit(limit)).all()
+        rows = store.s.execute(
+            store.query(db.TRACES)
+            .order_by(db.TRACES.c.created_at.desc(), db.TRACES.c.id)
+            .limit(limit)
+        ).all()
         if any(digest(row.payload) != row.fingerprint for row in rows):
             raise ToolError("TRACE_INTEGRITY", "integrity_failed")
         return recent([row.payload for row in rows])
+
     return await perform(request, project, sample)
 
 
 @router.get("/records/{kind}")
-async def page(request: Request, project: UUID, kind: str, owner: UUID | None = None,
-               offset: int = Query(default=0, ge=0, le=100000)) -> Any:
+async def page(
+    request: Request,
+    project: UUID,
+    kind: str,
+    owner: UUID | None = None,
+    offset: int = Query(default=0, ge=0, le=100000),
+) -> Any:
     access(request, project)
     if kind not in TABLES:
         raise HTTPException(404)
@@ -127,22 +158,42 @@ async def page(request: Request, project: UUID, kind: str, owner: UUID | None = 
     def listing(store: Failures) -> Any:
         cols = [col for col in table.c if col.name not in {"payload", "project_id"}]
         if kind == "trials":
-            cols.extend([table.c.payload["score"]["verdict"].astext.label("verdict"),
-                         table.c.payload["observed"]["trace"].astext.label("trace")])
+            cols.extend(
+                [
+                    table.c.payload["score"]["verdict"].astext.label("verdict"),
+                    table.c.payload["observed"]["trace"].astext.label("trace"),
+                ]
+            )
         if kind == "datasets":
-            cols.extend([table.c.payload["name"].astext.label("name"),
-                         table.c.payload["split"].astext.label("split")])
+            cols.extend(
+                [
+                    table.c.payload["name"].astext.label("name"),
+                    table.c.payload["split"].astext.label("split"),
+                ]
+            )
         query = select(*cols).where(table.c.project_id == project)
         if owner:
-            field = {"trials": "experiment", "reviews": "trial", "anchors": "native",
-                     "findings": "incident", "regressions": "incident",
-                     "attempts": "export_id", "feedback": "export_id"}.get(kind)
+            field = {
+                "trials": "experiment",
+                "reviews": "trial",
+                "anchors": "native",
+                "findings": "incident",
+                "regressions": "incident",
+                "attempts": "export_id",
+                "feedback": "export_id",
+            }.get(kind)
             if not field:
                 raise ToolError("INVALID_OWNER_FILTER", "invalid")
             query = query.where(table.c[field] == (str(owner) if field == "native" else owner))
-        rows = store.s.execute(query.order_by(table.c.created_at.desc(), table.c.id)
-                               .offset(offset).limit(51)).mappings().all()
+        rows = (
+            store.s.execute(
+                query.order_by(table.c.created_at.desc(), table.c.id).offset(offset).limit(51)
+            )
+            .mappings()
+            .all()
+        )
         return dict(rows=[dict(row) for row in rows[:50]], more=len(rows) > 50)
+
     return await perform(request, project, listing)
 
 
@@ -161,10 +212,22 @@ async def detail(request: Request, project: UUID, kind: str, key: UUID) -> Any:
             result["checks"] = inspect_trace(row.payload)
             result["summary"] = summarize(row.payload)
             a = db.ANCHORS.c
-            associated = select(a.native).where(a.project_id == project, a.trace == key,
-                                               a.kind.in_(["episode", "workflow", "run",
-                                                           "run_id", "attempt", "operation",
-                                                           "session", "request"]))
+            associated = select(a.native).where(
+                a.project_id == project,
+                a.trace == key,
+                a.kind.in_(
+                    [
+                        "episode",
+                        "workflow",
+                        "run",
+                        "run_id",
+                        "attempt",
+                        "operation",
+                        "session",
+                        "request",
+                    ]
+                ),
+            )
             result["related"] = [
                 dict(entry)
                 for entry in store.s.execute(
@@ -184,12 +247,17 @@ async def detail(request: Request, project: UUID, kind: str, key: UUID) -> Any:
                 row.payload["proposal"]["calls"], [r.payload for r in rows]
             )
         return result
+
     return await perform(request, project, read)
 
 
 @router.get("/reports/{key}")
-async def analysis(request: Request, project: UUID, key: UUID,
-                   judge: str | None = Query(default=None, pattern="^[0-9a-f]{64}$")) -> Any:
+async def analysis(
+    request: Request,
+    project: UUID,
+    key: UUID,
+    judge: str | None = Query(default=None, pattern="^[0-9a-f]{64}$"),
+) -> Any:
     access(request, project)
     return await perform(request, project, lambda store: store.analysis(key, judge))
 
@@ -207,10 +275,14 @@ async def submit(request: Request, project: UUID, action: str) -> Any:
     operations: dict[str, tuple[type[Contract], Callable[[Failures, Any], Any]]] = {
         "history": (Reference, lambda s, r: s.history(r, authenticate(request))),
         "retention": (Retain, lambda s, r: s.retention(r.days, r.confirmation)),
-        "datasets": (Revision, lambda s, r: s.revision(
-            r, fixtures=state.settings.evaluation_archive_root)),
-        "register": (Register, lambda s, r: s.register(
-            r, fixtures=state.settings.evaluation_archive_root)),
+        "datasets": (
+            Revision,
+            lambda s, r: s.revision(r, fixtures=state.settings.evaluation_archive_root),
+        ),
+        "register": (
+            Register,
+            lambda s, r: s.register(r, fixtures=state.settings.evaluation_archive_root),
+        ),
         "reviews": (Assessment, lambda s, r: s.assess(r)),
         "bundles": (Bundle, lambda s, r: s.bundle(state.settings.evaluation_archive_root, r)),
         "archives": (
@@ -226,10 +298,18 @@ async def submit(request: Request, project: UUID, action: str) -> Any:
         if action == "control":
             control = await _body(request, Control)
             if control.action == "advance":
-                return await perform(request, project, standalone=lambda: run_one(
-                    state, project, control.experiment, control.fingerprint))
-            return await perform(request, project, lambda s: s.control(
-                control.experiment, control.action, control.fingerprint))
+                return await perform(
+                    request,
+                    project,
+                    standalone=lambda: run_one(
+                        state, project, control.experiment, control.fingerprint
+                    ),
+                )
+            return await perform(
+                request,
+                project,
+                lambda s: s.control(control.experiment, control.action, control.fingerprint),
+            )
         if action == "judge":
             judge = await _body(request, Judge)
             return await perform(
@@ -251,4 +331,5 @@ async def submit(request: Request, project: UUID, action: str) -> Any:
         screen_output(payload.model_dump(mode="json"))
         result = handler(store, payload)
         return {"id": str(result)} if isinstance(result, UUID) else result
+
     return await perform(request, project, write)

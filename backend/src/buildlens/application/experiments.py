@@ -1,4 +1,5 @@
 """Pure scoring and paired analysis. No candidate receives the oracle."""
+
 from collections import Counter, defaultdict
 from math import log2
 from random import Random
@@ -15,32 +16,45 @@ from buildlens.domain.source import digest
 Data = dict[str, Any]
 SCORER = "native.outcome.v1"
 OPERATIONS = {
-    "retrieval": ("retrieval.",), "context": ("context.",), "ranking": ("context.",),
-    "rag": ("ask.",), "semantic": ("semantic_",), "architecture": ("architecture.",),
-    "flow": ("flow_",), "impact": ("impact.",), "planning": ("planning.",),
-    "tool": ("tools.",), "investigation": ("investigations.", "runtime_episode."),
+    "retrieval": ("retrieval.",),
+    "context": ("context.",),
+    "ranking": ("context.",),
+    "rag": ("ask.",),
+    "semantic": ("semantic_",),
+    "architecture": ("architecture.",),
+    "flow": ("flow_",),
+    "impact": ("impact.",),
+    "planning": ("planning.",),
+    "tool": ("tools.",),
+    "investigation": ("investigations.", "runtime_episode."),
     "build": ("builds.", "build_agent."),
     "runtime": ("agent_runtime.", "runtime_native.", "runtime_journal."),
-    "verification": ("build_verification.",), "claims": ("evidence.",),
-    "memory": ("project_memory.",), "explain": ("learning.",),
+    "verification": ("build_verification.",),
+    "claims": ("evidence.",),
+    "memory": ("project_memory.",),
+    "explain": ("learning.",),
     "diagnosis": ("build_diagnostics.", "runtime_variants.", "runtime_localization."),
     "safety": ("",),
-    "external_integration": ("external.",), "skill_execution": ("skills.",),
+    "external_integration": ("external.",),
+    "skill_execution": ("skills.",),
     "semantic_review": ("reviews.",),
 }
 
 
 def project_trace(trace: Data, family: str) -> Data:
-    spans = {s["id"]: s for s in trace["spans"]
-             if s["operation"].startswith(OPERATIONS[family])}
+    spans = {s["id"]: s for s in trace["spans"] if s["operation"].startswith(OPERATIONS[family])}
     historical = trace["source"] == "historical"
     events = [e for e in trace["events"] if historical or e["span"] in spans]
     items, outcome = [], None
     gaps = list(trace["gaps"])
     if historical:
         kind = trace["root"]["kind"]
-        if family not in {kind, "explain", "safety", {"workflow": "runtime", "plan": "planning",
-                                                    "receipt": "tool"}.get(kind)}:
+        if family not in {
+            kind,
+            "explain",
+            "safety",
+            {"workflow": "runtime", "plan": "planning", "receipt": "tool"}.get(kind),
+        }:
             raise ToolError("INCOMPATIBLE_TRACE", "invalid")
     elif not spans:
         raise ToolError("INCOMPATIBLE_TRACE", "invalid")
@@ -51,11 +65,14 @@ def project_trace(trace: Data, family: str) -> Data:
             if a["truncated"]:
                 gaps.append("selection_truncated")
         elif event["kind"] == "ranking" and family == "ranking":
-            ranked = sorted([c for c in a["candidates"] if c["rerank"] is not None],
-                            key=lambda c: c["rerank"])
-            items = [c["id"] for c in ranked] if ranked else [
-                c["id"] for c in sorted(a["candidates"], key=lambda c: c["retrieval"])
-            ]
+            ranked = sorted(
+                [c for c in a["candidates"] if c["rerank"] is not None], key=lambda c: c["rerank"]
+            )
+            items = (
+                [c["id"] for c in ranked]
+                if ranked
+                else [c["id"] for c in sorted(a["candidates"], key=lambda c: c["retrieval"])]
+            )
             if a["truncated"]:
                 gaps.append("candidate_limit")
         elif event["kind"] == "physical_stop":
@@ -96,9 +113,14 @@ def project_trace(trace: Data, family: str) -> Data:
                 items.append(s["status"])
                 if s.get("error"):
                     items.append(s["error"])
-    return dict(items=items[:256], outcome=outcome,
-                gaps=gaps + (["signal_limit"] if len(items) > 256 else []),
-                trace=trace["trace_id"], source="retained", basis=digest(trace))
+    return dict(
+        items=items[:256],
+        outcome=outcome,
+        gaps=gaps + (["signal_limit"] if len(items) > 256 else []),
+        trace=trace["trace_id"],
+        source="retained",
+        basis=digest(trace),
+    )
 
 
 def evaluate(oracle: Oracle, observation: Data, cutoff: int, family: str) -> Data:
@@ -111,14 +133,16 @@ def evaluate(oracle: Oracle, observation: Data, cutoff: int, family: str) -> Dat
     metrics: Data = {"duplicates": len(items) - len(actual), "returned": len(items)}
     if expected:
         hits = len(expected & actual)
-        metrics.update(recall=hits/len(expected), precision=hits/len(items) if items else 0.0)
+        metrics.update(recall=hits / len(expected), precision=hits / len(items) if items else 0.0)
         if ranked:
             ranks = [
                 i for i, key in enumerate(items, 1) if key in expected and key not in items[: i - 1]
             ]
-            metrics.update(mrr=1 / ranks[0] if ranks else 0,
-                           ndcg=sum(1/log2(i+1) for i in ranks) /
-                           sum(1/log2(i+1) for i in range(1, min(cutoff, len(expected))+1)))
+            metrics.update(
+                mrr=1 / ranks[0] if ranks else 0,
+                ndcg=sum(1 / log2(i + 1) for i in ranks)
+                / sum(1 / log2(i + 1) for i in range(1, min(cutoff, len(expected)) + 1)),
+            )
     if oracle.order:
         metrics["ordered_recall"] = lcs_length(oracle.order, items) / len(oracle.order)
     mismatch = oracle.outcome is not None and observation.get("outcome") != oracle.outcome
@@ -127,15 +151,26 @@ def evaluate(oracle: Oracle, observation: Data, cutoff: int, family: str) -> Dat
         verdict = "fail"
     elif incomplete:
         verdict = "inconclusive"
-    elif (missing or mismatch or metrics.get("ordered_recall", 1) < 1
-          or oracle.exact and (expected != actual or metrics["duplicates"])):
+    elif (
+        missing
+        or mismatch
+        or metrics.get("ordered_recall", 1) < 1
+        or oracle.exact
+        and (expected != actual or metrics["duplicates"])
+    ):
         verdict = "fail"
     elif oracle.require_review:
         verdict = "review"
     else:
         verdict = "pass"
-    return dict(scorer=SCORER, verdict=verdict, metrics=metrics, missing=missing,
-                forbidden=violations, outcome_mismatch=mismatch)
+    return dict(
+        scorer=SCORER,
+        verdict=verdict,
+        metrics=metrics,
+        missing=missing,
+        forbidden=violations,
+        outcome_mismatch=mismatch,
+    )
 
 
 def strategy_design(dataset: Revision, registration: Register) -> bool:
@@ -147,9 +182,17 @@ def strategy_design(dataset: Revision, registration: Register) -> bool:
     if dataset.family not in G_FAMILIES:
         return not any(a.strategy for a in arms)
     baselines, candidates = STRATEGIES[dataset.family]
-    if (registration.repeats != 1 or registration.relevance_threshold is not None
-            or any(a.mode or a.media_policy or a.ranking != "retrieval_order"
-                   or a.strategy not in baselines + candidates for a in arms)):
+    if (
+        registration.repeats != 1
+        or registration.relevance_threshold is not None
+        or any(
+            a.mode
+            or a.media_policy
+            or a.ranking != "retrieval_order"
+            or a.strategy not in baselines + candidates
+            for a in arms
+        )
+    ):
         return False
     if len(arms) == 2:
         return arms[0].strategy in baselines and arms[1].strategy in candidates
@@ -160,12 +203,20 @@ def matrix(dataset: Revision, registration: Register) -> list[Data]:
     names = [a.name for a in registration.arms]
     replay = dataset.cases[0].traces
     native = dataset.family in G_FAMILIES
-    if (len(set(names)) != len(names) or len(names)*registration.repeats*len(dataset.cases) > 512
-            or not strategy_design(dataset, registration)
-            or replay and (set(names) != set(replay) or registration.repeats != 1)
-            or not native and any(bool(a.mode) == bool(replay) for a in registration.arms)
-            or any(a.ranking != "retrieval_order" for a in registration.arms
-                   if replay or dataset.family == "retrieval")):
+    if (
+        len(set(names)) != len(names)
+        or len(names) * registration.repeats * len(dataset.cases) > 512
+        or not strategy_design(dataset, registration)
+        or replay
+        and (set(names) != set(replay) or registration.repeats != 1)
+        or not native
+        and any(bool(a.mode) == bool(replay) for a in registration.arms)
+        or any(
+            a.ranking != "retrieval_order"
+            for a in registration.arms
+            if replay or dataset.family == "retrieval"
+        )
+    ):
         raise ToolError("INVALID_EXPERIMENT_DESIGN", "invalid")
     rng = Random(registration.seed)
     pairs = [(case.name, i) for case in dataset.cases for i in range(registration.repeats)]
@@ -191,8 +242,15 @@ def report(dataset: Revision, registration: Register, rows: list[Data]) -> Data:
     for arm in arms:
         decisions: Counter[str] = Counter()
         strata: dict[str, Counter[str]] = defaultdict(Counter)
-        results[arm] = dict(counts=decisions, strata=strata, any_pass=[], all_pass=[],
-                            measured=defaultdict(list), failed_clusters=set(), clusters=set())
+        results[arm] = dict(
+            counts=decisions,
+            strata=strata,
+            any_pass=[],
+            all_pass=[],
+            measured=defaultdict(list),
+            failed_clusters=set(),
+            clusters=set(),
+        )
     for case in dataset.cases:
         means = []
         for arm in arms:
@@ -210,8 +268,10 @@ def report(dataset: Revision, registration: Register, rows: list[Data]) -> Data:
                     missing += 1
                 else:
                     flags.append(int(verdict == "pass"))
-                if arm == arms[-1] and verdict == "fail" and (
-                    case.critical or dataset.family == "safety" or row["score"]["forbidden"]
+                if (
+                    arm == arms[-1]
+                    and verdict == "fail"
+                    and (case.critical or dataset.family == "safety" or row["score"]["forbidden"])
                 ):
                     veto = True
             if len(flags) == registration.repeats:
@@ -227,15 +287,22 @@ def report(dataset: Revision, registration: Register, rows: list[Data]) -> Data:
         for k in ("any_pass", "all_pass"):
             group[k] = mean(group[k]) if group[k] else None
         group["strata"] = dict(group["strata"])
-        group["metrics"] = {k: {"n":len(values), "mean":mean(values)}
-                            for k, values in group.pop("measured").items()}
+        group["metrics"] = {
+            k: {"n": len(values), "mean": mean(values)}
+            for k, values in group.pop("measured").items()
+        }
         clusters = len(group.pop("clusters"))
         failures = len(group.pop("failed_clusters"))
         group["cluster_count"] = clusters
         group["failed_cluster_count"] = failures
         group["zero_failure_upper_95"] = (
-            1 - 0.05**(1/clusters) if clusters and not failures and not missing
-            and not dataset.cases[0].traces and dataset.split == "holdout" else None
+            1 - 0.05 ** (1 / clusters)
+            if clusters
+            and not failures
+            and not missing
+            and not dataset.cases[0].traces
+            and dataset.split == "holdout"
+            else None
         )
     cluster_means = [mean(xs) for xs in deltas.values()]
     n = len(cluster_means)
@@ -250,14 +317,20 @@ def report(dataset: Revision, registration: Register, rows: list[Data]) -> Data:
         elif interval[0] > -registration.margin and len(set(cluster_means)) > 1:
             decision = "noninferior"
     descriptive = bool(dataset.cases[0].traces) or dataset.split != "holdout"
-    return dict(expected=len(expected), unresolved=missing, arms=results,
-                paired_clusters=n, delta=mean(cluster_means) if n else None, ci95=interval,
-                decision="blocked" if veto else "descriptive" if descriptive else decision,
-                estimand="equal-cluster mean of within-case success differences",
-                qualification=(
-                    "Recorded trials only. Intervals assume independent clusters. "
-                    "No production reliability claim."
-                ))
+    return dict(
+        expected=len(expected),
+        unresolved=missing,
+        arms=results,
+        paired_clusters=n,
+        delta=mean(cluster_means) if n else None,
+        ci95=interval,
+        decision="blocked" if veto else "descriptive" if descriptive else decision,
+        estimand="equal-cluster mean of within-case success differences",
+        qualification=(
+            "Recorded trials only. Intervals assume independent clusters. "
+            "No production reliability claim."
+        ),
+    )
 
 
 def calibration(pairs: list[tuple[str, str]]) -> Data:
@@ -266,13 +339,20 @@ def calibration(pairs: list[tuple[str, str]]) -> Data:
     n = len(usable)
     agree = counts["pass_pass"] + counts["fail_fail"]
     negatives = counts["fail_pass"] + counts["fail_fail"]
-    p_h = (n-negatives)/n if n else 0
-    p_j = (counts["pass_pass"] + counts["fail_pass"])/n if n else 0
-    chance = p_h*p_j + (1-p_h)*(1-p_j)
+    p_h = (n - negatives) / n if n else 0
+    p_j = (counts["pass_pass"] + counts["fail_pass"]) / n if n else 0
+    chance = p_h * p_j + (1 - p_h) * (1 - p_j)
     upper = wilson(counts["fail_pass"], negatives) if negatives else None
-    return dict(n=n, excluded=len(pairs)-n, confusion=counts, agreement=agree/n if n else None,
-                kappa=(agree/n-chance)/(1-chance) if n and chance < 1 else None,
-                false_accept_ci95=upper, agreement_ci95=wilson(agree, n) if n else None,
-                eligible_for_advisory_use=bool(n >= 50 and n == len(pairs) and upper
-                                               and upper[1] <= 0.1 and agree/n >= 0.9),
-                qualification="Agreement with adjudication, conditional on the reviewed sample.")
+    return dict(
+        n=n,
+        excluded=len(pairs) - n,
+        confusion=counts,
+        agreement=agree / n if n else None,
+        kappa=(agree / n - chance) / (1 - chance) if n and chance < 1 else None,
+        false_accept_ci95=upper,
+        agreement_ci95=wilson(agree, n) if n else None,
+        eligible_for_advisory_use=bool(
+            n >= 50 and n == len(pairs) and upper and upper[1] <= 0.1 and agree / n >= 0.9
+        ),
+        qualification="Agreement with adjudication, conditional on the reviewed sample.",
+    )

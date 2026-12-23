@@ -827,8 +827,14 @@ def test_shared_runtime_cleans_every_owner_when_one_close_fails(
     with pytest.raises(RuntimeError, match=f"{failing_owner} close failure"):
         asyncio.run(shutdown())
     assert closed == [
-        "workflow", "trace_writer", "lab_workers", "embedding", "reranker", "provider",
-        "impact", "engine",
+        "workflow",
+        "trace_writer",
+        "lab_workers",
+        "embedding",
+        "reranker",
+        "provider",
+        "impact",
+        "engine",
     ]
 
 

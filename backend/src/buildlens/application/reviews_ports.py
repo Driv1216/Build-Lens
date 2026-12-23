@@ -140,12 +140,22 @@ class PullRequestReads(Protocol):
         ...
 
     async def preview_review(
-        self, project: UUID, actor: Actor, request_id: UUID, connection: UUID,
-        connection_revision: int, arguments: Json, evidence: Sequence[str],
+        self,
+        project: UUID,
+        actor: Actor,
+        request_id: UUID,
+        connection: UUID,
+        connection_revision: int,
+        arguments: Json,
+        evidence: Sequence[str],
     ) -> Json: ...
 
     async def approve(
-        self, project: UUID, actor: Actor, preview: UUID, preview_digest: str,
+        self,
+        project: UUID,
+        actor: Actor,
+        preview: UUID,
+        preview_digest: str,
         request_id: UUID,
     ) -> Json: ...
 
@@ -199,9 +209,9 @@ class DecisionNote:
 
 
 class DecisionMemory(Protocol):
-    def notes(self, project: UUID, paths: Sequence[str], cutoff: datetime) -> Sequence[
-        DecisionNote
-    ]: ...
+    def notes(
+        self, project: UUID, paths: Sequence[str], cutoff: datetime
+    ) -> Sequence[DecisionNote]: ...
 
 
 class ReviewStore(Protocol):
@@ -266,7 +276,11 @@ class ReviewStore(Protocol):
     def active_policy(self, project: UUID) -> ReviewPolicy | None: ...
 
     def activate_policy(
-        self, project: UUID, policy: UUID, expected_revision: int, at: datetime,
+        self,
+        project: UUID,
+        policy: UUID,
+        expected_revision: int,
+        at: datetime,
         audit: ReviewAuditEvent,
     ) -> ReviewPolicy: ...
 
@@ -280,14 +294,16 @@ class ReviewStore(Protocol):
     def exceptions(self, project: UUID, policy: UUID | None) -> list[ReviewException]: ...
 
     def activate_exception(
-        self, project: UUID, exception: UUID, expected_revision: int, at: datetime,
+        self,
+        project: UUID,
+        exception: UUID,
+        expected_revision: int,
+        at: datetime,
         audit: ReviewAuditEvent,
     ) -> ReviewException: ...
 
     # publications
-    def insert_publication(
-        self, item: Publication, audit: ReviewAuditEvent
-    ) -> Publication: ...
+    def insert_publication(self, item: Publication, audit: ReviewAuditEvent) -> Publication: ...
 
     def publication(self, project: UUID, publication: UUID) -> Publication: ...
 

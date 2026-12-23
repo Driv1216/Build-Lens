@@ -25,7 +25,7 @@ def _settings(
             build_enabled=build,
             knowledge_enabled=False,
             observability_enabled=observability,
-            build_operator_token=token,  # type: ignore[arg-type]
+            build_operator_token=token,
         ),
         token,
     )

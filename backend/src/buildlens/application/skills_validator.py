@@ -266,9 +266,7 @@ def expand(root: SkillVersion, resolver: VersionResolver) -> Expansion:
                     needs.extend(include_terminal[need])
                 else:
                     needs.append(scope[need])
-            when = (
-                (scope[step.when.step], step.when.outcome) if step.when is not None else None
-            )
+            when = (scope[step.when.step], step.when.outcome) if step.when is not None else None
             if not step.needs:
                 needs.extend(entry_needs)
                 when = entry_when
@@ -416,11 +414,13 @@ def diff_versions(old: SkillVersion | None, new: SkillVersion) -> Json:
     new_pins = {pin.alias: pin.content_digest for pin in new.dependencies}
     old_steps = (
         {step.name: step.model_dump(mode="json") for step in old.manifest.steps}
-        if old and old.manifest else {}
+        if old and old.manifest
+        else {}
     )
     new_steps = (
         {step.name: step.model_dump(mode="json") for step in new.manifest.steps}
-        if new.manifest else {}
+        if new.manifest
+        else {}
     )
     reasons: list[str] = []
     if new_ops - old_ops or new_caps - old_caps:
@@ -453,7 +453,8 @@ def diff_versions(old: SkillVersion | None, new: SkillVersion) -> Json:
             "added": sorted(set(new_pins) - set(old_pins)),
             "removed": sorted(set(old_pins) - set(new_pins)),
             "changed": sorted(
-                alias for alias in set(new_pins) & set(old_pins)
+                alias
+                for alias in set(new_pins) & set(old_pins)
                 if new_pins[alias] != old_pins[alias]
             ),
         },
@@ -461,7 +462,8 @@ def diff_versions(old: SkillVersion | None, new: SkillVersion) -> Json:
             "added": sorted(set(new_steps) - set(old_steps)),
             "removed": sorted(set(old_steps) - set(new_steps)),
             "changed": sorted(
-                name for name in set(new_steps) & set(old_steps)
+                name
+                for name in set(new_steps) & set(old_steps)
                 if new_steps[name] != old_steps[name]
             ),
         },

@@ -37,8 +37,12 @@ from buildlens.domain.source import ContentRejectedError, decode_source, screen_
 
 PARSER_CONTRACT = "review-parser.v1"
 _LANGUAGES = {
-    ".py": "python", ".pyi": "python", ".ts": "typescript", ".tsx": "typescript",
-    ".js": "javascript", ".jsx": "javascript",
+    ".py": "python",
+    ".pyi": "python",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".js": "javascript",
+    ".jsx": "javascript",
 }
 _MAX_BYTES = 1024 * 1024
 _MAX_DECLARATIONS = 512
@@ -101,11 +105,17 @@ class _PythonFile:
 
     def _all(self) -> set[str] | None:
         for node in self.tree.body:
-            if isinstance(node, ast.Assign) and any(
-                isinstance(target, ast.Name) and target.id == "__all__" for target in node.targets
-            ) and isinstance(node.value, ast.List | ast.Tuple):
+            if (
+                isinstance(node, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name) and target.id == "__all__"
+                    for target in node.targets
+                )
+                and isinstance(node.value, ast.List | ast.Tuple)
+            ):
                 return {
-                    item.value for item in node.value.elts
+                    item.value
+                    for item in node.value.elts
                     if isinstance(item, ast.Constant) and isinstance(item.value, str)
                 }
         return None
@@ -117,7 +127,8 @@ class _PythonFile:
             first = min(first, min(item.lineno for item in decorators))
             start = self.offsets[first - 1] + (
                 min(item.col_offset for item in decorators if item.lineno == first) - 1
-                if any(item.lineno == first for item in decorators) else 0
+                if any(item.lineno == first for item in decorators)
+                else 0
             )
             start = max(self.offsets[first - 1], start)
         else:
@@ -135,9 +146,9 @@ class _PythonFile:
         return not name.startswith("_")
 
     @staticmethod
-    def _parameters(node: ast.FunctionDef | ast.AsyncFunctionDef, method: bool) -> tuple[
-        Parameter, ...
-    ]:
+    def _parameters(
+        node: ast.FunctionDef | ast.AsyncFunctionDef, method: bool
+    ) -> tuple[Parameter, ...]:
         args = node.args
         positional = [*args.posonlyargs, *args.args]
         first_default = len(positional) - len(args.defaults)
@@ -152,14 +163,15 @@ class _PythonFile:
             for item, flag in zip(positional, required, strict=True)
         ]
         if args.vararg is not None:
-            result.append(Parameter(name=args.vararg.arg[:200], kind="var_positional",
-                                    required=False))
+            result.append(
+                Parameter(name=args.vararg.arg[:200], kind="var_positional", required=False)
+            )
         for item, default in zip(args.kwonlyargs, args.kw_defaults, strict=False):
-            result.append(Parameter(name=item.arg[:200], kind="keyword_only",
-                                    required=default is None))
+            result.append(
+                Parameter(name=item.arg[:200], kind="keyword_only", required=default is None)
+            )
         if args.kwarg is not None:
-            result.append(Parameter(name=args.kwarg.arg[:200], kind="var_keyword",
-                                    required=False))
+            result.append(Parameter(name=args.kwarg.arg[:200], kind="var_keyword", required=False))
         return tuple(result)
 
     @staticmethod
@@ -187,8 +199,11 @@ class _PythonFile:
         raises: list[str] = []
         guards: list[str] = []
         docstring: ast.AST | None = None
-        if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and (
-            isinstance(body[0].value.value, str)
+        if (
+            body
+            and isinstance(body[0], ast.Expr)
+            and isinstance(body[0].value, ast.Constant)
+            and (isinstance(body[0].value.value, str))
         ):
             docstring = body[0].value
         for item in self._walk(node):
@@ -204,14 +219,18 @@ class _PythonFile:
             elif isinstance(item, ast.Call):
                 name = self._name(item.func)
                 if name and len(calls) < 256:
-                    calls.append(CallSite(
-                        name=name[:200],
-                        positional=sum(1 for arg in item.args if not isinstance(arg, ast.Starred)),
-                        keywords=tuple(sorted(k.arg for k in item.keywords if k.arg))[:32],
-                        star=any(isinstance(arg, ast.Starred) for arg in item.args)
-                        or any(k.arg is None for k in item.keywords),
-                        line=getattr(item, "lineno", 0),
-                    ))
+                    calls.append(
+                        CallSite(
+                            name=name[:200],
+                            positional=sum(
+                                1 for arg in item.args if not isinstance(arg, ast.Starred)
+                            ),
+                            keywords=tuple(sorted(k.arg for k in item.keywords if k.arg))[:32],
+                            star=any(isinstance(arg, ast.Starred) for arg in item.args)
+                            or any(k.arg is None for k in item.keywords),
+                            line=getattr(item, "lineno", 0),
+                        )
+                    )
             elif isinstance(item, ast.Raise) and item.exc is not None:
                 raises.append((self._name(item.exc) or "expression")[:200])
             elif isinstance(item, ast.Assert):
@@ -230,9 +249,17 @@ class _PythonFile:
         }
 
     def _declare(
-        self, node: ast.AST, name: str, kind: str, role: Literal["callable", "type", "value"],
-        parent: str | None, parent_exported: bool, parameters: tuple[Parameter, ...] | None,
-        returns: str | None, syntax: str, value: str | None = None,
+        self,
+        node: ast.AST,
+        name: str,
+        kind: str,
+        role: Literal["callable", "type", "value"],
+        parent: str | None,
+        parent_exported: bool,
+        parameters: tuple[Parameter, ...] | None,
+        returns: str | None,
+        syntax: str,
+        value: str | None = None,
     ) -> Declaration | None:
         if len(self.declarations) >= _MAX_DECLARATIONS:
             if "REVIEW_DECLARATION_LIMIT" not in self.gaps:
@@ -247,8 +274,9 @@ class _PythonFile:
             for item in getattr(node, "decorator_list", []) or []
         )
         declaration = Declaration(
-            key=review_digest([self.side, self.path, qualified, kind, start],
-                              domain="review-declaration.v1"),
+            key=review_digest(
+                [self.side, self.path, qualified, kind, start], domain="review-declaration.v1"
+            ),
             side=self.side,
             path=self.path,
             file_fingerprint=self.fingerprint,
@@ -279,26 +307,39 @@ class _PythonFile:
         self.declarations.append(declaration)
         return declaration
 
-    def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef, parent: str | None,
-                  parent_exported: bool) -> None:
+    def _function(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        parent: str | None,
+        parent_exported: bool,
+    ) -> None:
         method = parent is not None
-        syntax = "|".join([
-            "async" if isinstance(node, ast.AsyncFunctionDef) else "def",
-            ast.dump(node.args),
-            *(ast.dump(item) for item in node.decorator_list),
-            ast.dump(node.returns) if node.returns else "",
-            *(ast.dump(item) for item in node.body),
-        ])
+        syntax = "|".join(
+            [
+                "async" if isinstance(node, ast.AsyncFunctionDef) else "def",
+                ast.dump(node.args),
+                *(ast.dump(item) for item in node.decorator_list),
+                ast.dump(node.returns) if node.returns else "",
+                *(ast.dump(item) for item in node.body),
+            ]
+        )
         returns = ast.unparse(node.returns) if node.returns is not None else None
         self._declare(
-            node, node.name,
+            node,
+            node.name,
             ("async_" if isinstance(node, ast.AsyncFunctionDef) else "")
             + ("method" if method else "function"),
-            "callable", parent, parent_exported, self._parameters(node, method), returns, syntax,
+            "callable",
+            parent,
+            parent_exported,
+            self._parameters(node, method),
+            returns,
+            syntax,
         )
 
-    def _field(self, node: ast.AnnAssign | ast.Assign, parent: str | None,
-               parent_exported: bool) -> None:
+    def _field(
+        self, node: ast.AnnAssign | ast.Assign, parent: str | None, parent_exported: bool
+    ) -> None:
         targets = [node.target] if isinstance(node, ast.AnnAssign) else node.targets
         if len(targets) != 1 or not isinstance(targets[0], ast.Name):
             return
@@ -307,20 +348,38 @@ class _PythonFile:
             return
         value = ast.unparse(node.value) if node.value is not None else None
         self._declare(
-            node, name, "field" if parent else "constant", "value", parent, parent_exported,
-            None, ast.unparse(node.annotation) if isinstance(node, ast.AnnAssign) else None,
-            ast.dump(node), value,
+            node,
+            name,
+            "field" if parent else "constant",
+            "value",
+            parent,
+            parent_exported,
+            None,
+            ast.unparse(node.annotation) if isinstance(node, ast.AnnAssign) else None,
+            ast.dump(node),
+            value,
         )
 
     def _class(self, node: ast.ClassDef, parent: str | None, parent_exported: bool) -> None:
-        syntax = "|".join([
-            "class", *(ast.dump(item) for item in node.bases),
-            *(ast.dump(item) for item in node.keywords),
-            *(ast.dump(item) for item in node.decorator_list),
-            *(ast.dump(item) for item in node.body),
-        ])
+        syntax = "|".join(
+            [
+                "class",
+                *(ast.dump(item) for item in node.bases),
+                *(ast.dump(item) for item in node.keywords),
+                *(ast.dump(item) for item in node.decorator_list),
+                *(ast.dump(item) for item in node.body),
+            ]
+        )
         declaration = self._declare(
-            node, node.name, "class", "type", parent, parent_exported, None, None, syntax,
+            node,
+            node.name,
+            "class",
+            "type",
+            parent,
+            parent_exported,
+            None,
+            None,
+            syntax,
         )
         qualified = f"{parent}.{node.name}" if parent else node.name
         exported = declaration.exported if declaration else False
@@ -346,14 +405,16 @@ class _PythonFile:
         for item in self._walk(self.tree):
             if isinstance(item, ast.Import):
                 for alias in item.names[:128]:
-                    imports.append(ImportFact(module=alias.name[:1024], names=(),
-                                              line=item.lineno))
+                    imports.append(ImportFact(module=alias.name[:1024], names=(), line=item.lineno))
             elif isinstance(item, ast.ImportFrom):
-                imports.append(ImportFact(
-                    module=(item.module or "")[:1024],
-                    names=tuple(alias.name[:200] for alias in item.names[:128]),
-                    level=min(item.level, 64), line=item.lineno,
-                ))
+                imports.append(
+                    ImportFact(
+                        module=(item.module or "")[:1024],
+                        names=tuple(alias.name[:200] for alias in item.names[:128]),
+                        level=min(item.level, 64),
+                        line=item.lineno,
+                    )
+                )
             elif isinstance(item, ast.Call):
                 name = self._name(item.func) or ""
                 tail = name.rsplit(".", 1)[-1]
@@ -361,8 +422,10 @@ class _PythonFile:
                     operations.add(tail)
                 if tail == "execute":
                     for arg in item.args:
-                        if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and (
-                            _DROP_SQL.search(arg.value)
+                        if (
+                            isinstance(arg, ast.Constant)
+                            and isinstance(arg.value, str)
+                            and (_DROP_SQL.search(arg.value))
                         ):
                             operations.add("execute_drop_sql")
         for node in self.tree.body:
@@ -373,16 +436,26 @@ class _PythonFile:
                 assert isinstance(call, ast.Call)
                 callee = self._name(call.func)
                 if callee and len(module_calls) < 512:
-                    module_calls.append(CallSite(
-                        name=callee[:200], positional=len(call.args),
-                        keywords=tuple(sorted(k.arg for k in call.keywords if k.arg))[:32],
-                        line=node.lineno,
-                    ))
+                    module_calls.append(
+                        CallSite(
+                            name=callee[:200],
+                            positional=len(call.args),
+                            keywords=tuple(sorted(k.arg for k in call.keywords if k.arg))[:32],
+                            line=node.lineno,
+                        )
+                    )
         return FileFacts(
-            side=self.side, path=self.path, fingerprint=self.fingerprint, mode=mode,
-            language="python", status="partial" if self.gaps else "parsed", producer=producer,
-            declarations=tuple(self.declarations), imports=tuple(imports[:512]),
-            module_calls=tuple(module_calls), operations=tuple(sorted(operations))[:64],
+            side=self.side,
+            path=self.path,
+            fingerprint=self.fingerprint,
+            mode=mode,
+            language="python",
+            status="partial" if self.gaps else "parsed",
+            producer=producer,
+            declarations=tuple(self.declarations),
+            imports=tuple(imports[:512]),
+            module_calls=tuple(module_calls),
+            operations=tuple(sorted(operations))[:64],
             gaps=tuple(self.gaps),
         )
 
@@ -390,24 +463,37 @@ class _PythonFile:
 # ------------------------------------------------------------------ TypeScript / JavaScript
 
 _TS_CALLABLE = {
-    "function_declaration": "function", "generator_function_declaration": "function",
+    "function_declaration": "function",
+    "generator_function_declaration": "function",
     "method_definition": "method",
 }
 _TS_TYPES = {
-    "class_declaration": "class", "abstract_class_declaration": "class",
-    "interface_declaration": "interface", "type_alias_declaration": "type_alias",
+    "class_declaration": "class",
+    "abstract_class_declaration": "class",
+    "interface_declaration": "interface",
+    "type_alias_declaration": "type_alias",
     "enum_declaration": "enum",
 }
 _TS_IDENTIFIERS = {
-    "identifier", "property_identifier", "type_identifier", "shorthand_property_identifier",
+    "identifier",
+    "property_identifier",
+    "type_identifier",
+    "shorthand_property_identifier",
 }
 _TS_LITERALS = {"string", "number", "template_string", "true", "false", "null", "regex"}
 _TS_FUNCTION_VALUES = {"arrow_function", "function_expression", "function", "generator_function"}
 
 
 class _ScriptFile:
-    def __init__(self, path: str, side: Side, data: bytes, fingerprint: str,
-                 language: Literal["typescript", "javascript"], tree: Any) -> None:
+    def __init__(
+        self,
+        path: str,
+        side: Side,
+        data: bytes,
+        fingerprint: str,
+        language: Literal["typescript", "javascript"],
+        tree: Any,
+    ) -> None:
         self.path = path
         self.side = side
         self.data = data
@@ -465,17 +551,20 @@ class _ScriptFile:
                 arguments = item.child_by_field_name("arguments")
                 named = list(arguments.named_children) if arguments is not None else []
                 if name and len(calls) < 256:
-                    calls.append(CallSite(
-                        name=name[:200],
-                        positional=sum(1 for arg in named if arg.type != "spread_element"),
-                        star=any(arg.type == "spread_element" for arg in named),
-                        line=item.start_point[0] + 1,
-                    ))
+                    calls.append(
+                        CallSite(
+                            name=name[:200],
+                            positional=sum(1 for arg in named if arg.type != "spread_element"),
+                            star=any(arg.type == "spread_element" for arg in named),
+                            line=item.start_point[0] + 1,
+                        )
+                    )
             elif kind == "throw_statement":
                 target = next((child for child in item.named_children), None)
                 if target is not None and target.type == "new_expression":
-                    raises.append(self._callee(target.child_by_field_name("constructor"))
-                                  or "expression")
+                    raises.append(
+                        self._callee(target.child_by_field_name("constructor")) or "expression"
+                    )
                 else:
                     raises.append("expression")
             elif kind == "if_statement":
@@ -484,12 +573,17 @@ class _ScriptFile:
                     child.type in {"throw_statement", "return_statement"}
                     for child in self._walk(consequence)
                 ):
-                    condition = re.sub(r"\s+", " ", self._text(
-                        item.child_by_field_name("condition")))
+                    condition = re.sub(
+                        r"\s+", " ", self._text(item.child_by_field_name("condition"))
+                    )
                     guards.append(review_digest(condition, domain="review-guard.v1"))
         return {
-            "types": types, "syntax": syntax, "identifiers": sorted(set(identifiers)),
-            "literals": literals, "calls": calls, "raises": sorted(set(raises)),
+            "types": types,
+            "syntax": syntax,
+            "identifiers": sorted(set(identifiers)),
+            "literals": literals,
+            "calls": calls,
+            "raises": sorted(set(raises)),
             "guards": sorted(set(guards)),
         }
 
@@ -498,29 +592,44 @@ class _ScriptFile:
         if params is None:
             value = node.child_by_field_name("parameter")
             if value is not None:
-                return (Parameter(name=self._text(value)[:200], kind="positional",
-                                  required=True),)
+                return (Parameter(name=self._text(value)[:200], kind="positional", required=True),)
             return None
         result: list[Parameter] = []
         for item in params.named_children:
             kind = item.type
             text = self._text(item.child_by_field_name("pattern") or item)[:200]
             if kind in {"rest_pattern"} or text.startswith("..."):
-                result.append(Parameter(name=text.lstrip(".")[:200] or "rest",
-                                        kind="var_positional", required=False))
+                result.append(
+                    Parameter(
+                        name=text.lstrip(".")[:200] or "rest", kind="var_positional", required=False
+                    )
+                )
             elif kind in {"optional_parameter", "assignment_pattern"} or (
                 item.child_by_field_name("value") is not None
             ):
-                result.append(Parameter(name=text.split("=")[0].strip()[:200] or "param",
-                                        kind="positional", required=False))
+                result.append(
+                    Parameter(
+                        name=text.split("=")[0].strip()[:200] or "param",
+                        kind="positional",
+                        required=False,
+                    )
+                )
             elif kind in {"required_parameter", "identifier", "object_pattern", "array_pattern"}:
-                result.append(Parameter(name=text[:200] or "param", kind="positional",
-                                        required=True))
+                result.append(
+                    Parameter(name=text[:200] or "param", kind="positional", required=True)
+                )
         return tuple(result)
 
-    def _declare(self, node: Any, name_node: Any, kind: str,
-                 role: Literal["callable", "type", "value"], parent: str | None,
-                 exported: bool, function: Any = None) -> Declaration | None:
+    def _declare(
+        self,
+        node: Any,
+        name_node: Any,
+        kind: str,
+        role: Literal["callable", "type", "value"],
+        parent: str | None,
+        exported: bool,
+        function: Any = None,
+    ) -> Declaration | None:
         if len(self.declarations) >= _MAX_DECLARATIONS:
             if "REVIEW_DECLARATION_LIMIT" not in self.gaps:
                 self.gaps.append("REVIEW_DECLARATION_LIMIT")
@@ -535,22 +644,36 @@ class _ScriptFile:
             value_node = node.child_by_field_name("value")
             value = self._text(value_node)[:400] if value_node is not None else None
         declaration = Declaration(
-            key=review_digest([self.side, self.path, qualified, kind, node.start_byte],
-                              domain="review-declaration.v1"),
-            side=self.side, path=self.path, file_fingerprint=self.fingerprint,
-            language=self.language, name=name[:300], qualified_name=qualified[:600], kind=kind,
-            role=role, parent=parent, exported=exported, start=node.start_byte,
-            end=max(node.end_byte, node.start_byte + 1), line=node.start_point[0] + 1,
+            key=review_digest(
+                [self.side, self.path, qualified, kind, node.start_byte],
+                domain="review-declaration.v1",
+            ),
+            side=self.side,
+            path=self.path,
+            file_fingerprint=self.fingerprint,
+            language=self.language,
+            name=name[:300],
+            qualified_name=qualified[:600],
+            kind=kind,
+            role=role,
+            parent=parent,
+            exported=exported,
+            start=node.start_byte,
+            end=max(node.end_byte, node.start_byte + 1),
+            line=node.start_point[0] + 1,
             end_line=node.end_point[0] + 1,
             parameters=self._parameters(target) if role == "callable" else None,
             returns=self._text(returns_node).lstrip(":").strip()[:400] if returns_node else None,
-            exact_digest=_sha(self.data[node.start_byte:node.end_byte]),
+            exact_digest=_sha(self.data[node.start_byte : node.end_byte]),
             syntax_digest=review_digest(features["syntax"], domain="review-syntax.v1"),
             shingles=shingles(features["types"]),
             identifiers=_bounded(features["identifiers"]),
             literals=_bounded(features["literals"]),
-            calls=tuple(features["calls"]), raises=_bounded(features["raises"], 64),
-            guards=tuple(features["guards"][:64]), decorators=(), value=value,
+            calls=tuple(features["calls"]),
+            raises=_bounded(features["raises"], 64),
+            guards=tuple(features["guards"][:64]),
+            decorators=(),
+            value=value,
         )
         self.declarations.append(declaration)
         return declaration
@@ -561,17 +684,21 @@ class _ScriptFile:
             return
         for item in body.named_children:
             if item.type == "method_definition":
-                self._declare(item, item.child_by_field_name("name"), "method", "callable",
-                              parent, exported)
+                self._declare(
+                    item, item.child_by_field_name("name"), "method", "callable", parent, exported
+                )
             elif item.type in {"public_field_definition", "field_definition"}:
                 value = item.child_by_field_name("value")
-                function = value if value is not None and value.type in _TS_FUNCTION_VALUES \
-                    else None
+                function = (
+                    value if value is not None and value.type in _TS_FUNCTION_VALUES else None
+                )
                 self._declare(
-                    item, item.child_by_field_name("name") or item.child_by_field_name(
-                        "property"),
+                    item,
+                    item.child_by_field_name("name") or item.child_by_field_name("property"),
                     "method" if function is not None else "field",
-                    "callable" if function is not None else "value", parent, exported,
+                    "callable" if function is not None else "value",
+                    parent,
+                    exported,
                     function,
                 )
 
@@ -583,11 +710,18 @@ class _ScriptFile:
                 self._statement(inner, True)
             return
         if kind in _TS_CALLABLE:
-            self._declare(node, node.child_by_field_name("name"), _TS_CALLABLE[kind],
-                          "callable", None, exported)
+            self._declare(
+                node,
+                node.child_by_field_name("name"),
+                _TS_CALLABLE[kind],
+                "callable",
+                None,
+                exported,
+            )
         elif kind in _TS_TYPES:
-            declaration = self._declare(node, node.child_by_field_name("name"), _TS_TYPES[kind],
-                                        "type", None, exported)
+            declaration = self._declare(
+                node, node.child_by_field_name("name"), _TS_TYPES[kind], "type", None, exported
+            )
             if kind in {"class_declaration", "abstract_class_declaration"} and declaration:
                 self._class_body(node, declaration.qualified_name, exported)
         elif kind in {"lexical_declaration", "variable_declaration"}:
@@ -611,12 +745,12 @@ class _ScriptFile:
             if node.type == "import_statement":
                 source = node.child_by_field_name("source")
                 module = self._text(source).strip("'\"`")[:1024] if source else ""
-                names = [
-                    self._text(item) for item in self._walk(node)
-                    if item.type == "identifier"
-                ]
-                imports.append(ImportFact(module=module, names=_bounded(names, 128),
-                                          line=node.start_point[0] + 1))
+                names = [self._text(item) for item in self._walk(node) if item.type == "identifier"]
+                imports.append(
+                    ImportFact(
+                        module=module, names=_bounded(names, 128), line=node.start_point[0] + 1
+                    )
+                )
             else:
                 self._statement(node, False)
         if root.has_error:
@@ -625,10 +759,16 @@ class _ScriptFile:
             if item.type in {"string", "template_string"} and _DROP_SQL.search(self._text(item)):
                 operations.add("execute_drop_sql")
         return FileFacts(
-            side=self.side, path=self.path, fingerprint=self.fingerprint, mode=mode,
-            language=self.language, status="partial" if self.gaps else "parsed",
-            producer=producer, declarations=tuple(self.declarations),
-            imports=tuple(imports[:512]), operations=tuple(sorted(operations)),
+            side=self.side,
+            path=self.path,
+            fingerprint=self.fingerprint,
+            mode=mode,
+            language=self.language,
+            status="partial" if self.gaps else "parsed",
+            producer=producer,
+            declarations=tuple(self.declarations),
+            imports=tuple(imports[:512]),
+            operations=tuple(sorted(operations)),
             gaps=tuple(self.gaps),
         )
 
@@ -649,8 +789,7 @@ class ReviewSourceParser:
                 "python": list(sys.version_info[:2]),
                 "grammars": [
                     _version(name)
-                    for name in ("tree-sitter", "tree-sitter-typescript",
-                                 "tree-sitter-javascript")
+                    for name in ("tree-sitter", "tree-sitter-typescript", "tree-sitter-javascript")
                 ],
             },
             domain="review-producer.v1",
@@ -673,14 +812,33 @@ class ReviewSourceParser:
                 self._grammar = "LANGUAGE_UNAVAILABLE"
         return self._grammar if isinstance(self._grammar, str) else None
 
-    def _failed(self, side: Side, path: str, fingerprint: str, mode: str | None,
-                language: str, status: Literal["failed", "unsupported"], gap: str) -> FileFacts:
+    def _failed(
+        self,
+        side: Side,
+        path: str,
+        fingerprint: str,
+        mode: str | None,
+        language: str,
+        status: Literal["failed", "unsupported"],
+        gap: str,
+    ) -> FileFacts:
         lang: Literal["python", "typescript", "javascript"] = (
-            "python" if language == "python" else
-            "typescript" if language == "typescript" else "javascript"
+            "python"
+            if language == "python"
+            else "typescript"
+            if language == "typescript"
+            else "javascript"
         )
-        return FileFacts(side=side, path=path, fingerprint=fingerprint, mode=mode,
-                         language=lang, status=status, producer=self.producer, gaps=(gap,))
+        return FileFacts(
+            side=side,
+            path=path,
+            fingerprint=fingerprint,
+            mode=mode,
+            language=lang,
+            status=status,
+            producer=self.producer,
+            gaps=(gap,),
+        )
 
     def parse(self, side: Side, path: str, data: bytes, mode: str | None) -> FileFacts:
         fingerprint = _sha(data)
@@ -697,34 +855,53 @@ class ReviewSourceParser:
                 self._cache.popitem(last=False)
         return facts
 
-    def _parse(self, side: Side, path: str, data: bytes, mode: str | None,
-               fingerprint: str) -> FileFacts:
+    def _parse(
+        self, side: Side, path: str, data: bytes, mode: str | None, fingerprint: str
+    ) -> FileFacts:
         language = self.language(path)
         if language is None:
-            return self._failed(side, path, fingerprint, mode, "javascript", "unsupported",
-                                "REVIEW_LANGUAGE_UNSUPPORTED")
+            return self._failed(
+                side,
+                path,
+                fingerprint,
+                mode,
+                "javascript",
+                "unsupported",
+                "REVIEW_LANGUAGE_UNSUPPORTED",
+            )
         if len(data) > _MAX_BYTES:
-            return self._failed(side, path, fingerprint, mode, language, "unsupported",
-                                "REVIEW_SOURCE_TOO_LARGE")
+            return self._failed(
+                side, path, fingerprint, mode, language, "unsupported", "REVIEW_SOURCE_TOO_LARGE"
+            )
         try:
             text, _ = decode_source(data, python=language == "python")
             screen_content(text)
         except ContentRejectedError as error:
-            return self._failed(side, path, fingerprint, mode, language, "failed",
-                                "REVIEW_SOURCE_" + error.code[:60])
+            return self._failed(
+                side,
+                path,
+                fingerprint,
+                mode,
+                language,
+                "failed",
+                "REVIEW_SOURCE_" + error.code[:60],
+            )
         except (UnicodeError, SyntaxError, LookupError):
-            return self._failed(side, path, fingerprint, mode, language, "failed",
-                                "REVIEW_SOURCE_ENCODING")
+            return self._failed(
+                side, path, fingerprint, mode, language, "failed", "REVIEW_SOURCE_ENCODING"
+            )
         if language == "python":
             try:
                 return _PythonFile(path, side, data, fingerprint).facts(mode, self.producer)
             except (SyntaxError, ValueError, RecursionError, UnicodeError, MemoryError):
-                return self._failed(side, path, fingerprint, mode, language, "failed",
-                                    "REVIEW_PARSE_FAILED")
+                return self._failed(
+                    side, path, fingerprint, mode, language, "failed", "REVIEW_PARSE_FAILED"
+                )
         gap = self._grammar_gap()
         if gap is not None:
-            return self._failed(side, path, fingerprint, mode, language, "unsupported",
-                                "REVIEW_GRAMMAR_" + gap[:60])
+            return self._failed(
+                side, path, fingerprint, mode, language, "unsupported", "REVIEW_GRAMMAR_" + gap[:60]
+            )
         try:
             import tree_sitter
 
@@ -733,10 +910,15 @@ class ReviewSourceParser:
             grammar, _ = typescript.grammar_for(path)
             tree = tree_sitter.Parser(typescript._language(grammar)).parse(data)
             script = _ScriptFile(
-                path, side, data, fingerprint,
-                "typescript" if language == "typescript" else "javascript", tree,
+                path,
+                side,
+                data,
+                fingerprint,
+                "typescript" if language == "typescript" else "javascript",
+                tree,
             )
             return script.facts(mode, self.producer)
         except Exception:
-            return self._failed(side, path, fingerprint, mode, language, "failed",
-                                "REVIEW_PARSE_FAILED")
+            return self._failed(
+                side, path, fingerprint, mode, language, "failed", "REVIEW_PARSE_FAILED"
+            )

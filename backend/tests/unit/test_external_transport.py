@@ -65,7 +65,7 @@ def _env(
         operation="github.create_review",
         effect="remote_mutation",
         kind="mutation",
-        method=method,  # type: ignore[arg-type]
+        method=method,
         origin=origin,
         path=path,
         query=query,

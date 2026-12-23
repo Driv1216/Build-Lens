@@ -50,9 +50,16 @@ from buildlens.domain.reviews import (
 )
 
 _COMPATIBLE: dict[str, str] = {
-    "function": "callable", "async_function": "callable", "method": "callable",
-    "async_method": "callable", "class": "class", "interface": "type", "type_alias": "type",
-    "enum": "type", "field": "value", "constant": "value",
+    "function": "callable",
+    "async_function": "callable",
+    "method": "callable",
+    "async_method": "callable",
+    "class": "class",
+    "interface": "type",
+    "type_alias": "type",
+    "enum": "type",
+    "field": "value",
+    "constant": "value",
 }
 
 
@@ -82,33 +89,55 @@ class _Builder:
     def __init__(self) -> None:
         self.result = MatchResult()
 
-    def pair(self, kind: MatchKind, stage: str, base: Declaration, head: Declaration,
-             *, score: float | None = None, lead: float | None = None,
-             signals: SignalScores | None = None,
-             candidates: Sequence[Candidate] = ()) -> None:
+    def pair(
+        self,
+        kind: MatchKind,
+        stage: str,
+        base: Declaration,
+        head: Declaration,
+        *,
+        score: float | None = None,
+        lead: float | None = None,
+        signals: SignalScores | None = None,
+        candidates: Sequence[Candidate] = (),
+    ) -> None:
         result = self.result
         result.head_for_base[base.key] = head.key
         result.base_for_head[head.key] = base.key
         result.kinds[base.key] = kind
         result.kinds[head.key] = kind
-        result.matches.append(DeclarationMatch(
-            ordinal=len(result.matches), kind=kind,
-            stage="exact" if stage == "exact" else "calibrated", base=base.key, head=head.key,
-            confidence="exact" if stage == "exact" else "heuristic", score=score, lead=lead,
-            signals=signals, candidates=tuple(candidates)[:20],
-        ))
+        result.matches.append(
+            DeclarationMatch(
+                ordinal=len(result.matches),
+                kind=kind,
+                stage="exact" if stage == "exact" else "calibrated",
+                base=base.key,
+                head=head.key,
+                confidence="exact" if stage == "exact" else "heuristic",
+                score=score,
+                lead=lead,
+                signals=signals,
+                candidates=tuple(candidates)[:20],
+            )
+        )
 
-    def single(self, kind: MatchKind, declaration: Declaration,
-               candidates: Sequence[Candidate] = ()) -> None:
+    def single(
+        self, kind: MatchKind, declaration: Declaration, candidates: Sequence[Candidate] = ()
+    ) -> None:
         result = self.result
         result.kinds.setdefault(declaration.key, kind)
         side_base = declaration.side == "base"
-        result.matches.append(DeclarationMatch(
-            ordinal=len(result.matches), kind=kind, stage="none",
-            base=declaration.key if side_base else None,
-            head=None if side_base else declaration.key,
-            confidence="none", candidates=tuple(candidates)[:20],
-        ))
+        result.matches.append(
+            DeclarationMatch(
+                ordinal=len(result.matches),
+                kind=kind,
+                stage="none",
+                base=declaration.key if side_base else None,
+                head=None if side_base else declaration.key,
+                confidence="none",
+                candidates=tuple(candidates)[:20],
+            )
+        )
 
 
 def _neighborhood(declaration: Declaration, facts: FileFacts | None) -> set[str]:
@@ -118,18 +147,23 @@ def _neighborhood(declaration: Declaration, facts: FileFacts | None) -> set[str]
     return names
 
 
-def score(base: Declaration, head: Declaration, base_file: FileFacts | None,
-          head_file: FileFacts | None) -> tuple[float, SignalScores]:
+def score(
+    base: Declaration, head: Declaration, base_file: FileFacts | None, head_file: FileFacts | None
+) -> tuple[float, SignalScores]:
     """Weighted ranking heuristic. Identifiers and literals are deliberately excluded."""
     structure = _jaccard(base.shingles, head.shingles)
     signature: float | None = None
     if base.parameters is not None and head.parameters is not None:
         arity_a, arity_b = base.arity or 0, head.arity or 0
-        arity = 1.0 if arity_a == arity_b else max(0.0, 1 - abs(arity_a - arity_b) / max(
-            arity_a, arity_b, 1))
+        arity = (
+            1.0
+            if arity_a == arity_b
+            else max(0.0, 1 - abs(arity_a - arity_b) / max(arity_a, arity_b, 1))
+        )
         names = _jaccard([p.name for p in base.parameters], [p.name for p in head.parameters])
-        kinds = 1.0 if [p.kind for p in base.parameters] == [p.kind for p in head.parameters] \
-            else 0.5
+        kinds = (
+            1.0 if [p.kind for p in base.parameters] == [p.kind for p in head.parameters] else 0.5
+        )
         parts = [arity, kinds] + ([names] if names is not None else [])
         if base.returns is not None and head.returns is not None:
             parts.append(1.0 if base.returns == head.returns else 0.0)
@@ -138,18 +172,22 @@ def score(base: Declaration, head: Declaration, base_file: FileFacts | None,
     context: float | None = None
     if base.parent is not None or head.parent is not None:
         if base.parent and head.parent:
-            context = 1.0 if base.parent.rsplit(".", 1)[-1] == head.parent.rsplit(".", 1)[-1] \
-                else 0.0
+            context = (
+                1.0 if base.parent.rsplit(".", 1)[-1] == head.parent.rsplit(".", 1)[-1] else 0.0
+            )
         else:
             context = 0.0
     else:
         stem_a, stem_b = PurePosixPath(base.path).stem, PurePosixPath(head.path).stem
         context = 1.0 if stem_a == stem_b else None
-    signals = SignalScores(structure=structure, signature=signature,
-                           neighborhood=neighborhood, context=context)
+    signals = SignalScores(
+        structure=structure, signature=signature, neighborhood=neighborhood, context=context
+    )
     total = (
-        WEIGHT_STRUCTURE * (structure or 0) + WEIGHT_SIGNATURE * (signature or 0)
-        + WEIGHT_NEIGHBORHOOD * (neighborhood or 0) + WEIGHT_CONTEXT * (context or 0)
+        WEIGHT_STRUCTURE * (structure or 0)
+        + WEIGHT_SIGNATURE * (signature or 0)
+        + WEIGHT_NEIGHBORHOOD * (neighborhood or 0)
+        + WEIGHT_CONTEXT * (context or 0)
     )
     return round(min(1.0, total), 6), signals
 
@@ -181,8 +219,10 @@ def match(
     for head_path, head_facts in head_files.items():
         base_path = renames.get(head_path, head_path)
         base_facts = base_files.get(base_path)
-        if base_facts is None or base_facts.fingerprint != head_facts.fingerprint or (
-            base_facts.mode != head_facts.mode
+        if (
+            base_facts is None
+            or base_facts.fingerprint != head_facts.fingerprint
+            or (base_facts.mode != head_facts.mode)
         ):
             continue
         kind: MatchKind = "unchanged" if base_path == head_path else "exact_move"
@@ -228,10 +268,15 @@ def match(
             matched.update((item.key, heads[0].key))
     for item in unmatched_head:
         signature = (item.syntax_digest, kind_family(item.kind))
-        if item.key not in matched and (
-            signature in matched_head_digests or head_digests[signature] > 1
-            or base_digests[signature] > 1
-        ) and (base_digests[signature] or signature in matched_head_digests):
+        if (
+            item.key not in matched
+            and (
+                signature in matched_head_digests
+                or head_digests[signature] > 1
+                or base_digests[signature] > 1
+            )
+            and (base_digests[signature] or signature in matched_head_digests)
+        ):
             copied.add(item.key)
 
     unmatched_base = [item for item in all_base if item.key not in matched]
@@ -252,11 +297,13 @@ def match(
                 for key in index.get(token, ()):
                     overlap[key] += 1
             narrowed = [
-                pool[key] for key, _ in overlap.most_common()
+                pool[key]
+                for key, _ in overlap.most_common()
                 if pool[key].language == base_item.language
                 and kind_family(pool[key].kind) == kind_family(base_item.kind)
                 and (
-                    base_item.arity is None or pool[key].arity is None
+                    base_item.arity is None
+                    or pool[key].arity is None
                     or abs((base_item.arity or 0) - (pool[key].arity or 0)) <= 1
                 )
             ][:candidate_limit]
@@ -266,8 +313,12 @@ def match(
                     builder.result.capped = True
                     break
                 builder.result.comparisons += 1
-                scored = score(base_item, head_item, base_files.get(base_item.path),
-                               head_files.get(head_item.path))
+                scored = score(
+                    base_item,
+                    head_item,
+                    base_files.get(base_item.path),
+                    head_files.get(head_item.path),
+                )
                 scores[(base_item.key, head_item.key)] = scored
                 ranked.append((scored[0], head_item.key))
             ranked.sort(key=lambda entry: (-entry[0], entry[1]))
@@ -295,15 +346,24 @@ def match(
             if len([value for value, _ in reverse if value >= MATCH_THRESHOLD]) > 1:
                 merged.add(head_key)
             if (
-                reverse and reverse[0][1] == base_key
+                reverse
+                and reverse[0][1] == base_key
                 and top_value >= MATCH_THRESHOLD
-                and lead >= MATCH_MARGIN and reverse_lead >= MATCH_MARGIN
+                and lead >= MATCH_MARGIN
+                and reverse_lead >= MATCH_MARGIN
                 and signals.supporting() >= MATCH_MIN_SIGNALS
                 and head_key not in copied
             ):
-                builder.pair("edited_move", "calibrated", bases[base_key], pool[head_key],
-                             score=top_value, lead=round(min(lead, reverse_lead), 6),
-                             signals=signals, candidates=links[base_key])
+                builder.pair(
+                    "edited_move",
+                    "calibrated",
+                    bases[base_key],
+                    pool[head_key],
+                    score=top_value,
+                    lead=round(min(lead, reverse_lead), 6),
+                    signals=signals,
+                    candidates=links[base_key],
+                )
                 matched.update((base_key, head_key))
         for item in unmatched_base:
             if item.key in matched:
@@ -331,13 +391,17 @@ def match(
     for item in all_base:
         if item.key not in matched:
             kind = builder.result.kinds.get(item.key, "removed")
-            builder.single(kind if kind in {"ambiguous", "split"} else "removed", item,
-                           links.get(item.key, ()))
+            builder.single(
+                kind if kind in {"ambiguous", "split"} else "removed", item, links.get(item.key, ())
+            )
             builder.result.kinds.setdefault(item.key, "removed")
     for item in all_head:
         if item.key not in matched:
             kind = builder.result.kinds.get(item.key, "added")
-            builder.single(kind if kind in {"ambiguous", "merged", "copied"} else "added", item,
-                           links.get(item.key, ()))
+            builder.single(
+                kind if kind in {"ambiguous", "merged", "copied"} else "added",
+                item,
+                links.get(item.key, ()),
+            )
             builder.result.kinds.setdefault(item.key, "added")
     return builder.result

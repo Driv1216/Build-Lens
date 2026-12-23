@@ -352,10 +352,17 @@ class EvaluationRunner:
                     else:
                         try:
                             self.corpus.verify(corpus)
-                            with evaluation_cell(
-                                self.trace_sink, project_id, snapshot_id,
-                                manifest["id"], case.id, variant
-                            ), observing(collector):
+                            with (
+                                evaluation_cell(
+                                    self.trace_sink,
+                                    project_id,
+                                    snapshot_id,
+                                    manifest["id"],
+                                    case.id,
+                                    variant,
+                                ),
+                                observing(collector),
+                            ):
                                 if answers:
                                     answer = await self.ask.ask(
                                         AskRequest(

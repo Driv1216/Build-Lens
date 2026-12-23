@@ -1,4 +1,5 @@
 """Native timing and billing reconciliation. Null never means zero."""
+
 from decimal import Decimal
 from typing import Any
 
@@ -29,11 +30,14 @@ def price(usage: dict[str, Any], tariff: Tariff | None) -> str | None:
     reasoning = usage.get("reasoning")
     if reasoning is not None and not 0 <= reasoning <= outgoing:
         return None
-    return str((
-        tariff.input_usd_per_million * (incoming - cached)
-        + tariff.cached_usd_per_million * cached
-        + tariff.output_usd_per_million * outgoing
-    ) / Decimal(1_000_000))
+    return str(
+        (
+            tariff.input_usd_per_million * (incoming - cached)
+            + tariff.cached_usd_per_million * cached
+            + tariff.output_usd_per_million * outgoing
+        )
+        / Decimal(1_000_000)
+    )
 
 
 def decompose(spans: list[dict[str, Any]]) -> None:

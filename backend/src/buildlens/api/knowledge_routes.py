@@ -305,8 +305,8 @@ def teaching_data(request: Request, db: Learning, item: Teach) -> Data:
     elif item.manifest:
         record = db.reopen_manifest(item.manifest)
         events = record["timeline"]
-        if any(event.get("classification")=="local_only" for event in events):
-            raise ToolError("PRIVATE_TEACHING_EVIDENCE","denied")
+        if any(event.get("classification") == "local_only" for event in events):
+            raise ToolError("PRIVATE_TEACHING_EVIDENCE", "denied")
         index = item.focus or 0
         if index >= len(events):
             raise ToolError("UNKNOWN_LEARNING_STEP", "invalid")

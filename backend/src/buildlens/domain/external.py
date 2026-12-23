@@ -297,7 +297,9 @@ class OAuthClientConfig(Contract):
 
     client_id: str = Field(pattern=r"^[A-Za-z0-9._:~-]{1,200}$")
     issuer: str = Field(pattern=r"^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$")
-    redirect_uri: str = Field(pattern=r"^http://(127\.0\.0\.1|localhost):[0-9]{2,5}/[A-Za-z0-9._~/-]+$")
+    redirect_uri: str = Field(
+        pattern=r"^http://(127\.0\.0\.1|localhost):[0-9]{2,5}/[A-Za-z0-9._~/-]+$"
+    )
     scopes: tuple[str, ...] = ()
     client_secret_ref: CredentialRef | None = None
     issuer_identification: bool = True

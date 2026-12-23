@@ -151,7 +151,7 @@ class InvestigationEpisodes:
             self.diagnostics.executor.root / operation.hex, "result.json", 8 * 1024**2
         )
         if (
-            not isinstance(result,dict)
+            not isinstance(result, dict)
             or digest(result) != record.receipt.observations
             or result.get("scope", {}).get("project") != str(workflow.project)
             or result.get("scope", {}).get("run") != str(build.grant.run)

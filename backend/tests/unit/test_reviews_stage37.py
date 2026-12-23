@@ -46,11 +46,7 @@ def test_stage16_patch_and_knowledge_contracts_preserved() -> None:
 
 
 def test_exact_matching_and_duplicate_copy_protection() -> None:
-    base_code = (
-        "def compute(a: int, b: int) -> int:\n"
-        "    total = a + b\n"
-        "    return total * 2\n"
-    )
+    base_code = "def compute(a: int, b: int) -> int:\n    total = a + b\n    return total * 2\n"
     head_code = base_code
     base = {"src/math_a.py": _parse_py("src/math_a.py", "base", base_code)}
     head = {"src/math_b.py": _parse_py("src/math_b.py", "head", head_code)}

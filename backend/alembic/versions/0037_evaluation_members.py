@@ -1,4 +1,5 @@
 """Index case provenance independently of display names."""
+
 from alembic import op
 
 revision = "0037_evaluation_members"

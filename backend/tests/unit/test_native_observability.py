@@ -1,4 +1,5 @@
 """No provider credentials or network are required."""
+
 import asyncio
 import json
 from decimal import Decimal
@@ -32,12 +33,16 @@ def test_overlapping_and_outliving_children_are_clipped_once() -> None:
 
 
 def test_unknown_usage_and_cached_reasoning_subsets() -> None:
-    tariff = Tariff(revision="2026", input_usd_per_million=2,
-                    cached_usd_per_million=1, output_usd_per_million=8)
+    tariff = Tariff(
+        revision="2026", input_usd_per_million=2, cached_usd_per_million=1, output_usd_per_million=8
+    )
     cost = price(dict(input=100, output=20, cached=50, reasoning=18), tariff)
     assert cost is not None and Decimal(cost) == Decimal("0.00031")
-    for usage in [dict(input=100, output=1), dict(input=2, output=1, cached=3),
-                  dict(input=1, output=2, cached=0, reasoning=3)]:
+    for usage in [
+        dict(input=100, output=1),
+        dict(input=2, output=1, cached=3),
+        dict(input=1, output=2, cached=0, reasoning=3),
+    ]:
         assert price(usage, tariff) is None
     assert price({}, None) is None
 
@@ -98,8 +103,11 @@ def test_synthetic_langsmith_and_otel_hierarchy_excludes_native_evidence() -> No
     with episode.activate(), span("root"):
         with span("openai.generate"):
             link("workflow", native)
-            metered("openai", SimpleNamespace(model="private-model"),
-                    SimpleNamespace(input_tokens=12, output_tokens=4))
+            metered(
+                "openai",
+                SimpleNamespace(model="private-model"),
+                SimpleNamespace(input_tokens=12, output_tokens=4),
+            )
             emit("validated_answer", "secret answer")
     data = episode.finish()
     ns = uuid4()
@@ -122,14 +130,33 @@ def test_synthetic_langsmith_and_otel_hierarchy_excludes_native_evidence() -> No
 
 
 def test_experiment_export_binds_examples_and_omits_unresolved_scores() -> None:
-    run = dict(contract=dict(registration=dict(arms=[dict(name="private-arm")], repeats=2),
-                             dataset_digest="a"*64, scorer="test"))
-    rows = [dict(case="secret-case", arm="private-arm", repeat=i, state="scored",
-                 recorded_at="2026-01-01T00:00:00+00:00", score=dict(verdict=v))
-            for i, v in enumerate(["review", "fail"])]
+    run = dict(
+        contract=dict(
+            registration=dict(arms=[dict(name="private-arm")], repeats=2),
+            dataset_digest="a" * 64,
+            scorer="test",
+        )
+    )
+    rows = [
+        dict(
+            case="secret-case",
+            arm="private-arm",
+            repeat=i,
+            state="scored",
+            recorded_at="2026-01-01T00:00:00+00:00",
+            score=dict(verdict=v),
+        )
+        for i, v in enumerate(["review", "fail"])
+    ]
     calls = experiment_runs(uuid4(), run, rows)
     assert [c["path"] for c in calls] == [
-        "/datasets", "/examples", "/sessions", "/runs", "/runs", "/feedback"]
+        "/datasets",
+        "/examples",
+        "/sessions",
+        "/runs",
+        "/runs",
+        "/feedback",
+    ]
     assert calls[3]["body"]["reference_example_id"] == calls[1]["body"]["id"]
     assert calls[-1]["body"]["score"] == 0
     assert calls[-1]["body"]["extend_trace_retention"] is False
@@ -203,18 +230,31 @@ def test_reproduced_failure_and_first_supported_divergence_are_not_causation() -
     episode = Episode(uuid4())
     with episode.activate(), span("runtime_variants.run"):
         with span("runtime_localization.first_divergence"):
-            episode.record(episode.spans[-1]["id"], "result", {
-                "outcome": "observed_divergence",
-                "signals": ["first_supported", "attribution:unresolved"],
-            })
-        episode.record(episode.spans[0]["id"], "result", {
-            "outcome": "same_failure_reproduced", "signals": ["attribution:unresolved"],
-        })
+            episode.record(
+                episode.spans[-1]["id"],
+                "result",
+                {
+                    "outcome": "observed_divergence",
+                    "signals": ["first_supported", "attribution:unresolved"],
+                },
+            )
+        episode.record(
+            episode.spans[0]["id"],
+            "result",
+            {
+                "outcome": "same_failure_reproduced",
+                "signals": ["attribution:unresolved"],
+            },
+        )
     trace = episode.finish()
     assert inspect_trace(trace)["attribution"] == "unresolved"
     projected = project_trace(trace, "diagnosis")
-    assert {"check:observed_divergence", "check:same_failure_reproduced",
-            "attribution:unresolved", "first_supported"} <= set(projected["items"])
+    assert {
+        "check:observed_divergence",
+        "check:same_failure_reproduced",
+        "attribution:unresolved",
+        "first_supported",
+    } <= set(projected["items"])
 
 
 def test_usage_coverage_and_external_feedback_exclude_native_echoes() -> None:
@@ -223,29 +263,43 @@ def test_usage_coverage_and_external_feedback_exclude_native_echoes() -> None:
     episode = Episode(uuid4())
     with episode.activate(), span("ask.ask"):
         with span("gemini.generate"):
-            metered("gemini", SimpleNamespace(model_version="unknown"),
-                    SimpleNamespace(prompt_token_count=10, candidates_token_count=2))
+            metered(
+                "gemini",
+                SimpleNamespace(model_version="unknown"),
+                SimpleNamespace(prompt_token_count=10, candidates_token_count=2),
+            )
     result = recent([episode.finish()])
     assert result["estimated_usd"] is None
     assert result["unpriced_attempts"] == 1
-    calls = [dict(path="/runs", body=dict(id="a")), dict(path="/runs", body=dict(id="b")),
-             dict(path="/feedback", body=dict(id="echo"))]
-    feedback = [dict(id=i, run="a", key="correctness", score=s)
-                for i, s in [("echo",1), ("amended",0), ("amended",1), ("review",0.5)]]
+    calls = [
+        dict(path="/runs", body=dict(id="a")),
+        dict(path="/runs", body=dict(id="b")),
+        dict(path="/feedback", body=dict(id="echo")),
+    ]
+    feedback = [
+        dict(id=i, run="a", key="correctness", score=s)
+        for i, s in [("echo", 1), ("amended", 0), ("amended", 1), ("review", 0.5)]
+    ]
     scores = external_scores(calls, feedback)
     assert scores["conflicting_feedback"] == 1
-    assert scores["metrics"]["correctness"] == {"runs":1, "mean":0.5, "missing":1}
+    assert scores["metrics"]["correctness"] == {"runs": 1, "mean": 0.5, "missing": 1}
 
 
 def test_partial_otel_response_is_terminal_and_no_redirects_are_followed(
-    monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from buildlens.core.config import Settings
 
-    settings = Settings(langsmith_api_key="local-placeholder", langsmith_workspace=str(uuid4()),
-                        langsmith_project="test", langsmith_export_enabled=True)
-    job = dict(call={"path":"/otel/v1/traces","body":{"resourceSpans":[]}},
-               target=delivery.destination(settings))
+    settings = Settings(
+        langsmith_api_key="local-placeholder",
+        langsmith_workspace=str(uuid4()),
+        langsmith_project="test",
+        langsmith_export_enabled=True,
+    )
+    job = dict(
+        call={"path": "/otel/v1/traces", "body": {"resourceSpans": []}},
+        target=delivery.destination(settings),
+    )
     contacts = []
 
     class Receiver:
@@ -274,7 +328,7 @@ def test_partial_otel_response_is_terminal_and_no_redirects_are_followed(
     assert delivery.exchange(settings, job, "send")["result"] == "partial"
     Receiver.status = 307
     assert delivery.exchange(settings, job, "send")["result"] == "unknown"
-    assert contacts == ["api.smith.langchain.com"]*2
+    assert contacts == ["api.smith.langchain.com"] * 2
 
 
 def test_disclosure_requires_explicit_boolean_acknowledgements() -> None:
@@ -284,10 +338,15 @@ def test_disclosure_requires_explicit_boolean_acknowledgements() -> None:
 
     for value in (False, 1, "yes"):
         with pytest.raises(ValidationError):
-            Preview(source=uuid4(), purpose="trace", workspace_reviewed=value,
-                    automations_reviewed=True, retention_and_cost_reviewed=True)
+            Preview(
+                source=uuid4(),
+                purpose="trace",
+                workspace_reviewed=value,
+                automations_reviewed=True,
+                retention_and_cost_reviewed=True,
+            )
     with pytest.raises(ValidationError):
-        Dispatch(export=uuid4(), digest="1"*64, action="approve", limit=2)
+        Dispatch(export=uuid4(), digest="1" * 64, action="approve", limit=2)
 
 
 def test_transport_input_cannot_set_trace_identity_or_leak_headers() -> None:
@@ -301,8 +360,8 @@ def test_transport_input_cannot_set_trace_identity_or_leak_headers() -> None:
     async def app(scope: Scope, receive: Receive, send: Send) -> None:
         with span("context.build"):
             emit("generation_evidence", "hidden secret")
-        await send({"type":"http.response.start","status":200,"headers":[]})
-        await send({"type":"http.response.body","body":b"sensitive content"})
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"sensitive content"})
 
     async def receive() -> Message:
         raise AssertionError("Unexpected receive")
@@ -310,8 +369,10 @@ def test_transport_input_cannot_set_trace_identity_or_leak_headers() -> None:
     async def send(message: Message) -> None:
         sent.append(message)
 
-    state = SimpleNamespace(settings=SimpleNamespace(trace_tariffs={}),
-                            trace_writer=SimpleNamespace(submit=lambda p,d:rows.append((p,d))))
+    state = SimpleNamespace(
+        settings=SimpleNamespace(trace_tariffs={}),
+        trace_writer=SimpleNamespace(submit=lambda p, d: rows.append((p, d))),
+    )
     scope: Scope = {
         "type": "http",
         "method": "POST",

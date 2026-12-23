@@ -70,8 +70,11 @@ class _RedactCallbacks(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
-        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str) and (
-            args[2].startswith("/api/v1/integrations/oauth/")
+        if (
+            isinstance(args, tuple)
+            and len(args) >= 3
+            and isinstance(args[2], str)
+            and (args[2].startswith("/api/v1/integrations/oauth/"))
         ):
             record.args = (*args[:2], args[2].split("?", 1)[0], *args[3:])
         return True
@@ -144,8 +147,10 @@ async def _terminal_body(request: Request, project: UUID, schema: type[B]) -> tu
         actor = terminal(request, project)
     except HTTPException as error:
         detail = error.detail
-        if error.status_code == 403 and isinstance(detail, dict) and (
-            detail.get("kind") == "terminal_auth_required"
+        if (
+            error.status_code == 403
+            and isinstance(detail, dict)
+            and (detail.get("kind") == "terminal_auth_required")
         ):
             body = _parse(raw, schema)
             detail["confirmation_digest"] = confirmation_digest(body.model_dump(mode="json"))
@@ -253,8 +258,9 @@ async def discover(request: Request, project: UUID, connection: UUID) -> Json:
 async def revoke(request: Request, project: UUID, connection: UUID) -> Json:
     body, actor = await _paired_body(request, project, Revision, recovery=True)
     return await _call(
-        _service(request).revoke(project, actor, connection, body.expected_revision,
-                                 body.request_id)
+        _service(request).revoke(
+            project, actor, connection, body.expected_revision, body.request_id
+        )
     )
 
 
@@ -315,7 +321,11 @@ async def approve_ci_profile(request: Request, project: UUID, profile: UUID) -> 
     body, actor = await _terminal_body(request, project, CIApprove)
     return await _call(
         _service(request).approve_ci_profile(
-            project, actor, profile, body.profile_digest, body.expected_revision,
+            project,
+            actor,
+            profile,
+            body.profile_digest,
+            body.expected_revision,
             body.request_id,
         )
     )
@@ -348,8 +358,9 @@ async def approve_preview(request: Request, project: UUID, preview: UUID) -> Jso
 async def reconcile(request: Request, project: UUID, attempt: UUID) -> Json:
     body, actor = await _paired_body(request, project, Revision, recovery=True)
     return await _call(
-        _service(request).reconcile(project, actor, attempt, body.expected_revision,
-                                    body.request_id)
+        _service(request).reconcile(
+            project, actor, attempt, body.expected_revision, body.request_id
+        )
     )
 
 
@@ -383,15 +394,12 @@ _PAGE = (
 )
 
 
-async def _complete(
-    request: Request, route: Literal["standard", "legacy"]
-) -> HTMLResponse:
+async def _complete(request: Request, route: Literal["standard", "legacy"]) -> HTMLResponse:
     if not request.app.state.settings.external_connections_enabled:
         return HTMLResponse(_PAGE.format(message="Integrations are disabled."), status_code=503)
     params = request.query_params
     if "error" in params:
-        return HTMLResponse(_PAGE.format(message="Authorization was not granted."),
-                            status_code=400)
+        return HTMLResponse(_PAGE.format(message="Authorization was not granted."), status_code=400)
     state, code = params.get("state", ""), params.get("code", "")
     try:
         await _service(request).complete_oauth(state, code, params.get("iss"), route)
@@ -401,8 +409,9 @@ async def _complete(
             status_code=STATUS.get(error.kind, 409),
         )
     except SQLAlchemyError:
-        return HTMLResponse(_PAGE.format(message="Authorization could not be recorded."),
-                            status_code=503)
+        return HTMLResponse(
+            _PAGE.format(message="Authorization could not be recorded."), status_code=503
+        )
     return HTMLResponse(_PAGE.format(message="Authorization recorded."))
 
 

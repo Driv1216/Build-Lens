@@ -196,8 +196,11 @@ class _Analysis:
     facts: ReviewFacts | None = None
     matches: MatchResult = field(default_factory=MatchResult)
     report: DetectorReport = field(default_factory=DetectorReport)
-    impact: ImpactSummary = field(default_factory=lambda: ImpactSummary(
-        baseline_exposure=0, current_reachability=0, coverage="none"))
+    impact: ImpactSummary = field(
+        default_factory=lambda: ImpactSummary(
+            baseline_exposure=0, current_reachability=0, coverage="none"
+        )
+    )
     usage: ReviewUsage = field(default_factory=ReviewUsage)
     caps: set[str] = field(default_factory=set)
     gaps: list[str] = field(default_factory=list)
@@ -255,23 +258,42 @@ class ReviewService:
         references: Json | None = None,
     ) -> ReviewAuditEvent:
         return ReviewAuditEvent(
-            id=uuid4(), project=project, at=self._clock.now(),
+            id=uuid4(),
+            project=project,
+            at=self._clock.now(),
             actor=actor.name if actor else "system",
             auth_channel=actor.channel if actor else "system",
-            action=action, subject_kind=kind, subject_id=subject, decision=decision,
-            code=_code(code), references=references or {},
+            action=action,
+            subject_kind=kind,
+            subject_id=subject,
+            decision=decision,
+            code=_code(code),
+            references=references or {},
         )
 
-    async def _deny(self, project: UUID, actor: Actor, action: str, kind: SubjectKind,
-                    subject: UUID | None, error: ExternalError) -> None:
+    async def _deny(
+        self,
+        project: UUID,
+        actor: Actor,
+        action: str,
+        kind: SubjectKind,
+        subject: UUID | None,
+        error: ExternalError,
+    ) -> None:
         try:
-            await self._db(self._store.append_audit, self._event(
-                project, actor, action, kind, subject, "denied", error.code))
+            await self._db(
+                self._store.append_audit,
+                self._event(project, actor, action, kind, subject, "denied", error.code),
+            )
         except Exception:  # noqa: BLE001 - a denial audit failure never masks the denial
             return
 
     async def _idempotent(
-        self, project: UUID, request_id: UUID, operation: str, content: object,
+        self,
+        project: UUID,
+        request_id: UUID,
+        operation: str,
+        content: object,
         compute: Callable[[], Awaitable[Json]],
     ) -> Json:
         """One stored result per (project, request ID, operation); a reused request ID with
@@ -283,10 +305,16 @@ class ReviewService:
                 raise review_error("revision_conflict", "REVIEW_REQUEST_ID_REUSED")
             return stored.response
         response = await compute()
-        saved = await self._db(self._store.store_response, project, StoredResponse(
-            request_id=request_id, operation=operation, content_hash=content_hash,
-            response=response,
-        ))
+        saved = await self._db(
+            self._store.store_response,
+            project,
+            StoredResponse(
+                request_id=request_id,
+                operation=operation,
+                content_hash=content_hash,
+                response=response,
+            ),
+        )
         if saved.content_hash != content_hash:
             raise review_error("revision_conflict", "REVIEW_REQUEST_ID_REUSED")
         return saved.response
@@ -315,8 +343,11 @@ class ReviewService:
         mode = matcher_mode or self._settings.matcher_mode
         bounded = limits or self._settings.limits
         content = {
-            "origin": origin.model_dump(mode="json"), "series": series, "mode": mode,
-            "cursor": cursor, "model_pass": model_pass,
+            "origin": origin.model_dump(mode="json"),
+            "series": series,
+            "mode": mode,
+            "cursor": cursor,
+            "model_pass": model_pass,
             "limits": bounded.model_dump(mode="json"),
         }
 
@@ -341,8 +372,17 @@ class ReviewService:
                             analysis.gaps.append(f"MODEL_HYPOTHESES_REJECTED:{len(rejected)}")
                         model_state = "validated"
                 run = await asyncio.to_thread(
-                    self._settle_review, project, actor, request_id, origin, series, mode,
-                    bounded, analysis, drafts, model_state,
+                    self._settle_review,
+                    project,
+                    actor,
+                    request_id,
+                    origin,
+                    series,
+                    mode,
+                    bounded,
+                    analysis,
+                    drafts,
+                    model_state,
                 )
             except ExternalError as error:
                 await self._deny(project, actor, "review.create", "review", None, error)
@@ -353,9 +393,7 @@ class ReviewService:
 
     # ------------------------------------------------------------------ intake
 
-    async def _pull_request_input(self, project: UUID, origin: Origin) -> (
-        _PullRequestInput | None
-    ):
+    async def _pull_request_input(self, project: UUID, origin: Origin) -> _PullRequestInput | None:
         if not isinstance(origin, PullRequestOrigin):
             return None
         if not self._settings.external_enabled or self._pull_requests is None:
@@ -366,15 +404,21 @@ class ReviewService:
         revision, resource = await reads.connection_revision(project, origin.connection)
         return _PullRequestInput(observation, pages, revision, resource)
 
-    def _intake(self, project: UUID, origin: Origin, pr: _PullRequestInput | None,
-                limits: ReviewLimits) -> Intake:
+    def _intake(
+        self, project: UUID, origin: Origin, pr: _PullRequestInput | None, limits: ReviewLimits
+    ) -> Intake:
         language = self._parser.language
         producers = {"parser": self._parser.producer}
         if isinstance(origin, SnapshotPairOrigin):
             base = self._snapshots.tree(project, origin.base, _TREE_ENTRIES)
             head = self._snapshots.tree(project, origin.head, _TREE_ENTRIES)
             return self._local(
-                "snapshots", origin.model_dump(mode="json"), base, head, limits, "local",
+                "snapshots",
+                origin.model_dump(mode="json"),
+                base,
+                head,
+                limits,
+                "local",
                 producers,
                 lambda path, size: self._snapshots.read(project, origin.base, path, size),
                 lambda path, size: self._snapshots.read(project, origin.head, path, size),
@@ -385,11 +429,15 @@ class ReviewService:
             builds = self._builds
             base, head = builds.sealed(project, origin.run, origin.checkpoint)
             return self._local(
-                "build", origin.model_dump(mode="json"), base, head, limits, "build",
+                "build",
+                origin.model_dump(mode="json"),
+                base,
+                head,
+                limits,
+                "build",
                 producers,
                 lambda path, size: builds.read(project, origin.run, base.identifier, path, size),
-                lambda path, size: builds.read(project, origin.run, origin.checkpoint, path,
-                                               size),
+                lambda path, size: builds.read(project, origin.run, origin.checkpoint, path, size),
             )
         if isinstance(origin, PatchOrigin):
             return self._patch(project, origin, limits, producers)
@@ -397,8 +445,14 @@ class ReviewService:
         return self._pull_request(project, origin, pr, limits, producers, language)
 
     def _local(
-        self, kind: str, payload: Json, base: SideTree, head: SideTree, limits: ReviewLimits,
-        source: Literal["local", "patch", "build"], producers: Mapping[str, str],
+        self,
+        kind: str,
+        payload: Json,
+        base: SideTree,
+        head: SideTree,
+        limits: ReviewLimits,
+        source: Literal["local", "patch", "build"],
+        producers: Mapping[str, str],
         base_reader: Callable[[str, int], SourceBytes],
         head_reader: Callable[[str, int], SourceBytes],
     ) -> Intake:
@@ -413,14 +467,29 @@ class ReviewService:
         if not base.complete or not head.complete:
             gaps.append("LOCAL_INVENTORY_INCOMPLETE")
         comparison = freeze(
-            kind, payload, side_ref(base), side_ref(head), manifest=manifest,
-            pull_request=None, producers=producers, gaps=gaps,
+            kind,
+            payload,
+            side_ref(base),
+            side_ref(head),
+            manifest=manifest,
+            pull_request=None,
+            producers=producers,
+            gaps=gaps,
         )
-        return Intake(comparison, rows, base, head, renames, base_reader, head_reader,
-                      unknown_paths=not complete)
+        return Intake(
+            comparison,
+            rows,
+            base,
+            head,
+            renames,
+            base_reader,
+            head_reader,
+            unknown_paths=not complete,
+        )
 
-    def _patch(self, project: UUID, origin: PatchOrigin, limits: ReviewLimits,
-               producers: Mapping[str, str]) -> Intake:
+    def _patch(
+        self, project: UUID, origin: PatchOrigin, limits: ReviewLimits, producers: Mapping[str, str]
+    ) -> Intake:
         """The unchanged Stage 16 authority parses and applies the patch (eight files, 256 KiB,
         same-path hunks). A larger or structural change needs a pair of inventories."""
         base = self._snapshots.tree(project, origin.base, _TREE_ENTRIES)
@@ -448,14 +517,19 @@ class ReviewService:
                 raise review_error("invalid", "REVIEW_PATCH_POSTIMAGE_LIMIT")
             overlay[item.locator] = value
             entries[item.locator] = TreeEntry(
-                path=item.locator, fingerprint=hashlib.sha256(value).hexdigest(),
-                mode=entry.mode, size=len(value), content="text",
+                path=item.locator,
+                fingerprint=hashlib.sha256(value).hexdigest(),
+                mode=entry.mode,
+                size=len(value),
+                content="text",
             )
         patch_digest = hashlib.sha256(origin.patch.encode()).hexdigest()
         head = SideTree(
             authority="patch_overlay",
             identifier="patch:" + review_digest([base.identifier, patch_digest])[:32],
-            entries=entries, complete=base.complete, gaps=base.gaps,
+            entries=entries,
+            complete=base.complete,
+            gaps=base.gaps,
         )
 
         def head_reader(path: str, size: int) -> SourceBytes:
@@ -468,27 +542,47 @@ class ReviewService:
 
         payload = {"kind": "patch", "base": str(origin.base), "patch_digest": patch_digest}
         return self._local(
-            "patch", payload, base, head, limits, "patch", producers,
+            "patch",
+            payload,
+            base,
+            head,
+            limits,
+            "patch",
+            producers,
             lambda path, size: self._snapshots.read(project, origin.base, path, size),
             head_reader,
         )
 
     def _pull_request(
-        self, project: UUID, origin: PullRequestOrigin, pr: _PullRequestInput,
-        limits: ReviewLimits, producers: Mapping[str, str],
+        self,
+        project: UUID,
+        origin: PullRequestOrigin,
+        pr: _PullRequestInput,
+        limits: ReviewLimits,
+        producers: Mapping[str, str],
         language: Callable[[str], str | None],
     ) -> Intake:
         """Provider lists guide selection only. A side becomes authoritative only through a
         clean admitted snapshot recording the exact observed commit."""
         binding = pull_request_binding(
-            pr.observation, pr.pages, origin.connection, origin.pull_number, pr.resource,
+            pr.observation,
+            pr.pages,
+            origin.connection,
+            origin.pull_number,
+            pr.resource,
             producers["parser"],
         )
         remote, blobs = remote_rows(pr.pages, language)
-        base = (self._snapshots.tree(project, origin.base_snapshot, _TREE_ENTRIES)
-                if origin.base_snapshot else None)
-        head = (self._snapshots.tree(project, origin.head_snapshot, _TREE_ENTRIES)
-                if origin.head_snapshot else None)
+        base = (
+            self._snapshots.tree(project, origin.base_snapshot, _TREE_ENTRIES)
+            if origin.base_snapshot
+            else None
+        )
+        head = (
+            self._snapshots.tree(project, origin.head_snapshot, _TREE_ENTRIES)
+            if origin.head_snapshot
+            else None
+        )
         base_ok, base_gaps = reconcile_side(base, binding.base_tip, "BASE")
         head_ok, head_gaps = reconcile_side(head, binding.head_commit, "HEAD")
         gaps = [*binding.gaps, *base_gaps, *head_gaps]
@@ -513,35 +607,52 @@ class ReviewService:
             for row in remote:
                 entry = head.entries.get(row.path)
                 usable = (
-                    row.change != "removed" and entry is not None and entry.fingerprint
-                    and row.status == row.change and row.language is not None
+                    row.change != "removed"
+                    and entry is not None
+                    and entry.fingerprint
+                    and row.status == row.change
+                    and row.language is not None
                     and (entry.size or 0) <= limits.file_bytes
                 )
-                rows.append(row.model_copy(update={
-                    "eligibility": "eligible", "proof_coverage": "unassessed",
-                    "after_fingerprint": entry.fingerprint, "source": "local",
-                    "gap_reason": "BASELINE_REMOTE_ONLY",
-                }) if usable and entry is not None else row)
-            base_ref = side_ref(None, authority="remote_observation", commit=binding.base_tip,
-                                gaps=base_gaps)
+                rows.append(
+                    row.model_copy(
+                        update={
+                            "eligibility": "eligible",
+                            "proof_coverage": "unassessed",
+                            "after_fingerprint": entry.fingerprint,
+                            "source": "local",
+                            "gap_reason": "BASELINE_REMOTE_ONLY",
+                        }
+                    )
+                    if usable and entry is not None
+                    else row
+                )
+            base_ref = side_ref(
+                None, authority="remote_observation", commit=binding.base_tip, gaps=base_gaps
+            )
             head_ref = side_ref(head)
             assert origin.head_snapshot is not None
             head_reader = self._snapshot_reader(project, origin.head_snapshot)
             local_complete = False
         else:
             rows = remote
-            base_ref = side_ref(None, authority="remote_observation", commit=binding.base_tip,
-                                gaps=base_gaps)
-            head_ref = side_ref(None, authority="remote_observation",
-                                commit=binding.head_commit, gaps=head_gaps)
+            base_ref = side_ref(
+                None, authority="remote_observation", commit=binding.base_tip, gaps=base_gaps
+            )
+            head_ref = side_ref(
+                None, authority="remote_observation", commit=binding.head_commit, gaps=head_gaps
+            )
             local_complete = False
         listed_complete = (
-            not binding.truncated and binding.observed_total is not None
+            not binding.truncated
+            and binding.observed_total is not None
             and binding.listed == binding.observed_total
         )
         manifest: ManifestCompleteness = (
-            "truncated" if binding.truncated
-            else "complete" if listed_complete and (local_complete or not (base_ok and head_ok))
+            "truncated"
+            if binding.truncated
+            else "complete"
+            if listed_complete and (local_complete or not (base_ok and head_ok))
             else "partial"
         )
         payload = origin.model_dump(mode="json") | {
@@ -549,19 +660,29 @@ class ReviewService:
             "connection_revision": pr.connection_revision,
         }
         comparison = freeze(
-            "github_pr", payload, base_ref, head_ref, manifest=manifest, pull_request=binding,
-            producers={**producers, "github": binding.producer}, gaps=gaps,
+            "github_pr",
+            payload,
+            base_ref,
+            head_ref,
+            manifest=manifest,
+            pull_request=binding,
+            producers={**producers, "github": binding.producer},
+            gaps=gaps,
         )
         return Intake(
-            comparison, rows, base if base_ok else None, head if head_ok else None, renames,
-            base_reader, head_reader, provider_blobs=blobs,
+            comparison,
+            rows,
+            base if base_ok else None,
+            head if head_ok else None,
+            renames,
+            base_reader,
+            head_reader,
+            provider_blobs=blobs,
             unknown_paths=binding.truncated or binding.observed_total is None,
             observed_total=binding.observed_total,
         )
 
-    def _snapshot_reader(self, project: UUID, snapshot: UUID) -> (
-        Callable[[str, int], SourceBytes]
-    ):
+    def _snapshot_reader(self, project: UUID, snapshot: UUID) -> Callable[[str, int], SourceBytes]:
         def read(path: str, size: int) -> SourceBytes:
             return self._snapshots.read(project, snapshot, path, size)
 
@@ -569,8 +690,14 @@ class ReviewService:
 
     # ------------------------------------------------------------------ analysis
 
-    def _read(self, reader: Callable[[str, int], SourceBytes], path: str,
-              expected: str | None, limits: ReviewLimits, analysis: _Analysis) -> bytes:
+    def _read(
+        self,
+        reader: Callable[[str, int], SourceBytes],
+        path: str,
+        expected: str | None,
+        limits: ReviewLimits,
+        analysis: _Analysis,
+    ) -> bytes:
         usage = analysis.usage
         if usage.bytes_read >= limits.evidence_bytes:
             analysis.caps.add("REVIEW_EVIDENCE_BYTES_CAP")
@@ -578,19 +705,27 @@ class ReviewService:
         result = reader(path, limits.file_bytes)
         data = result.data
         if hashlib.sha256(data).hexdigest() != result.fingerprint or (
-            expected is not None and not expected.startswith("git:")
+            expected is not None
+            and not expected.startswith("git:")
             and expected != result.fingerprint
         ):
             raise review_error("stale_authority", "REVIEW_SOURCE_FINGERPRINT_MISMATCH")
-        analysis.usage = usage.model_copy(update={
-            "bytes_read": usage.bytes_read + len(data),
-            "evidence_bytes": usage.evidence_bytes + len(data),
-        })
+        analysis.usage = usage.model_copy(
+            update={
+                "bytes_read": usage.bytes_read + len(data),
+                "evidence_bytes": usage.evidence_bytes + len(data),
+            }
+        )
         return data
 
     def _analyze(
-        self, project: UUID, origin: Origin, pr: _PullRequestInput | None, mode: MatcherMode,
-        limits: ReviewLimits, cursor: str | None,
+        self,
+        project: UUID,
+        origin: Origin,
+        pr: _PullRequestInput | None,
+        mode: MatcherMode,
+        limits: ReviewLimits,
+        cursor: str | None,
     ) -> _Analysis:
         intake = self._intake(project, origin, pr, limits)
         comparison = intake.comparison
@@ -613,8 +748,12 @@ class ReviewService:
         base_facts = dict(analysis.base_files)
         head_facts = dict(analysis.head_files)
         result = match(
-            base_facts, head_facts, mode=mode, renames=intake.renames,
-            candidate_limit=limits.candidates, comparison_limit=limits.comparisons,
+            base_facts,
+            head_facts,
+            mode=mode,
+            renames=intake.renames,
+            candidate_limit=limits.candidates,
+            comparison_limit=limits.comparisons,
         )
         analysis.matches = result
         if result.capped:
@@ -626,31 +765,41 @@ class ReviewService:
         changed_base = frozenset(
             (row.previous_path or row.path) for row in rows if row.change != "added"
         )
-        base_seeds = [key for key in base_graph.declarations
-                      if result.kinds.get(key, "removed") not in _STABLE]
-        head_seeds = [key for key in head_graph.declarations
-                      if result.kinds.get(key, "added") not in _STABLE]
+        base_seeds = [
+            key
+            for key in base_graph.declarations
+            if result.kinds.get(key, "removed") not in _STABLE
+        ]
+        head_seeds = [
+            key for key in head_graph.declarations if result.kinds.get(key, "added") not in _STABLE
+        ]
         stable = {key for key, kind in result.kinds.items() if kind in _STABLE}
         base_traversal = traverse(
-            base_graph, base_seeds,
-            stable | {path for path in base_facts if path not in changed_base}, limits,
+            base_graph,
+            base_seeds,
+            stable | {path for path in base_facts if path not in changed_base},
+            limits,
         )
         head_traversal = traverse(
-            head_graph, head_seeds,
-            stable | {path for path in head_facts if path not in changed_head}, limits,
+            head_graph,
+            head_seeds,
+            stable | {path for path in head_facts if path not in changed_head},
+            limits,
         )
         analysis.caps |= base_traversal.caps | head_traversal.caps
-        analysis.usage = analysis.usage.model_copy(update={
-            "comparisons": result.comparisons,
-            "graph_nodes": base_traversal.nodes + head_traversal.nodes,
-            "graph_edges": base_traversal.edges + head_traversal.edges,
-        })
-        tests = affected_tests(
-            head_graph, set(changed_head & set(head_facts)), set(head_seeds)
+        analysis.usage = analysis.usage.model_copy(
+            update={
+                "comparisons": result.comparisons,
+                "graph_nodes": base_traversal.nodes + head_traversal.nodes,
+                "graph_edges": base_traversal.edges + head_traversal.edges,
+            }
         )
+        tests = affected_tests(head_graph, set(changed_head & set(head_facts)), set(head_seeds))
         eligible = [row for row in rows if row.eligibility == "eligible"]
         analyzed_all = (
-            offset == 0 and following is None and not analysis.caps
+            offset == 0
+            and following is None
+            and not analysis.caps
             and len(analysis.analyzed) == len(eligible)
         )
         analysis.impact = summarize(base_traversal, head_traversal, tests, analyzed_all)
@@ -660,14 +809,25 @@ class ReviewService:
         analysis.paired = paired
         notes: tuple[DecisionNote, ...] = ()
         if self._memory is not None:
-            notes = tuple(self._memory.notes(
-                project, sorted(changed_head | changed_base)[:64], self._clock.now()
-            ))
+            notes = tuple(
+                self._memory.notes(
+                    project, sorted(changed_head | changed_base)[:64], self._clock.now()
+                )
+            )
         facts = ReviewFacts(
-            project=str(project), comparison=comparison, base=base_facts, head=head_facts,
-            matches=result, base_graph=base_graph, head_graph=head_graph,
-            base_traversal=base_traversal, head_traversal=head_traversal,
-            rule_set=analysis.rule_set, paired=paired, notes=notes, limits=limits,
+            project=str(project),
+            comparison=comparison,
+            base=base_facts,
+            head=head_facts,
+            matches=result,
+            base_graph=base_graph,
+            head_graph=head_graph,
+            base_traversal=base_traversal,
+            head_traversal=head_traversal,
+            rule_set=analysis.rule_set,
+            paired=paired,
+            notes=notes,
+            limits=limits,
             changed_paths=changed_head,
             base_paths=frozenset(intake.base.entries) if intake.base else frozenset(),
         )
@@ -675,8 +835,9 @@ class ReviewService:
         analysis.report = run_detectors(facts, intake.renames)
         return analysis
 
-    def _parse_slice(self, analysis: _Analysis, chosen: Sequence[PathRow],
-                     limits: ReviewLimits) -> None:
+    def _parse_slice(
+        self, analysis: _Analysis, chosen: Sequence[PathRow], limits: ReviewLimits
+    ) -> None:
         intake = analysis.intake
         updated: dict[int, PathRow] = {}
         for index, row in enumerate(chosen):
@@ -688,14 +849,16 @@ class ReviewService:
             try:
                 if row.change != "added" and intake.base_reader is not None:
                     source = row.previous_path or row.path
-                    data = self._read(intake.base_reader, source, row.before_fingerprint,
-                                      limits, analysis)
+                    data = self._read(
+                        intake.base_reader, source, row.before_fingerprint, limits, analysis
+                    )
                     facts = self._parser.parse("base", source, data, row.before_mode)
                     analysis.base_files[source] = facts
                     statuses.append(facts.status)
                 if row.change != "removed" and intake.head_reader is not None:
-                    data = self._read(intake.head_reader, row.path, row.after_fingerprint,
-                                      limits, analysis)
+                    data = self._read(
+                        intake.head_reader, row.path, row.after_fingerprint, limits, analysis
+                    )
                     blob = intake.provider_blobs.get(row.path)
                     if blob is not None and git_blob_sha(data) != blob:
                         gap = "PROVIDER_BLOB_MISMATCH"
@@ -709,9 +872,9 @@ class ReviewService:
                     break
                 gap = error.code[:80]
                 statuses.append("failed")
-            analysis.usage = analysis.usage.model_copy(update={
-                "files_parsed": analysis.usage.files_parsed + len(statuses)
-            })
+            analysis.usage = analysis.usage.model_copy(
+                update={"files_parsed": analysis.usage.files_parsed + len(statuses)}
+            )
             if not statuses:
                 parse_status = "not_attempted"
             elif "failed" in statuses:
@@ -722,16 +885,18 @@ class ReviewService:
                 parse_status = "partial"
             else:
                 parse_status = "parsed"
-            coverage = {"parsed": "analyzed", "partial": "partial"}.get(parse_status,
-                                                                        "unassessed")
+            coverage = {"parsed": "analyzed", "partial": "partial"}.get(parse_status, "unassessed")
             if coverage == "analyzed" and gap is None:
                 analysis.analyzed.append(row.path)
             elif coverage == "analyzed":
                 coverage = "partial"
-            updated[row.ordinal] = row.model_copy(update={
-                "parse_status": parse_status, "proof_coverage": coverage,
-                "gap_reason": gap or row.gap_reason if coverage != "analyzed" else None,
-            })
+            updated[row.ordinal] = row.model_copy(
+                update={
+                    "parse_status": parse_status,
+                    "proof_coverage": coverage,
+                    "gap_reason": gap or row.gap_reason if coverage != "analyzed" else None,
+                }
+            )
         analysis.rows = [updated.get(row.ordinal, row) for row in analysis.rows]
 
     def _parse_context(self, analysis: _Analysis, limits: ReviewLimits) -> None:
@@ -748,8 +913,14 @@ class ReviewService:
         exclude = {row.path for row in analysis.rows} | {
             row.previous_path for row in analysis.rows if row.previous_path
         }
-        for path in context_paths(head, changed, budget, self._parser.language,
-                                  limits.file_bytes, {item for item in exclude if item}):
+        for path in context_paths(
+            head,
+            changed,
+            budget,
+            self._parser.language,
+            limits.file_bytes,
+            {item for item in exclude if item},
+        ):
             if "REVIEW_EVIDENCE_BYTES_CAP" in analysis.caps:
                 return
             entry = head.entries[path]
@@ -765,9 +936,17 @@ class ReviewService:
     # ------------------------------------------------------------------ settle
 
     def _settle_review(
-        self, project: UUID, actor: Actor, request_id: UUID, origin: Origin,
-        series: str | None, mode: MatcherMode, limits: ReviewLimits, analysis: _Analysis,
-        drafts: list[FindingDraft], model_state: Literal["off", "not_configured", "validated"],
+        self,
+        project: UUID,
+        actor: Actor,
+        request_id: UUID,
+        origin: Origin,
+        series: str | None,
+        mode: MatcherMode,
+        limits: ReviewLimits,
+        analysis: _Analysis,
+        drafts: list[FindingDraft],
+        model_state: Literal["off", "not_configured", "validated"],
     ) -> ReviewRun:
         at = self._clock.now()
         review = uuid4()
@@ -779,39 +958,74 @@ class ReviewService:
             row.previous_path or row.path for row in analysis.rows if row.change == "removed"
         }
         findings, history = carry_history(
-            review, findings, previous, previous_findings, analysis.report.evaluated,
-            set(analysis.analyzed), removed,
+            review,
+            findings,
+            previous,
+            previous_findings,
+            analysis.report.evaluated,
+            set(analysis.analyzed),
+            removed,
         )
         coverage = self._coverage(analysis, comparison)
         active = self._store.active_policy(project)
         exceptions = self._store.exceptions(project, active.id) if active else []
         recommendation = evaluate(
-            findings, coverage, comparison, analysis.report.evaluated, active, exceptions, at,
+            findings,
+            coverage,
+            comparison,
+            analysis.report.evaluated,
+            active,
+            exceptions,
+            at,
             paired_evidence=bool(analysis.paired),
         )
         declarations = self._declarations(analysis)
         state: RunState = (
-            "metadata_only" if comparison.metadata_only
-            else "completed" if coverage.complete else "partial"
+            "metadata_only"
+            if comparison.metadata_only
+            else "completed"
+            if coverage.complete
+            else "partial"
         )
         rule_set = analysis.rule_set
         counts = self._counts(analysis, findings, recommendation, declarations)
         run = ReviewRun(
-            id=review, project=project, request_id=request_id, origin=comparison.origin,
-            series=series, previous_review=previous.id if previous else None,
-            comparison=comparison, state=state, matcher_mode=mode, limits=limits,
-            usage=analysis.usage, coverage=coverage, impact=analysis.impact,
-            recommendation=recommendation, counts=counts,
-            cache_key=review_digest({
-                "comparison": comparison.digest, "offset": analysis.offset, "mode": mode,
-                "limits": limits.model_dump(mode="json"), "parser": self._parser.producer,
-                "rules": rule_set.digest if rule_set else None,
-                "policy": active.digest if active else None,
-                "model_pass": model_state,
-            }, domain="review-cache.v1"),
+            id=review,
+            project=project,
+            request_id=request_id,
+            origin=comparison.origin,
+            series=series,
+            previous_review=previous.id if previous else None,
+            comparison=comparison,
+            state=state,
+            matcher_mode=mode,
+            limits=limits,
+            usage=analysis.usage,
+            coverage=coverage,
+            impact=analysis.impact,
+            recommendation=recommendation,
+            counts=counts,
+            cache_key=review_digest(
+                {
+                    "comparison": comparison.digest,
+                    "offset": analysis.offset,
+                    "mode": mode,
+                    "limits": limits.model_dump(mode="json"),
+                    "parser": self._parser.producer,
+                    "rules": rule_set.digest if rule_set else None,
+                    "policy": active.digest if active else None,
+                    "model_pass": model_state,
+                },
+                domain="review-cache.v1",
+            ),
             model_pass=model_state,
-            rule_set={"version": rule_set.version, "digest": rule_set.digest,
-                      "contract": rule_set.contract} if rule_set else {},
+            rule_set={
+                "version": rule_set.version,
+                "digest": rule_set.digest,
+                "contract": rule_set.contract,
+            }
+            if rule_set
+            else {},
             evaluated=dict(analysis.report.evaluated),
             paired_evidence=bool(analysis.paired),
             analyzed_paths=tuple(analysis.analyzed[:128]),
@@ -819,14 +1033,30 @@ class ReviewService:
             created_at=at,
         )
         audit = self._event(
-            project, actor, "review.create", "review", review, "recorded", "REVIEW_RECORDED",
-            {"comparison_digest": comparison.digest, "origin": comparison.origin,
-             "state": state, "outcome": recommendation.outcome,
-             "findings": len(findings), "paths": len(analysis.rows),
-             "policy_digest": active.digest if active else None},
+            project,
+            actor,
+            "review.create",
+            "review",
+            review,
+            "recorded",
+            "REVIEW_RECORDED",
+            {
+                "comparison_digest": comparison.digest,
+                "origin": comparison.origin,
+                "state": state,
+                "outcome": recommendation.outcome,
+                "findings": len(findings),
+                "paths": len(analysis.rows),
+                "policy_digest": active.digest if active else None,
+            },
         )
         return self._store.insert_review(
-            run, analysis.rows, declarations, analysis.matches.matches, findings, history,
+            run,
+            analysis.rows,
+            declarations,
+            analysis.matches.matches,
+            findings,
+            history,
             audit,
         )
 
@@ -841,20 +1071,28 @@ class ReviewService:
             ratio = 0.0 if comparison.metadata_only else 1.0
         paired = analysis.paired
         execution: ExecutionCoverage = (
-            "none" if not paired
-            else "observed" if all(item.comparable for item in paired) else "partial"
+            "none"
+            if not paired
+            else "observed"
+            if all(item.comparable for item in paired)
+            else "partial"
         )
         following = analysis.following
         return Coverage(
-            manifest=comparison.manifest, listed_paths=len(rows),
+            manifest=comparison.manifest,
+            listed_paths=len(rows),
             observed_total=analysis.intake.observed_total,
             unknown_paths=analysis.intake.unknown_paths or comparison.manifest != "complete",
-            eligible=eligible, analyzed=analyzed, semantic_ratio=round(ratio, 6),
+            eligible=eligible,
+            analyzed=analyzed,
+            semantic_ratio=round(ratio, 6),
             impact=analysis.impact.coverage if analysis.facts is not None else "none",
-            impact_frontier=len(analysis.impact.frontier), execution=execution,
+            impact_frontier=len(analysis.impact.frontier),
+            execution=execution,
             slice_offset=analysis.offset,
             continuation=encode_cursor(comparison.digest, following)
-            if following is not None else None,
+            if following is not None
+            else None,
             caps_reached=tuple(sorted(analysis.caps)),
         )
 
@@ -870,10 +1108,12 @@ class ReviewService:
         return list(seen.values())
 
     @staticmethod
-    def _counts(analysis: _Analysis, findings: Sequence[Finding],
-                recommendation: Recommendation, declarations: Sequence[Declaration]) -> (
-        dict[str, int]
-    ):
+    def _counts(
+        analysis: _Analysis,
+        findings: Sequence[Finding],
+        recommendation: Recommendation,
+        declarations: Sequence[Declaration],
+    ) -> dict[str, int]:
         counts: Counter[str] = Counter()
         counts["paths"] = len(analysis.rows)
         counts["eligible"] = sum(1 for row in analysis.rows if row.eligibility == "eligible")
@@ -910,8 +1150,9 @@ class ReviewService:
         self._enabled()
         return await self._db(self._store.reviews, project, cursor, limit)
 
-    async def paths(self, project: UUID, review: UUID, after: int, limit: int,
-                    status: str | None) -> Json:
+    async def paths(
+        self, project: UUID, review: UUID, after: int, limit: int, status: str | None
+    ) -> Json:
         self._enabled()
         await self._db(self._store.review, project, review)
         rows = await self._db(self._store.paths, project, review, after, limit, status)
@@ -920,8 +1161,9 @@ class ReviewService:
             "after": rows[-1].ordinal if len(rows) >= limit else None,
         }
 
-    async def declarations(self, project: UUID, review: UUID, after: str, limit: int,
-                           side: str | None) -> Json:
+    async def declarations(
+        self, project: UUID, review: UUID, after: str, limit: int, side: str | None
+    ) -> Json:
         self._enabled()
         await self._db(self._store.review, project, review)
         rows = await self._db(self._store.declarations, project, review, after, limit, side)
@@ -930,8 +1172,9 @@ class ReviewService:
             "after": rows[-1].key if len(rows) >= limit else None,
         }
 
-    async def matches(self, project: UUID, review: UUID, after: int, limit: int,
-                      kind: str | None) -> Json:
+    async def matches(
+        self, project: UUID, review: UUID, after: int, limit: int, kind: str | None
+    ) -> Json:
         self._enabled()
         await self._db(self._store.review, project, review)
         rows = await self._db(self._store.matches, project, review, after, limit, kind)
@@ -951,27 +1194,33 @@ class ReviewService:
             if item.evidence_class == "unsupported" and not include_unsupported:
                 continue
             decision = decisions.get(item.id)
-            rows.append(item.model_dump(mode="json") | {
-                "decision": decision.model_dump(mode="json") if decision else None,
-            })
+            rows.append(
+                item.model_dump(mode="json")
+                | {
+                    "decision": decision.model_dump(mode="json") if decision else None,
+                }
+            )
         return {"items": rows, "recommendation": run.recommendation.model_dump(mode="json")}
 
     async def finding(self, project: UUID, finding: UUID) -> Json:
         self._enabled()
         item = await self._db(self._store.finding, project, finding)
         run = await self._db(self._store.review, project, item.review)
-        decision = next((entry for entry in run.recommendation.decisions
-                         if entry.finding == item.id), None)
-        occurrences = await self._db(
-            self._store.cause_history, project, item.cause_fingerprint, 20
+        decision = next(
+            (entry for entry in run.recommendation.decisions if entry.finding == item.id), None
         )
+        occurrences = await self._db(self._store.cause_history, project, item.cause_fingerprint, 20)
         data: Json = item.model_dump(mode="json")
         return data | {
             "decision": decision.model_dump(mode="json") if decision else None,
             "occurrences": [
-                {"finding": str(entry.id), "review": str(entry.review),
-                 "evidence_class": entry.evidence_class, "history": entry.history,
-                 "created_at": entry.created_at.isoformat()}
+                {
+                    "finding": str(entry.id),
+                    "review": str(entry.review),
+                    "evidence_class": entry.evidence_class,
+                    "history": entry.history,
+                    "created_at": entry.created_at.isoformat(),
+                }
                 for entry in occurrences
             ],
         }
@@ -983,14 +1232,21 @@ class ReviewService:
     # ================================================================== policies
 
     async def propose_policy(
-        self, project: UUID, actor: Actor, request_id: UUID, body: Json,
+        self,
+        project: UUID,
+        actor: Actor,
+        request_id: UUID,
+        body: Json,
         effective_at: datetime | None,
     ) -> Json:
         """Propose an immutable ``review-policy.v1`` revision. Unknown rules, inconsistent
         thresholds and attempts to bypass proof or approval are rejected."""
         self._enabled()
-        content = {"body": body, "effective_at": effective_at.isoformat() if effective_at
-                   else None, "session": actor.session_digest}
+        content = {
+            "body": body,
+            "effective_at": effective_at.isoformat() if effective_at else None,
+            "session": actor.session_digest,
+        }
 
         async def compute() -> Json:
             try:
@@ -999,16 +1255,28 @@ class ReviewService:
                 effective = effective_at or at
                 revision = await self._db(self._store.next_policy_revision, project)
                 policy = ReviewPolicy(
-                    id=uuid4(), project=project, revision=revision, author=actor.name,
-                    auth_channel=actor.channel if actor.channel in {
-                        "terminal", "paired_browser"} else "terminal",
-                    effective_at=effective, body=parsed,
+                    id=uuid4(),
+                    project=project,
+                    revision=revision,
+                    author=actor.name,
+                    auth_channel=actor.channel
+                    if actor.channel in {"terminal", "paired_browser"}
+                    else "terminal",
+                    effective_at=effective,
+                    body=parsed,
                     digest=policy_digest(project, revision, actor.name, effective, parsed),
                     created_at=at,
                 )
-                audit = self._event(project, actor, "policy.propose", "policy", policy.id,
-                                    "recorded", "REVIEW_POLICY_PROPOSED",
-                                    {"revision": revision, "digest": policy.digest})
+                audit = self._event(
+                    project,
+                    actor,
+                    "policy.propose",
+                    "policy",
+                    policy.id,
+                    "recorded",
+                    "REVIEW_POLICY_PROPOSED",
+                    {"revision": revision, "digest": policy.digest},
+                )
                 stored = await self._db(self._store.insert_policy, policy, audit)
             except ExternalError as error:
                 await self._deny(project, actor, "policy.propose", "policy", None, error)
@@ -1040,23 +1308,33 @@ class ReviewService:
         self._enabled()
         candidate = await self._db(self._store.policy, project, policy)
         active = await self._db(self._store.active_policy, project)
-        exceptions = await self._db(self._store.exceptions, project,
-                                    active.id if active else None) if active else []
-        runs = await self._db(self._store.recent_reviews, project,
-                              max(1, min(limit, _PREVIEW_EXAMPLES)))
-        examples = [(run, await self._db(self._store.findings, project, run.id))
-                    for run in runs]
+        exceptions = (
+            await self._db(self._store.exceptions, project, active.id if active else None)
+            if active
+            else []
+        )
+        runs = await self._db(
+            self._store.recent_reviews, project, max(1, min(limit, _PREVIEW_EXAMPLES))
+        )
+        examples = [(run, await self._db(self._store.findings, project, run.id)) for run in runs]
         rows = preview(candidate.body, examples, active, exceptions, self._clock.now())
         return {
-            "policy": str(candidate.id), "revision": candidate.revision,
-            "digest": candidate.digest, "state": candidate.state,
+            "policy": str(candidate.id),
+            "revision": candidate.revision,
+            "digest": candidate.digest,
+            "state": candidate.state,
             "active": str(active.id) if active else None,
             "examples": rows,
             "note": "Preview only. Historical verdicts are not modified.",
         }
 
     async def activate_policy(
-        self, project: UUID, actor: Actor, policy: UUID, request_id: UUID, digest_value: str,
+        self,
+        project: UUID,
+        actor: Actor,
+        policy: UUID,
+        request_id: UUID,
+        digest_value: str,
         expected_revision: int,
     ) -> Json:
         """Terminal-only activation of the exact displayed digest."""
@@ -1071,33 +1349,53 @@ class ReviewService:
                 at = self._clock.now()
                 if current.effective_at > at:
                     raise review_error("invalid", "REVIEW_POLICY_NOT_YET_EFFECTIVE")
-                audit = self._event(project, actor, "policy.activate", "policy", policy,
-                                    "allowed", "REVIEW_POLICY_ACTIVATED",
-                                    {"revision": current.revision, "digest": current.digest})
-                activated = await self._db(self._store.activate_policy, project, policy,
-                                           expected_revision, at, audit)
+                audit = self._event(
+                    project,
+                    actor,
+                    "policy.activate",
+                    "policy",
+                    policy,
+                    "allowed",
+                    "REVIEW_POLICY_ACTIVATED",
+                    {"revision": current.revision, "digest": current.digest},
+                )
+                activated = await self._db(
+                    self._store.activate_policy, project, policy, expected_revision, at, audit
+                )
             except ExternalError as error:
                 await self._deny(project, actor, "policy.activate", "policy", policy, error)
                 raise
             return self._policy_view(activated)
 
         return await self._idempotent(
-            project, request_id, "policy.activate",
-            [str(policy), digest_value, expected_revision, actor.session_digest], compute,
+            project,
+            request_id,
+            "policy.activate",
+            [str(policy), digest_value, expected_revision, actor.session_digest],
+            compute,
         )
 
     # ================================================================== exceptions
 
     async def propose_exception(
-        self, project: UUID, actor: Actor, request_id: UUID, finding: UUID, reason: str,
+        self,
+        project: UUID,
+        actor: Actor,
+        request_id: UUID,
+        finding: UUID,
+        reason: str,
         expires_at: datetime,
     ) -> Json:
         """Propose a scoped exception for one cause under the active policy revision. It never
         overrides disclosure or safety constraints and never transfers across an uncertain
         match. Only the terminal operator can approve it."""
         self._enabled()
-        content = {"finding": str(finding), "reason": reason,
-                   "expires_at": expires_at.isoformat(), "session": actor.session_digest}
+        content = {
+            "finding": str(finding),
+            "reason": reason,
+            "expires_at": expires_at.isoformat(),
+            "session": actor.session_digest,
+        }
 
         async def compute() -> Json:
             try:
@@ -1120,18 +1418,40 @@ class ReviewService:
                 if expires <= at or expires > at + timedelta(days=rules.max_days):
                     raise review_error("invalid", "REVIEW_EXCEPTION_EXPIRY_INVALID")
                 exception = ReviewException(
-                    id=uuid4(), project=project, owner=actor.name, reason=reason,
-                    cause_fingerprint=item.cause_fingerprint, rule=item.rule,
-                    policy=active.id, policy_revision=active.revision, expires_at=expires,
-                    digest=exception_digest(project, actor.name, reason, item.cause_fingerprint,
-                                            item.rule, active.id, active.revision, expires),
+                    id=uuid4(),
+                    project=project,
+                    owner=actor.name,
+                    reason=reason,
+                    cause_fingerprint=item.cause_fingerprint,
+                    rule=item.rule,
+                    policy=active.id,
+                    policy_revision=active.revision,
+                    expires_at=expires,
+                    digest=exception_digest(
+                        project,
+                        actor.name,
+                        reason,
+                        item.cause_fingerprint,
+                        item.rule,
+                        active.id,
+                        active.revision,
+                        expires,
+                    ),
                     created_at=at,
                 )
                 audit = self._event(
-                    project, actor, "exception.propose", "exception", exception.id,
-                    "recorded", "REVIEW_EXCEPTION_PROPOSED",
-                    {"digest": exception.digest, "policy_revision": active.revision,
-                     "cause_fingerprint": item.cause_fingerprint},
+                    project,
+                    actor,
+                    "exception.propose",
+                    "exception",
+                    exception.id,
+                    "recorded",
+                    "REVIEW_EXCEPTION_PROPOSED",
+                    {
+                        "digest": exception.digest,
+                        "policy_revision": active.revision,
+                        "cause_fingerprint": item.cause_fingerprint,
+                    },
                 )
                 stored = await self._db(self._store.insert_exception, exception, audit)
             except ExternalError as error:
@@ -1140,21 +1460,26 @@ class ReviewService:
             view: Json = stored.model_dump(mode="json")
             return view
 
-        return await self._idempotent(
-            project, request_id, "exception.propose", content, compute
-        )
+        return await self._idempotent(project, request_id, "exception.propose", content, compute)
 
     async def exceptions(self, project: UUID, policy: UUID | None) -> Json:
         self._enabled()
         items = await self._db(self._store.exceptions, project, policy)
         at = self._clock.now()
-        return {"items": [
-            item.model_dump(mode="json") | {"in_force": item.active_at(at)} for item in items
-        ]}
+        return {
+            "items": [
+                item.model_dump(mode="json") | {"in_force": item.active_at(at)} for item in items
+            ]
+        }
 
     async def activate_exception(
-        self, project: UUID, actor: Actor, exception: UUID, request_id: UUID,
-        digest_value: str, expected_revision: int,
+        self,
+        project: UUID,
+        actor: Actor,
+        exception: UUID,
+        request_id: UUID,
+        digest_value: str,
+        expected_revision: int,
     ) -> Json:
         """Terminal-only approval for the exact displayed digest, under the still-active policy
         revision it names."""
@@ -1167,34 +1492,53 @@ class ReviewService:
                 if current.digest != digest_value:
                     raise review_error("stale_authority", "REVIEW_EXCEPTION_DIGEST_MISMATCH")
                 active = await self._db(self._store.active_policy, project)
-                if active is None or active.id != current.policy or (
-                    active.revision != current.policy_revision
+                if (
+                    active is None
+                    or active.id != current.policy
+                    or (active.revision != current.policy_revision)
                 ):
                     raise review_error("stale_authority", "REVIEW_EXCEPTION_POLICY_CHANGED")
                 audit = self._event(
-                    project, actor, "exception.activate", "exception", exception, "allowed",
+                    project,
+                    actor,
+                    "exception.activate",
+                    "exception",
+                    exception,
+                    "allowed",
                     "REVIEW_EXCEPTION_ACTIVATED",
                     {"digest": current.digest, "policy_revision": current.policy_revision},
                 )
-                activated = await self._db(self._store.activate_exception, project, exception,
-                                           expected_revision, self._clock.now(), audit)
+                activated = await self._db(
+                    self._store.activate_exception,
+                    project,
+                    exception,
+                    expected_revision,
+                    self._clock.now(),
+                    audit,
+                )
             except ExternalError as error:
-                await self._deny(project, actor, "exception.activate", "exception", exception,
-                                 error)
+                await self._deny(
+                    project, actor, "exception.activate", "exception", exception, error
+                )
                 raise
             view: Json = activated.model_dump(mode="json")
             return view
 
         return await self._idempotent(
-            project, request_id, "exception.activate",
-            [str(exception), digest_value, expected_revision, actor.session_digest], compute,
+            project,
+            request_id,
+            "exception.activate",
+            [str(exception), digest_value, expected_revision, actor.session_digest],
+            compute,
         )
 
     # ================================================================== publication
 
     def _publishing(self) -> PullRequestReads:
-        if not self._settings.publication_enabled or not self._settings.external_enabled or (
-            self._pull_requests is None
+        if (
+            not self._settings.publication_enabled
+            or not self._settings.external_enabled
+            or (self._pull_requests is None)
         ):
             raise review_error("disabled", "REVIEW_PUBLICATION_DISABLED")
         return self._pull_requests
@@ -1203,23 +1547,31 @@ class ReviewService:
     def _publication_view(item: Publication) -> Json:
         data: Json = item.model_dump(mode="json", exclude={"body"})
         return data | {
-            "current_head_clearance": "withheld" if item.state != "published" else (
-                "withheld" if item.code else "not_claimed"
-            ),
+            "current_head_clearance": "withheld"
+            if item.state != "published"
+            else ("withheld" if item.code else "not_claimed"),
         }
 
     async def preview_publication(
-        self, project: UUID, actor: Actor, request_id: UUID, review: UUID,
-        event: ReviewEvent | None, selected: Sequence[UUID] | None,
+        self,
+        project: UUID,
+        actor: Actor,
+        request_id: UUID,
+        review: UUID,
+        event: ReviewEvent | None,
+        selected: Sequence[UUID] | None,
     ) -> Json:
         """Render selected admissible findings with explicit coverage limits, bind the fresh
         policy decision, repository, commit, event, coordinates and exact text, and create the
         Wave 1 external preview. Nothing is sent."""
         self._enabled()
         reads = self._publishing()
-        content = {"review": str(review), "event": event,
-                   "findings": sorted(str(item) for item in selected) if selected else None,
-                   "session": actor.session_digest}
+        content = {
+            "review": str(review),
+            "event": event,
+            "findings": sorted(str(item) for item in selected) if selected else None,
+            "session": actor.session_digest,
+        }
 
         async def compute() -> Json:
             try:
@@ -1227,18 +1579,21 @@ class ReviewService:
                     project, actor, request_id, review, event, selected, reads
                 )
             except ExternalError as error:
-                await self._deny(project, actor, "publication.preview", "publication", None,
-                                 error)
+                await self._deny(project, actor, "publication.preview", "publication", None, error)
                 raise
             return self._publication_view(publication) | {"body": publication.body}
 
-        return await self._idempotent(
-            project, request_id, "publication.preview", content, compute
-        )
+        return await self._idempotent(project, request_id, "publication.preview", content, compute)
 
     async def _prepare_publication(
-        self, project: UUID, actor: Actor, request_id: UUID, review: UUID,
-        event: ReviewEvent | None, selected: Sequence[UUID] | None, reads: PullRequestReads,
+        self,
+        project: UUID,
+        actor: Actor,
+        request_id: UUID,
+        review: UUID,
+        event: ReviewEvent | None,
+        selected: Sequence[UUID] | None,
+        reads: PullRequestReads,
     ) -> Publication:
         run = await self._db(self._store.review, project, review)
         binding = run.comparison.pull_request
@@ -1253,11 +1608,20 @@ class ReviewService:
         exceptions = await self._db(self._store.exceptions, project, policy.id)
         at = self._clock.now()
         # A fresh decision under the current policy; the recorded verdict is unchanged.
-        decision = evaluate(findings, run.coverage, run.comparison, run.evaluated, policy,
-                            exceptions, at, paired_evidence=run.paired_evidence)
+        decision = evaluate(
+            findings,
+            run.coverage,
+            run.comparison,
+            run.evaluated,
+            policy,
+            exceptions,
+            at,
+            paired_evidence=run.paired_evidence,
+        )
         decisions = {item.finding: item for item in decision.decisions}
         admissible = [
-            item for item in findings
+            item
+            for item in findings
             if item.evidence_class in PUBLISHABLE_CLASSES
             and decisions.get(item.id) is not None
             and decisions[item.id].disposition in _PUBLISHABLE_DISPOSITIONS
@@ -1286,10 +1650,17 @@ class ReviewService:
         body = render_body(bound_run, policy, binding.head_commit, chosen, decisions)
         body_digest = review_digest(body, domain="review-publication-body.v1")
         external = await reads.preview_review(
-            project, actor, uuid5(NAMESPACE_URL, f"buildlens-review-publication:{request_id}"),
-            binding.connection, revision,
-            {"pull_number": binding.pull_number, "commit_id": binding.head_commit,
-             "event": chosen_event, "body": body},
+            project,
+            actor,
+            uuid5(NAMESPACE_URL, f"buildlens-review-publication:{request_id}"),
+            binding.connection,
+            revision,
+            {
+                "pull_number": binding.pull_number,
+                "commit_id": binding.head_commit,
+                "event": chosen_event,
+                "body": body,
+            },
             [f"review:{run.id}", f"policy:{policy.id}:{policy.revision}"],
         )
         try:
@@ -1298,22 +1669,45 @@ class ReviewService:
         except (KeyError, ValueError):
             raise review_error("unavailable", "REVIEW_EXTERNAL_PREVIEW_MALFORMED") from None
         draft = Publication(
-            id=uuid4(), project=project, request_id=request_id, review=run.id,
-            policy=policy.id, policy_revision=policy.revision, policy_digest=policy.digest,
-            connection=binding.connection, repository=binding.repository,
-            pull_number=binding.pull_number, commit=binding.head_commit, event=chosen_event,
-            findings=tuple(item.id for item in chosen), inline=tuple(inline), body=body,
-            body_digest=body_digest, external_preview=external_id,
-            external_preview_digest=external_digest, digest="0" * 64, created_at=at,
+            id=uuid4(),
+            project=project,
+            request_id=request_id,
+            review=run.id,
+            policy=policy.id,
+            policy_revision=policy.revision,
+            policy_digest=policy.digest,
+            connection=binding.connection,
+            repository=binding.repository,
+            pull_number=binding.pull_number,
+            commit=binding.head_commit,
+            event=chosen_event,
+            findings=tuple(item.id for item in chosen),
+            inline=tuple(inline),
+            body=body,
+            body_digest=body_digest,
+            external_preview=external_id,
+            external_preview_digest=external_digest,
+            digest="0" * 64,
+            created_at=at,
             updated_at=at,
         )
         publication = draft.model_copy(update={"digest": publication_digest(draft.binding())})
         audit = self._event(
-            project, actor, "publication.preview", "publication", publication.id, "recorded",
+            project,
+            actor,
+            "publication.preview",
+            "publication",
+            publication.id,
+            "recorded",
             "REVIEW_PUBLICATION_PREVIEWED",
-            {"digest": publication.digest, "event": chosen_event,
-             "commit": binding.head_commit, "findings": len(chosen),
-             "policy_revision": policy.revision, "body_digest": body_digest},
+            {
+                "digest": publication.digest,
+                "event": chosen_event,
+                "commit": binding.head_commit,
+                "findings": len(chosen),
+                "policy_revision": policy.revision,
+                "body_digest": body_digest,
+            },
         )
         return await self._db(self._store.insert_publication, publication, audit)
 
@@ -1323,8 +1717,13 @@ class ReviewService:
         return self._publication_view(item) | {"body": item.body}
 
     async def approve_publication(
-        self, project: UUID, actor: Actor, publication: UUID, request_id: UUID,
-        digest_value: str, expected_revision: int,
+        self,
+        project: UUID,
+        actor: Actor,
+        publication: UUID,
+        request_id: UUID,
+        digest_value: str,
+        expected_revision: int,
     ) -> Json:
         """Human approval of the exact previewed publication. Current policy authority is
         rechecked before sending; the approved commit is always passed and the post-send
@@ -1340,36 +1739,53 @@ class ReviewService:
                 if item.revision != expected_revision or item.state != "previewed":
                     raise review_error("revision_conflict", "REVIEW_PUBLICATION_NOT_PREVIEWED")
                 active = await self._db(self._store.active_policy, project)
-                if active is None or active.id != item.policy or (
-                    active.revision != item.policy_revision or active.digest != item.policy_digest
+                if (
+                    active is None
+                    or active.id != item.policy
+                    or (
+                        active.revision != item.policy_revision
+                        or active.digest != item.policy_digest
+                    )
                 ):
                     settled = await self._transition(
                         project, actor, item, "invalidated", "REVIEW_POLICY_CHANGED"
                     )
                     return self._publication_view(settled)
-                state, code, attempt, head = await self._send(project, actor, item, reads,
-                                                              request_id)
+                state, code, attempt, head = await self._send(
+                    project, actor, item, reads, request_id
+                )
                 settled = await self._transition(
                     project, actor, item, state, code, attempt=attempt, head=head
                 )
             except ExternalError as error:
-                await self._deny(project, actor, "publication.approve", "publication",
-                                 publication, error)
+                await self._deny(
+                    project, actor, "publication.approve", "publication", publication, error
+                )
                 raise
             return self._publication_view(settled)
 
         return await self._idempotent(
-            project, request_id, "publication.approve",
-            [str(publication), digest_value, expected_revision, actor.session_digest], compute,
+            project,
+            request_id,
+            "publication.approve",
+            [str(publication), digest_value, expected_revision, actor.session_digest],
+            compute,
         )
 
     async def _send(
-        self, project: UUID, actor: Actor, item: Publication, reads: PullRequestReads,
+        self,
+        project: UUID,
+        actor: Actor,
+        item: Publication,
+        reads: PullRequestReads,
         request_id: UUID,
     ) -> tuple[PublicationState, str | None, UUID | None, str | None]:
         try:
             view = await reads.approve(
-                project, actor, item.external_preview, item.external_preview_digest,
+                project,
+                actor,
+                item.external_preview,
+                item.external_preview_digest,
                 uuid5(NAMESPACE_URL, f"buildlens-review-approval:{request_id}"),
             )
         except ExternalError as error:
@@ -1383,27 +1799,50 @@ class ReviewService:
         return classify_attempt(view, item.commit)
 
     async def _transition(
-        self, project: UUID, actor: Actor | None, item: Publication, state: PublicationState,
-        code: str | None, *, attempt: UUID | None = None, head: str | None = None,
+        self,
+        project: UUID,
+        actor: Actor | None,
+        item: Publication,
+        state: PublicationState,
+        code: str | None,
+        *,
+        attempt: UUID | None = None,
+        head: str | None = None,
     ) -> Publication:
-        updated = item.model_copy(update={
-            "state": state, "code": code, "updated_at": self._clock.now(),
-            "external_attempt": attempt or item.external_attempt,
-            "observed_head": head if head is not None else item.observed_head,
-            "revision": item.revision + 1,
-        })
+        updated = item.model_copy(
+            update={
+                "state": state,
+                "code": code,
+                "updated_at": self._clock.now(),
+                "external_attempt": attempt or item.external_attempt,
+                "observed_head": head if head is not None else item.observed_head,
+                "revision": item.revision + 1,
+            }
+        )
         audit = self._event(
-            project, actor, "publication." + state, "publication", item.id,
+            project,
+            actor,
+            "publication." + state,
+            "publication",
+            item.id,
             "allowed" if state in {"published", "published_stale"} else "recorded",
             code or "REVIEW_PUBLICATION_" + state.upper(),
-            {"digest": item.digest, "commit": item.commit, "state": state,
-             "external_attempt": str(attempt) if attempt else None,
-             "observed_head": head},
+            {
+                "digest": item.digest,
+                "commit": item.commit,
+                "state": state,
+                "external_attempt": str(attempt) if attempt else None,
+                "observed_head": head,
+            },
         )
         return await self._db(self._store.update_publication, updated, item.revision, audit)
 
     async def reconcile_publication(
-        self, project: UUID, actor: Actor, publication: UUID, request_id: UUID,
+        self,
+        project: UUID,
+        actor: Actor,
+        publication: UUID,
+        request_id: UUID,
         expected_revision: int,
     ) -> Json:
         """Re-read the Wave 1 attempt of an uncertain publication. Attribution comes only from
@@ -1421,20 +1860,22 @@ class ReviewService:
             view = await reads.attempt(project, item.external_attempt)
             state, code, _attempt, head = classify_attempt(view, item.commit)
             if state == item.state:
-                return self._publication_view(item) | {"reconciliation": view.get(
-                    "reconciliation")}
+                return self._publication_view(item) | {"reconciliation": view.get("reconciliation")}
             settled = await self._transition(project, actor, item, state, code, head=head)
             return self._publication_view(settled)
 
         return await self._idempotent(
-            project, request_id, "publication.reconcile",
-            [str(publication), expected_revision], compute,
+            project,
+            request_id,
+            "publication.reconcile",
+            [str(publication), expected_revision],
+            compute,
         )
 
 
-def classify_attempt(view: Json, commit: str) -> tuple[
-    PublicationState, str | None, UUID | None, str | None
-]:
+def classify_attempt(
+    view: Json, commit: str
+) -> tuple[PublicationState, str | None, UUID | None, str | None]:
     """Map a Wave 1 attempt view to a publication state.
 
     * ``succeeded`` and the post-send recheck saw the approved head: ``published``;
@@ -1472,5 +1913,3 @@ def classify_attempt(view: Json, commit: str) -> tuple[
     if "HEAD_MOVED" in reason:
         return "invalidated", "REVIEW_HEAD_MOVED_BEFORE_SEND", attempt, None
     return "failed", _code(reason), attempt, None
-
-

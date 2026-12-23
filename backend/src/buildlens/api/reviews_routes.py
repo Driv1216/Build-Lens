@@ -68,8 +68,11 @@ def _service(request: Request) -> ReviewService:
 def _http(error: ExternalError) -> HTTPException:
     return HTTPException(
         STATUS.get(error.kind, 409),
-        {"code": error.code, "kind": error.kind,
-         "message": error.code.replace("_", " ").capitalize()},
+        {
+            "code": error.code,
+            "kind": error.kind,
+            "message": error.code.replace("_", " ").capitalize(),
+        },
     )
 
 
@@ -123,8 +126,10 @@ async def _terminal_body(request: Request, project: UUID, schema: type[B]) -> tu
         actor = terminal(request, project, gate=REVIEWS)
     except HTTPException as error:
         detail = error.detail
-        if error.status_code == 403 and isinstance(detail, dict) and (
-            detail.get("kind") == "terminal_auth_required"
+        if (
+            error.status_code == 403
+            and isinstance(detail, dict)
+            and (detail.get("kind") == "terminal_auth_required")
         ):
             body = _parse(raw, schema)
             detail["code"] = "REVIEW_TERMINAL_AUTH_REQUIRED"
@@ -148,10 +153,18 @@ ChildLimit = Query(default=100, ge=1, le=500)
 @router.post("/reviews")
 async def create_review(request: Request, project: UUID) -> Json:
     body, actor = await _paired_body(request, project, ReviewCreate)
-    return await _call(_service(request).create_review(
-        project, actor, body.request_id, body.origin, series=body.series,
-        matcher_mode=body.matcher_mode, cursor=body.cursor, model_pass=body.model_pass,
-    ))
+    return await _call(
+        _service(request).create_review(
+            project,
+            actor,
+            body.request_id,
+            body.origin,
+            series=body.series,
+            matcher_mode=body.matcher_mode,
+            cursor=body.cursor,
+            model_pass=body.model_pass,
+        )
+    )
 
 
 @router.get("/reviews")
@@ -186,17 +199,30 @@ async def get_publication(request: Request, project: UUID, publication: UUID) ->
 async def approve_publication(request: Request, project: UUID, publication: UUID) -> Json:
     """Human approval of the exact previewed, commit-pinned publication."""
     body, actor = await _paired_body(request, project, PublicationApprove)
-    return await _call(_service(request).approve_publication(
-        project, actor, publication, body.request_id, body.digest, body.expected_revision,
-    ))
+    return await _call(
+        _service(request).approve_publication(
+            project,
+            actor,
+            publication,
+            body.request_id,
+            body.digest,
+            body.expected_revision,
+        )
+    )
 
 
 @router.post("/reviews/publications/{publication}/reconcile")
 async def reconcile_publication(request: Request, project: UUID, publication: UUID) -> Json:
     body, actor = await _paired_body(request, project, PublicationReconcile)
-    return await _call(_service(request).reconcile_publication(
-        project, actor, publication, body.request_id, body.expected_revision,
-    ))
+    return await _call(
+        _service(request).reconcile_publication(
+            project,
+            actor,
+            publication,
+            body.request_id,
+            body.expected_revision,
+        )
+    )
 
 
 @router.get("/reviews/{review}")
@@ -207,10 +233,15 @@ async def get_review(request: Request, project: UUID, review: UUID) -> Json:
 
 @router.get("/reviews/{review}/paths")
 async def review_paths(
-    request: Request, project: UUID, review: UUID,
-    after: int = Query(default=-1, ge=-1), limit: int = ChildLimit,
-    status: Literal["added", "removed", "modified", "renamed", "binary", "generated",
-                    "excluded", "unavailable"] | None = Query(default=None),
+    request: Request,
+    project: UUID,
+    review: UUID,
+    after: int = Query(default=-1, ge=-1),
+    limit: int = ChildLimit,
+    status: Literal[
+        "added", "removed", "modified", "renamed", "binary", "generated", "excluded", "unavailable"
+    ]
+    | None = Query(default=None),
 ) -> Json:
     _paired(request, project)
     return await _call(_service(request).paths(project, review, after, limit, status))
@@ -218,7 +249,9 @@ async def review_paths(
 
 @router.get("/reviews/{review}/declarations")
 async def review_declarations(
-    request: Request, project: UUID, review: UUID,
+    request: Request,
+    project: UUID,
+    review: UUID,
     after: str = Query(default="", max_length=64, pattern=r"^[0-9a-f]{0,64}$"),
     limit: int = ChildLimit,
     side: Literal["base", "head"] | None = Query(default=None),
@@ -229,8 +262,11 @@ async def review_declarations(
 
 @router.get("/reviews/{review}/matches")
 async def review_matches(
-    request: Request, project: UUID, review: UUID,
-    after: int = Query(default=-1, ge=-1), limit: int = ChildLimit,
+    request: Request,
+    project: UUID,
+    review: UUID,
+    after: int = Query(default=-1, ge=-1),
+    limit: int = ChildLimit,
     kind: str | None = Query(default=None, max_length=40, pattern=r"^[a-z_]+$"),
 ) -> Json:
     _paired(request, project)
@@ -239,7 +275,9 @@ async def review_matches(
 
 @router.get("/reviews/{review}/findings")
 async def review_findings(
-    request: Request, project: UUID, review: UUID,
+    request: Request,
+    project: UUID,
+    review: UUID,
     include_unsupported: bool = Query(default=False),
 ) -> Json:
     _paired(request, project)
@@ -250,10 +288,16 @@ async def review_findings(
 async def preview_publication(request: Request, project: UUID, review: UUID) -> Json:
     """Render and bind a publication preview; nothing is sent until approval."""
     body, actor = await _paired_body(request, project, PublicationPreview)
-    return await _call(_service(request).preview_publication(
-        project, actor, body.request_id, review, body.event,
-        tuple(body.findings) if body.findings is not None else None,
-    ))
+    return await _call(
+        _service(request).preview_publication(
+            project,
+            actor,
+            body.request_id,
+            review,
+            body.event,
+            tuple(body.findings) if body.findings is not None else None,
+        )
+    )
 
 
 # ------------------------------------------------------------------ policies
@@ -262,9 +306,15 @@ async def preview_publication(request: Request, project: UUID, review: UUID) -> 
 @router.post("/review-policies")
 async def propose_policy(request: Request, project: UUID) -> Json:
     body, actor = await _paired_body(request, project, PolicyPropose)
-    return await _call(_service(request).propose_policy(
-        project, actor, body.request_id, dict(body.body), body.effective_at,
-    ))
+    return await _call(
+        _service(request).propose_policy(
+            project,
+            actor,
+            body.request_id,
+            dict(body.body),
+            body.effective_at,
+        )
+    )
 
 
 @router.get("/review-policies")
@@ -292,17 +342,31 @@ async def list_exceptions(
 @router.post("/review-policies/exceptions")
 async def propose_exception(request: Request, project: UUID) -> Json:
     body, actor = await _paired_body(request, project, ExceptionPropose)
-    return await _call(_service(request).propose_exception(
-        project, actor, body.request_id, body.finding, body.reason, body.expires_at,
-    ))
+    return await _call(
+        _service(request).propose_exception(
+            project,
+            actor,
+            body.request_id,
+            body.finding,
+            body.reason,
+            body.expires_at,
+        )
+    )
 
 
 @router.post("/review-policies/exceptions/{exception}/activate")
 async def activate_exception(request: Request, project: UUID, exception: UUID) -> Json:
     body, actor = await _terminal_body(request, project, ExceptionActivate)
-    return await _call(_service(request).activate_exception(
-        project, actor, exception, body.request_id, body.digest, body.expected_revision,
-    ))
+    return await _call(
+        _service(request).activate_exception(
+            project,
+            actor,
+            exception,
+            body.request_id,
+            body.digest,
+            body.expected_revision,
+        )
+    )
 
 
 @router.get("/review-policies/{policy}")
@@ -313,7 +377,9 @@ async def get_policy(request: Request, project: UUID, policy: UUID) -> Json:
 
 @router.get("/review-policies/{policy}/preview")
 async def preview_policy(
-    request: Request, project: UUID, policy: UUID,
+    request: Request,
+    project: UUID,
+    policy: UUID,
     limit: int = Query(default=10, ge=1, le=20),
 ) -> Json:
     """Dry run on retained reviews; historical verdicts are never modified."""
@@ -324,6 +390,13 @@ async def preview_policy(
 @router.post("/review-policies/{policy}/activate")
 async def activate_policy(request: Request, project: UUID, policy: UUID) -> Json:
     body, actor = await _terminal_body(request, project, PolicyActivate)
-    return await _call(_service(request).activate_policy(
-        project, actor, policy, body.request_id, body.digest, body.expected_revision,
-    ))
+    return await _call(
+        _service(request).activate_policy(
+            project,
+            actor,
+            policy,
+            body.request_id,
+            body.digest,
+            body.expected_revision,
+        )
+    )

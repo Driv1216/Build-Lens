@@ -1,26 +1,20 @@
 from __future__ import annotations
 
-import os
 from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from buildlens.domain.external import ConnectionRecord, CredentialRef, ExternalError
 from buildlens.infrastructure.persistence.external import SqlAlchemyExternalStore
 
-DB_URL = os.environ.get(
-    "BUILDLENS_TEST_EXTERNAL_URL",
-    "postgresql+psycopg://buildlens:buildlens_test@127.0.0.1:55442/buildlens_test",
-)
-
 
 @pytest.mark.integration
-def test_external_postgres_constraints_and_downgrade_refusal() -> None:
-    engine = create_engine(DB_URL, future=True)
+def test_external_postgres_constraints_and_downgrade_refusal(pg_engine: Engine) -> None:
+    engine = pg_engine
     factory = sessionmaker(bind=engine, future=True)
     store = SqlAlchemyExternalStore(factory)
     project_a = uuid4()
@@ -209,7 +203,6 @@ def test_external_postgres_constraints_and_downgrade_refusal() -> None:
         from alembic import command
 
         cfg = Config("alembic.ini")
-        cfg.set_main_option("sqlalchemy.url", DB_URL)
         try:
             with pytest.raises(DBAPIError, match="Refusing to discard retained evidence"):
                 command.downgrade(cfg, "0041_visual_verification")

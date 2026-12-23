@@ -54,9 +54,34 @@ from buildlens.domain.tools import Json
 
 Reader = Callable[[str, int], SourceBytes]
 _BINARY = (
-    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".tar", ".jar",
-    ".woff", ".woff2", ".ttf", ".otf", ".mp3", ".mp4", ".mov", ".wasm", ".so", ".dylib",
-    ".dll", ".exe", ".bin", ".pyc", ".class", ".sqlite", ".db",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".ico",
+    ".pdf",
+    ".zip",
+    ".gz",
+    ".tar",
+    ".jar",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".otf",
+    ".mp3",
+    ".mp4",
+    ".mov",
+    ".wasm",
+    ".so",
+    ".dylib",
+    ".dll",
+    ".exe",
+    ".bin",
+    ".pyc",
+    ".class",
+    ".sqlite",
+    ".db",
 )
 _GENERATED = re.compile(
     r"(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|uv\.lock|Cargo\.lock|"
@@ -64,8 +89,13 @@ _GENERATED = re.compile(
     r"(^|/)(dist|build|node_modules|__generated__|\.next|coverage)/|\.snap$"
 )
 _PROVIDER_STATUS: dict[str, ChangeKind] = {
-    "added": "added", "removed": "removed", "modified": "modified", "renamed": "renamed",
-    "changed": "modified", "copied": "added", "unchanged": "modified",
+    "added": "added",
+    "removed": "removed",
+    "modified": "modified",
+    "renamed": "renamed",
+    "changed": "modified",
+    "copied": "added",
+    "unchanged": "modified",
 }
 
 
@@ -101,15 +131,16 @@ class Intake:
 # ------------------------------------------------------------------ manifest
 
 
-def _classify(path: str, entry: TreeEntry | None, other: TreeEntry | None) -> tuple[
-    PathStatus | None, str | None
-]:
+def _classify(
+    path: str, entry: TreeEntry | None, other: TreeEntry | None
+) -> tuple[PathStatus | None, str | None]:
     present = entry or other
     if present is None:
         return None, None
     if (entry is not None and entry.excluded) or (other is not None and other.excluded):
         return "excluded", (entry.reason if entry and entry.reason else None) or (
-            other.reason if other and other.reason else None) or "INVENTORY_EXCLUDED"
+            other.reason if other and other.reason else None
+        ) or "INVENTORY_EXCLUDED"
     if (entry is not None and entry.fingerprint is None) or (
         other is not None and other.fingerprint is None
     ):
@@ -124,8 +155,12 @@ def _classify(path: str, entry: TreeEntry | None, other: TreeEntry | None) -> tu
 
 
 def local_manifest(
-    base: SideTree, head: SideTree, *, language: Callable[[str], str | None],
-    limits: ReviewLimits, source: str,
+    base: SideTree,
+    head: SideTree,
+    *,
+    language: Callable[[str], str | None],
+    limits: ReviewLimits,
+    source: str,
 ) -> tuple[list[PathRow], dict[str, str], bool]:
     """``(rows, renames, capped)`` for two authoritative trees."""
     removed: list[str] = []
@@ -135,7 +170,8 @@ def local_manifest(
         before, after = base.entries.get(path), head.entries.get(path)
         if before is not None and after is not None:
             if (
-                before.fingerprint is not None and before.fingerprint == after.fingerprint
+                before.fingerprint is not None
+                and before.fingerprint == after.fingerprint
                 and before.mode == after.mode
             ):
                 continue
@@ -163,8 +199,7 @@ def local_manifest(
     items: list[tuple[str, ChangeKind, str | None]] = [
         *[(path, kind, None) for path, kind in changed],
         *[(path, "removed", None) for path in removed if path not in moved_from],
-        *[(path, "renamed" if path in renames else "added", renames.get(path))
-          for path in added],
+        *[(path, "renamed" if path in renames else "added", renames.get(path)) for path in added],
     ]
     items.sort(key=lambda item: item[0])
     rows: list[PathRow] = []
@@ -174,30 +209,40 @@ def local_manifest(
         after = head.entries.get(path)
         status, gap = _classify(path, after, before)
         lang = language(path)
-        eligible = status is None and lang is not None and all(
-            entry is None or entry.size is None or entry.size <= limits.file_bytes
-            for entry in (before, after)
+        eligible = (
+            status is None
+            and lang is not None
+            and all(
+                entry is None or entry.size is None or entry.size <= limits.file_bytes
+                for entry in (before, after)
+            )
         )
         if status is None and lang is not None and not eligible:
             gap = "SOURCE_TOO_LARGE"
-        rows.append(PathRow(
-            ordinal=len(rows), path=path[:1024], previous_path=previous, change=change,
-            status=status or change,
-            before_fingerprint=before.fingerprint if before and change != "added" else None,
-            after_fingerprint=after.fingerprint if after else None,
-            before_mode=before.mode if before and change != "added" else None,
-            after_mode=after.mode if after else None, language=lang,
-            eligibility="eligible" if eligible else "ineligible",
-            proof_coverage="unassessed" if eligible else "not_applicable",
-            source=source,
-            gap_reason=gap if not eligible else None,
-        ))
+        rows.append(
+            PathRow(
+                ordinal=len(rows),
+                path=path[:1024],
+                previous_path=previous,
+                change=change,
+                status=status or change,
+                before_fingerprint=before.fingerprint if before and change != "added" else None,
+                after_fingerprint=after.fingerprint if after else None,
+                before_mode=before.mode if before and change != "added" else None,
+                after_mode=after.mode if after else None,
+                language=lang,
+                eligibility="eligible" if eligible else "ineligible",
+                proof_coverage="unassessed" if eligible else "not_applicable",
+                source=source,
+                gap_reason=gap if not eligible else None,
+            )
+        )
     return rows, renames, capped
 
 
-def remote_rows(pages: Sequence[FilePage], language: Callable[[str], str | None]) -> tuple[
-    list[PathRow], dict[str, str]
-]:
+def remote_rows(
+    pages: Sequence[FilePage], language: Callable[[str], str | None]
+) -> tuple[list[PathRow], dict[str, str]]:
     """Provider-listed rows: remote observations that guide selection only."""
     rows: list[PathRow] = []
     blobs: dict[str, str] = {}
@@ -217,14 +262,21 @@ def remote_rows(pages: Sequence[FilePage], language: Callable[[str], str | None]
                 status, gap = "binary", "BINARY_CONTENT"
             elif _GENERATED.search(path):
                 status, gap = "generated", "GENERATED_CONTENT"
-            rows.append(PathRow(
-                ordinal=len(rows), path=path,
-                previous_path=previous if isinstance(previous, str) else None,
-                change=kind, status=status or kind,
-                after_fingerprint=("git:" + sha) if isinstance(sha, str) else None,
-                language=language(path), eligibility="unknown", proof_coverage="listed_only",
-                source="remote_observation", gap_reason=gap or "REMOTE_OBSERVATION_ONLY",
-            ))
+            rows.append(
+                PathRow(
+                    ordinal=len(rows),
+                    path=path,
+                    previous_path=previous if isinstance(previous, str) else None,
+                    change=kind,
+                    status=status or kind,
+                    after_fingerprint=("git:" + sha) if isinstance(sha, str) else None,
+                    language=language(path),
+                    eligibility="unknown",
+                    proof_coverage="listed_only",
+                    source="remote_observation",
+                    gap_reason=gap or "REMOTE_OBSERVATION_ONLY",
+                )
+            )
     return rows, blobs
 
 
@@ -233,17 +285,22 @@ def reconcile_provider(rows: list[PathRow], remote: list[PathRow]) -> list[PathR
     listed = {row.path for row in remote}
     local = {row.path for row in rows}
     result = [
-        row if row.path in listed else row.model_copy(update={
-            "gap_reason": row.gap_reason or "OUTSIDE_PROVIDER_MANIFEST"
-        })
+        row
+        if row.path in listed
+        else row.model_copy(update={"gap_reason": row.gap_reason or "OUTSIDE_PROVIDER_MANIFEST"})
         for row in rows
     ]
     for row in remote:
         if row.path not in local:
-            result.append(row.model_copy(update={
-                "ordinal": len(result), "status": "unavailable",
-                "gap_reason": "PROVIDER_LISTED_NOT_LOCAL",
-            }))
+            result.append(
+                row.model_copy(
+                    update={
+                        "ordinal": len(result),
+                        "status": "unavailable",
+                        "gap_reason": "PROVIDER_LISTED_NOT_LOCAL",
+                    }
+                )
+            )
     return result
 
 
@@ -251,8 +308,12 @@ def reconcile_provider(rows: list[PathRow], remote: list[PathRow]) -> list[PathR
 
 
 def pull_request_binding(
-    observation: PullRequestObservation, pages: Sequence[FilePage], connection: UUID,
-    pull_number: int, resource: str, producer: str,
+    observation: PullRequestObservation,
+    pages: Sequence[FilePage],
+    connection: UUID,
+    pull_number: int,
+    resource: str,
+    producer: str,
 ) -> PullRequestBinding:
     if observation.connection != connection or observation.pull_number != pull_number:
         raise review_error("invalid", "REVIEW_PULL_REQUEST_ATTEMPT_MISMATCH")
@@ -260,8 +321,11 @@ def pull_request_binding(
         r"[0-9a-f]{40}", observation.base_tip
     ):
         raise review_error("invalid", "REVIEW_PULL_REQUEST_COMMITS_UNOBSERVED")
-    gaps: list[str] = ["MERGE_BASE_UNOBSERVED", "FORK_IDENTITY_UNOBSERVED",
-                       "REPOSITORY_ID_UNOBSERVED"]
+    gaps: list[str] = [
+        "MERGE_BASE_UNOBSERVED",
+        "FORK_IDENTITY_UNOBSERVED",
+        "REPOSITORY_ID_UNOBSERVED",
+    ]
     numbers = [page.page for page in pages]
     if numbers != list(range(1, len(pages) + 1)):
         raise review_error("invalid", "REVIEW_FILE_PAGES_NOT_CONTIGUOUS")
@@ -284,32 +348,47 @@ def pull_request_binding(
     elif listed > total:
         gaps.append("LISTED_EXCEEDS_OBSERVED_TOTAL")
     manifest = review_digest(
-        [[row.get("filename"), row.get("status"), row.get("sha"), row.get("previous_filename")]
-         for page in pages for row in page.rows],
+        [
+            [row.get("filename"), row.get("status"), row.get("sha"), row.get("previous_filename")]
+            for page in pages
+            for row in page.rows
+        ],
         domain="review-pr-manifest.v1",
     )
     return PullRequestBinding(
-        connection=observation.connection, repository=resource[:200],
-        pull_number=pull_number, base_tip=observation.base_tip,
-        head_commit=observation.head_commit, state=observation.state[:40],
-        observed_total=total, listed=listed, pages=len(pages), truncated=truncated,
+        connection=observation.connection,
+        repository=resource[:200],
+        pull_number=pull_number,
+        base_tip=observation.base_tip,
+        head_commit=observation.head_commit,
+        state=observation.state[:40],
+        observed_total=total,
+        listed=listed,
+        pages=len(pages),
+        truncated=truncated,
         manifest_digest=manifest,
         attempts=(observation.attempt, *(page.attempt for page in pages)),
-        producer=producer[:200], gaps=tuple(gaps),
+        producer=producer[:200],
+        gaps=tuple(gaps),
     )
 
 
-
-def side_ref(tree: SideTree | None, *, authority: str | None = None, commit: str | None = None,
-             gaps: Sequence[str] = ()) -> SideRef:
+def side_ref(
+    tree: SideTree | None,
+    *,
+    authority: str | None = None,
+    commit: str | None = None,
+    gaps: Sequence[str] = (),
+) -> SideRef:
     if tree is None:
-        return SideRef(authority=authority or "missing", commit=commit,
-                       gaps=tuple(gaps))
+        return SideRef(authority=authority or "missing", commit=commit, gaps=tuple(gaps))
     return SideRef(
-        authority=tree.authority, identifier=tree.identifier[:200],
-        tree_digest=tree_digest(tree), commit=tree.commit if tree.commit and re.fullmatch(
-            r"[0-9a-f]{40}", tree.commit) else None,
-        files=len(tree.entries), gaps=tuple(tree.gaps) + tuple(gaps),
+        authority=tree.authority,
+        identifier=tree.identifier[:200],
+        tree_digest=tree_digest(tree),
+        commit=tree.commit if tree.commit and re.fullmatch(r"[0-9a-f]{40}", tree.commit) else None,
+        files=len(tree.entries),
+        gaps=tuple(tree.gaps) + tuple(gaps),
     )
 
 
@@ -343,18 +422,25 @@ def freeze(
     origin_digest = review_digest(origin_payload, domain="review-origin.v1")
     producer_map = dict(producers) | {"matcher": MATCHER_VERSION, "detectors": DETECTORS_VERSION}
     body: Json = {
-        "origin": origin, "origin_digest": origin_digest,
-        "base": base.model_dump(mode="json"), "head": head.model_dump(mode="json"),
+        "origin": origin,
+        "origin_digest": origin_digest,
+        "base": base.model_dump(mode="json"),
+        "head": head.model_dump(mode="json"),
         "pull_request": pull_request.model_dump(mode="json") if pull_request else None,
         "manifest": "metadata_only" if metadata_only else manifest,
         "producers": producer_map,
     }
     return FrozenComparison(
         origin=origin,
-        origin_digest=origin_digest, base=base, head=head, pull_request=pull_request,
+        origin_digest=origin_digest,
+        base=base,
+        head=head,
+        pull_request=pull_request,
         manifest="metadata_only" if metadata_only else manifest,
-        metadata_only=metadata_only, introduction_claims=introduction,
-        producers=producer_map, gaps=tuple(dict.fromkeys(gaps)),
+        metadata_only=metadata_only,
+        introduction_claims=introduction,
+        producers=producer_map,
+        gaps=tuple(dict.fromkeys(gaps)),
         digest=review_digest(body, domain="review-comparison.v1"),
     )
 
@@ -371,43 +457,59 @@ def decode_cursor(cursor: str) -> tuple[str, int]:
     try:
         raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
         kind, comparison, offset = json.loads(raw)
-        if kind != "review-slice.v1" or not isinstance(comparison, str) or not isinstance(
-            offset, int
-        ) or offset < 0:
+        if (
+            kind != "review-slice.v1"
+            or not isinstance(comparison, str)
+            or not isinstance(offset, int)
+            or offset < 0
+        ):
             raise ValueError("cursor")
         return comparison, offset
     except (ValueError, TypeError):
         raise review_error("invalid", "REVIEW_CURSOR_INVALID") from None
 
 
-def select_slice(rows: Sequence[PathRow], offset: int, limit: int) -> tuple[
-    list[PathRow], int | None
-]:
+def select_slice(
+    rows: Sequence[PathRow], offset: int, limit: int
+) -> tuple[list[PathRow], int | None]:
     """Eligible changed rows in priority order: production sources before tests, then path.
     Returns the slice and the next offset (``None`` when the slice reaches the end)."""
     eligible = sorted(
         (row for row in rows if row.eligibility == "eligible"),
         key=lambda row: (is_test(row.path), row.path),
     )
-    chosen = eligible[offset: offset + limit]
+    chosen = eligible[offset : offset + limit]
     following = offset + limit if offset + limit < len(eligible) else None
     return chosen, following
 
 
-def context_paths(head: SideTree, changed: Sequence[str], budget: int,
-                  language: Callable[[str], str | None], limit_bytes: int,
-                  exclude: set[str]) -> list[str]:
+def context_paths(
+    head: SideTree,
+    changed: Sequence[str],
+    budget: int,
+    language: Callable[[str], str | None],
+    limit_bytes: int,
+    exclude: set[str],
+) -> list[str]:
     """Unchanged neighbours that can witness callers: same directory first, then tests."""
     if budget <= 0:
         return []
     directories = {str(PurePosixPath(path).parent) for path in changed}
     candidates = [
-        path for path, entry in head.entries.items()
-        if path not in exclude and language(path) is not None and entry.fingerprint
-        and not entry.excluded and (entry.size or 0) <= limit_bytes
+        path
+        for path, entry in head.entries.items()
+        if path not in exclude
+        and language(path) is not None
+        and entry.fingerprint
+        and not entry.excluded
+        and (entry.size or 0) <= limit_bytes
         and not _GENERATED.search(path)
     ]
-    candidates.sort(key=lambda path: (
-        str(PurePosixPath(path).parent) not in directories, not is_test(path), path
-    ))
+    candidates.sort(
+        key=lambda path: (
+            str(PurePosixPath(path).parent) not in directories,
+            not is_test(path),
+            path,
+        )
+    )
     return candidates[:budget]

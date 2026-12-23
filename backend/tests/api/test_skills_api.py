@@ -22,7 +22,7 @@ def _settings(*, skills: bool = True, external: bool = False) -> tuple[Settings,
             build_enabled=False,
             knowledge_enabled=False,
             observability_enabled=True,
-            build_operator_token=token,  # type: ignore[arg-type]
+            build_operator_token=token,
         ),
         token,
     )

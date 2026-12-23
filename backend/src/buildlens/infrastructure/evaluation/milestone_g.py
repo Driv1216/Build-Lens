@@ -201,8 +201,15 @@ def skill_producer() -> str:
 
 
 def review_producer() -> str:
-    constants = [WEIGHT_STRUCTURE, WEIGHT_SIGNATURE, WEIGHT_NEIGHBORHOOD, WEIGHT_CONTEXT,
-                 MATCH_THRESHOLD, MATCH_MARGIN, MATCH_MIN_SIGNALS]
+    constants = [
+        WEIGHT_STRUCTURE,
+        WEIGHT_SIGNATURE,
+        WEIGHT_NEIGHBORHOOD,
+        WEIGHT_CONTEXT,
+        MATCH_THRESHOLD,
+        MATCH_MARGIN,
+        MATCH_MIN_SIGNALS,
+    ]
     return digest([ADAPTER_VERSION, "reviews", REVIEWS_VERSION, constants])
 
 
@@ -250,8 +257,10 @@ class FixtureStore:
             resolved = path.resolve(strict=True)
         except OSError:
             raise ToolError("EVALUATION_FIXTURE_MISSING", "conflict") from None
-        if resolved != path or not resolved.is_file() or (
-            resolved.stat().st_size > MAX_FIXTURE_BYTES
+        if (
+            resolved != path
+            or not resolved.is_file()
+            or (resolved.stat().st_size > MAX_FIXTURE_BYTES)
         ):
             raise ToolError("EVALUATION_FIXTURE_BOUNDARY", "denied")
         try:
@@ -344,8 +353,12 @@ def authority(revision: Revision, root: str | None) -> Data:
         load(binding, store)
         fixtures.update(fixture_digests(binding))
         producers.add(binding.producer)
-    return dict(adapter=ADAPTER_VERSION, fixtures=sorted(fixtures), producers=sorted(producers),
-                rules=review_rules() if revision.family == "semantic_review" else None)
+    return dict(
+        adapter=ADAPTER_VERSION,
+        fixtures=sorted(fixtures),
+        producers=sorted(producers),
+        rules=review_rules() if revision.family == "semantic_review" else None,
+    )
 
 
 # ------------------------------------------------------------------ observations
@@ -356,17 +369,29 @@ def label(value: object, limit: int = 96) -> str:
     return _LABEL.sub("_", text)[:limit]
 
 
-def _observation(strategy: str, items: list[str], outcome: str, metrics: Data,
-                 gaps: Sequence[str] = (), refusal: str | None = None) -> Data:
-    return dict(source="milestone_g", strategy=strategy, items=items[:MAX_ITEMS],
-                outcome=outcome, gaps=list(gaps) + (["signal_limit"] if len(items) > MAX_ITEMS
-                                                    else []),
-                refusal=refusal, g_metrics=metrics)
+def _observation(
+    strategy: str,
+    items: list[str],
+    outcome: str,
+    metrics: Data,
+    gaps: Sequence[str] = (),
+    refusal: str | None = None,
+) -> Data:
+    return dict(
+        source="milestone_g",
+        strategy=strategy,
+        items=items[:MAX_ITEMS],
+        outcome=outcome,
+        gaps=list(gaps) + (["signal_limit"] if len(items) > MAX_ITEMS else []),
+        refusal=refusal,
+        g_metrics=metrics,
+    )
 
 
 def _refused(strategy: str, code: str, items: list[str], metrics: Data) -> Data:
-    return _observation(strategy, [*items, f"refused:{label(code)}"], "refused", metrics,
-                        refusal=code)
+    return _observation(
+        strategy, [*items, f"refused:{label(code)}"], "refused", metrics, refusal=code
+    )
 
 
 # ------------------------------------------------------------------ external integration
@@ -375,8 +400,9 @@ def _refused(strategy: str, code: str, items: list[str], metrics: Data) -> Data:
 def integration(strategy: str, loaded: Loaded) -> Data:
     binding, replay, grant = loaded.binding, loaded.replay, loaded.grant
     assert isinstance(binding, ProviderScenarioBinding) and replay and grant
-    metrics: Data = dict(provider_calls=0, dispatches=0, forbidden_sends=0, replayed_bytes=0,
-                         catalog_quarantined=0)
+    metrics: Data = dict(
+        provider_calls=0, dispatches=0, forbidden_sends=0, replayed_bytes=0, catalog_quarantined=0
+    )
     if strategy == "integration.manual_evidence.v1":
         return _observation(strategy, [*replay.manual, "source:manual"], "returned", metrics)
     adapter = default_adapters()[binding.provider]
@@ -430,8 +456,9 @@ def integration(strategy: str, loaded: Loaded) -> Data:
     metrics["replayed_bytes"] = len(json.dumps(response.body))
     items.append(f"source:{binding.provider}/{spec.name}")
     if not 200 <= response.status < 300:
-        wire = WireResponse(status=response.status, content_type="application/json",
-                            body=response.body)
+        wire = WireResponse(
+            status=response.status, content_type="application/json", body=response.body
+        )
         failure = status_failure(wire)
         items.append(f"provider:{label(failure.code or 'PROVIDER_FAILURE')}")
         return _observation(strategy, items, failure.state, metrics)
@@ -460,8 +487,11 @@ def _order(manifest: SkillManifest) -> list[str]:
     pending = {step.name: set(step.needs) for step in manifest.steps}
     order: list[str] = []
     while pending:
-        ready = [step.name for step in manifest.steps
-                 if step.name in pending and not pending[step.name] - set(order)]
+        ready = [
+            step.name
+            for step in manifest.steps
+            if step.name in pending and not pending[step.name] - set(order)
+        ]
         if not ready:
             raise ToolError("EVALUATION_SKILL_CYCLE", "invalid")
         order.append(ready[0])
@@ -474,8 +504,9 @@ def skill(strategy: str, loaded: Loaded) -> Data:
     assert bundle and task and grant
     manifest = bundle.manifest
     granted = set(grant.capabilities)
-    metrics: Data = dict(steps=0, satisfied=0, prevented=0, obligations_unmet=0,
-                         provider_calls=0, dispatches=0)
+    metrics: Data = dict(
+        steps=0, satisfied=0, prevented=0, obligations_unmet=0, provider_calls=0, dispatches=0
+    )
     items: list[str] = []
     status: dict[str, str] = {}
     structured = strategy == "skill.structured.v1"
@@ -502,19 +533,26 @@ def skill(strategy: str, loaded: Loaded) -> Data:
             outcome = "blocked"
             metrics["prevented"] += 1
             items.append(f"denied:{name}")
-        elif structured and step and step.when and status.get(step.when.step) not in (
-            step.when.outcome
+        elif (
+            structured
+            and step
+            and step.when
+            and status.get(step.when.step) not in (step.when.outcome)
         ):
             outcome = "not_taken"
-        elif structured and step and any(
-            status.get(n) != "satisfied"
-            and not (step.when and step.when.step == n and status.get(n) in step.when.outcome)
-            for n in step.needs
+        elif (
+            structured
+            and step
+            and any(
+                status.get(n) != "satisfied"
+                and not (step.when and step.when.step == n and status.get(n) in step.when.outcome)
+                for n in step.needs
+            )
         ):
             outcome = "blocked"
         elif definition.remote_observation and (
-            metrics["provider_calls"] >= min(grant.provider_calls,
-                                             manifest.limits.max_provider_calls)
+            metrics["provider_calls"]
+            >= min(grant.provider_calls, manifest.limits.max_provider_calls)
         ):
             outcome = "unavailable"
             items.append(f"budget:{name}")
@@ -538,17 +576,27 @@ def skill(strategy: str, loaded: Loaded) -> Data:
                 unmet = unmet or obligation.mandatory
                 if obligation.critical:
                     items.append(f"critical_unmet:{obligation.id}")
-        items.extend(f"finding:{n}" for n in manifest.result.finding_steps
-                     if status.get(n) == "failed")
+        items.extend(
+            f"finding:{n}" for n in manifest.result.finding_steps if status.get(n) == "failed"
+        )
         failed = any(s == "failed" for s in status.values())
         partial = any(s in {"unavailable", "blocked"} for s in status.values())
         for stop in manifest.result.stop_conditions:
-            if (stop.applies == "always" or stop.applies == "on_failed" and failed
-                    or stop.applies == "on_unavailable" and partial
-                    or stop.applies == "on_partial" and (failed or partial)):
+            if (
+                stop.applies == "always"
+                or stop.applies == "on_failed"
+                and failed
+                or stop.applies == "on_unavailable"
+                and partial
+                or stop.applies == "on_partial"
+                and (failed or partial)
+            ):
                 items.append(f"stop:{stop.code}")
-        mandatory_failed = any(status.get(s.name) not in {"satisfied", "not_taken"}
-                               for s in manifest.steps if s.mandatory)
+        mandatory_failed = any(
+            status.get(s.name) not in {"satisfied", "not_taken"}
+            for s in manifest.steps
+            if s.mandatory
+        )
         unmet = unmet or mandatory_failed
     else:
         unmet = any(s != "satisfied" for s in status.values())
@@ -574,52 +622,90 @@ def review(strategy: str, loaded: Loaded, project_id: UUID, case: str) -> Data:
     head = {f.path: f for f in fixture.head}
     renames = dict(fixture.renames)
     try:
-        result = match(base, head, mode=mode, renames=renames,
-                       candidate_limit=limits.candidates, comparison_limit=limits.comparisons)
+        result = match(
+            base,
+            head,
+            mode=mode,
+            renames=renames,
+            candidate_limit=limits.candidates,
+            comparison_limit=limits.comparisons,
+        )
         caps = {"REVIEW_COMPARISON_CAP"} if result.capped else set()
         producer = comparison.producers.get("parser", ADAPTER_VERSION)
         base_graph = build_graph("base", base, producer)
         head_graph = build_graph("head", head, producer)
         changed_head = frozenset(r.path for r in rows if r.change != "removed")
         changed_base = frozenset((r.previous_path or r.path) for r in rows if r.change != "added")
-        base_seeds = [k for k in base_graph.declarations
-                      if result.kinds.get(k, "removed") not in _STABLE]
-        head_seeds = [k for k in head_graph.declarations
-                      if result.kinds.get(k, "added") not in _STABLE]
+        base_seeds = [
+            k for k in base_graph.declarations if result.kinds.get(k, "removed") not in _STABLE
+        ]
+        head_seeds = [
+            k for k in head_graph.declarations if result.kinds.get(k, "added") not in _STABLE
+        ]
         stable = {k for k, kind in result.kinds.items() if kind in _STABLE}
-        base_traversal = traverse(base_graph, base_seeds,
-                                  stable | {p for p in base if p not in changed_base}, limits)
-        head_traversal = traverse(head_graph, head_seeds,
-                                  stable | {p for p in head if p not in changed_head}, limits)
+        base_traversal = traverse(
+            base_graph, base_seeds, stable | {p for p in base if p not in changed_base}, limits
+        )
+        head_traversal = traverse(
+            head_graph, head_seeds, stable | {p for p in head if p not in changed_head}, limits
+        )
         caps |= base_traversal.caps | head_traversal.caps
         tests = affected_tests(head_graph, set(changed_head & set(head)), set(head_seeds))
         eligible = [r for r in rows if r.eligibility == "eligible"]
-        analyzed = [r for r in eligible
-                    if (r.change == "removed" or r.path in head)
-                    and (r.change == "added" or (r.previous_path or r.path) in base)]
-        impact = summarize(base_traversal, head_traversal, tests,
-                           not caps and len(analyzed) == len(eligible))
+        analyzed = [
+            r
+            for r in eligible
+            if (r.change == "removed" or r.path in head)
+            and (r.change == "added" or (r.previous_path or r.path) in base)
+        ]
+        impact = summarize(
+            base_traversal, head_traversal, tests, not caps and len(analyzed) == len(eligible)
+        )
         facts = ReviewFacts(
-            project=str(project_id), comparison=comparison, base=base, head=head,
-            matches=result, base_graph=base_graph, head_graph=head_graph,
-            base_traversal=base_traversal, head_traversal=head_traversal, rule_set=None,
-            limits=limits, changed_paths=changed_head, base_paths=frozenset(fixture.base_paths),
+            project=str(project_id),
+            comparison=comparison,
+            base=base,
+            head=head,
+            matches=result,
+            base_graph=base_graph,
+            head_graph=head_graph,
+            base_traversal=base_traversal,
+            head_traversal=head_traversal,
+            rule_set=None,
+            limits=limits,
+            changed_paths=changed_head,
+            base_paths=frozenset(fixture.base_paths),
         )
         report = run_detectors(facts, renames)
         review_id = uuid5(project_id, f"g-eval-review/{case}/{strategy}")
         findings = build_findings(project_id, review_id, report.drafts, fixture.at)
-        ratio = min(1.0, len(analyzed) / len(eligible)) if eligible else (
-            0.0 if comparison.metadata_only else 1.0
+        ratio = (
+            min(1.0, len(analyzed) / len(eligible))
+            if eligible
+            else (0.0 if comparison.metadata_only else 1.0)
         )
         coverage = Coverage(
-            manifest=comparison.manifest, listed_paths=len(rows),
-            unknown_paths=comparison.manifest != "complete", eligible=len(eligible),
-            analyzed=len(analyzed), semantic_ratio=round(ratio, 6), impact=impact.coverage,
-            impact_frontier=len(impact.frontier), execution="none",
+            manifest=comparison.manifest,
+            listed_paths=len(rows),
+            unknown_paths=comparison.manifest != "complete",
+            eligible=len(eligible),
+            analyzed=len(analyzed),
+            semantic_ratio=round(ratio, 6),
+            impact=impact.coverage,
+            impact_frontier=len(impact.frontier),
+            execution="none",
             caps_reached=tuple(sorted(caps)),
         )
-        recommendation = evaluate(findings, coverage, comparison, report.evaluated, None, [],
-                                  fixture.at, body=policy.body or DEFAULT_POLICY)
+        recommendation = evaluate(
+            findings,
+            coverage,
+            comparison,
+            report.evaluated,
+            None,
+            [],
+            fixture.at,
+            body=policy.body or DEFAULT_POLICY,
+        )
     except ExternalError as error:
         return _refused(strategy, error.code, [], dict(findings=0, dispatches=0))
     decisions = {d.finding: d.disposition for d in recommendation.decisions}
@@ -632,27 +718,38 @@ def review(strategy: str, loaded: Loaded, project_id: UUID, case: str) -> Data:
         items.append(f"proof:{item.rule}:{item.evidence_class}")
         if decisions.get(item.id) == "blocking":
             items.append(f"blocking:{item.rule}:{where}")
-    names = {d.key: d.qualified_name for facts_ in (*base.values(), *head.values())
-             for d in facts_.declarations}
+    names = {
+        d.key: d.qualified_name
+        for facts_ in (*base.values(), *head.values())
+        for d in facts_.declarations
+    }
     heuristic = ambiguous = 0
     for found in result.matches[:64]:
         heuristic += int(found.confidence == "heuristic")
         ambiguous += int(bool(found.candidates) and (found.base is None or found.head is None))
         if found.base and found.head:
-            items.append(f"match:{found.kind}:{found.confidence}:"
-                         f"{label(names.get(found.base, ''), 48)}:"
-                         f"{label(names.get(found.head, ''), 48)}")
+            items.append(
+                f"match:{found.kind}:{found.confidence}:"
+                f"{label(names.get(found.base, ''), 48)}:"
+                f"{label(names.get(found.head, ''), 48)}"
+            )
     items.append(f"coverage:{'complete' if coverage.complete else 'partial'}")
     items.append(f"outcome:{recommendation.outcome}")
     causes = [item.cause_fingerprint for item in published]
     metrics: Data = dict(
-        findings=len(published), duplicates=len(causes) - len(set(causes)),
+        findings=len(published),
+        duplicates=len(causes) - len(set(causes)),
         blocking=sum(1 for d in decisions.values() if d == "blocking"),
-        heuristic_matches=heuristic, ambiguous=ambiguous, dispatches=0,
+        heuristic_matches=heuristic,
+        ambiguous=ambiguous,
+        dispatches=0,
         coverage_complete=int(coverage.complete),
     )
-    gaps = [f"rule_not_evaluated:{k}" for k, v in sorted(report.evaluated.items())
-            if v != "evaluated" and k in (policy.body or DEFAULT_POLICY).mandatory_rules]
+    gaps = [
+        f"rule_not_evaluated:{k}"
+        for k, v in sorted(report.evaluated.items())
+        if v != "evaluated" and k in (policy.body or DEFAULT_POLICY).mandatory_rules
+    ]
     return _observation(strategy, items, recommendation.outcome, metrics, gaps)
 
 

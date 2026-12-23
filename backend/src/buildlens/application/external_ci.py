@@ -68,8 +68,11 @@ def profile_reasons(profile: CIExecutionProfile, connection: ConnectionRecord) -
         reasons.add("CI_DEPLOY_PATH")
     if profile.token_permissions.get("id-token", "none") != "none":
         reasons.add("CI_OIDC_IDENTITY")
-    if any(value != "none" for key, value in profile.token_permissions.items()
-           if key in {"deployments", "packages", "actions", "administration", "environments"}):
+    if any(
+        value != "none"
+        for key, value in profile.token_permissions.items()
+        if key in {"deployments", "packages", "actions", "administration", "environments"}
+    ):
         reasons.add("CI_PRIVILEGED_TOKEN_SCOPE")
     privileged = sorted(set(profile.downstream_events) & PRIVILEGED_DOWNSTREAM)
     if privileged:

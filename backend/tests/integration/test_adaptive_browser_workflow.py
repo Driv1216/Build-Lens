@@ -127,9 +127,12 @@ def test_real_adaptive_graph_capture_localization_and_bounded_variants(
             },
         )
         published = post(path + "/publish", {})
-        revision_path=path + "/revisions/" + published["revision"]["id"]
-        report=post(revision_path+"/review",{"strategy":"repair"})
-        post(revision_path+"/approve",{"strategy":"repair","decision":{"review":report["review"]}})
+        revision_path = path + "/revisions/" + published["revision"]["id"]
+        report = post(revision_path + "/review", {"strategy": "repair"})
+        post(
+            revision_path + "/approve",
+            {"strategy": "repair", "decision": {"review": report["review"]}},
+        )
         from buildlens.domain.build_budget import STANDARD
         from buildlens.domain.build_run import BuildGrant
 

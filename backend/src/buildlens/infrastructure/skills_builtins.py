@@ -37,7 +37,8 @@ def _stop(code: str, text: str, applies: str = "always") -> dict[str, Any]:
 
 def _verify(name: str = "verify", **fields: Any) -> dict[str, Any]:
     return _step(
-        name, "verification.link",
+        name,
+        "verification.link",
         description="Link the approved native verification session and inspect its report.",
         **fields,
     )
@@ -59,37 +60,72 @@ _DEFINITIONS: Final[list[dict[str, Any]]] = [
         ),
         "inputs": [
             _input("boundary_keys", "string_list", "Entity keys at the changed trust boundary."),
-            _input("defensive_query", "string", "Literal text of the defensive check to find.",
-                   required=False, max_length=256),
+            _input(
+                "defensive_query",
+                "string",
+                "Literal text of the defensive check to find.",
+                required=False,
+                max_length=256,
+            ),
         ],
         "steps": [
-            _step("checklist", "skill.load_reference",
-                  arguments={"path": {"value": "references/checklist.md"}}, mandatory=False),
-            _step("owner-rules", "architecture.query",
-                  arguments={"keys": {"input": "boundary_keys"}, "view": {"value": "rules"}},
-                  expected_outputs=["relationships"]),
-            _step("data-flows", "flow.trace", needs=["owner-rules"],
-                  arguments={"keys": {"input": "boundary_keys"}, "view": {"value": "trace"},
-                             "depth": {"value": 4}},
-                  expected_outputs=["relationships"]),
-            _step("defensive-checks", "source.search_text", mandatory=False,
-                  arguments={"query": {"input": "defensive_query"}}),
+            _step(
+                "checklist",
+                "skill.load_reference",
+                arguments={"path": {"value": "references/checklist.md"}},
+                mandatory=False,
+            ),
+            _step(
+                "owner-rules",
+                "architecture.query",
+                arguments={"keys": {"input": "boundary_keys"}, "view": {"value": "rules"}},
+                expected_outputs=["relationships"],
+            ),
+            _step(
+                "data-flows",
+                "flow.trace",
+                needs=["owner-rules"],
+                arguments={
+                    "keys": {"input": "boundary_keys"},
+                    "view": {"value": "trace"},
+                    "depth": {"value": 4},
+                },
+                expected_outputs=["relationships"],
+            ),
+            _step(
+                "defensive-checks",
+                "source.search_text",
+                mandatory=False,
+                arguments={"query": {"input": "defensive_query"}},
+            ),
             _verify(needs=["data-flows"]),
         ],
         "obligations": [
-            {"id": "no-new-boundary-violation", "property_class": "security",
-             "property": "The change introduces no new violation at the reviewed trust boundary.",
-             "expected": "Approved security checks observe no violation on the reviewed paths.",
-             "mandatory": True, "critical": True, "evidence_steps": ["verify"]},
+            {
+                "id": "no-new-boundary-violation",
+                "property_class": "security",
+                "property": (
+                    "The change introduces no new violation at the reviewed trust boundary."
+                ),
+                "expected": "Approved security checks observe no violation on the reviewed paths.",
+                "mandatory": True,
+                "critical": True,
+                "evidence_steps": ["verify"],
+            },
         ],
         "capabilities": [*_ANALYSIS, "approval.verification"],
         "finding_steps": ["verify"],
         "next_action": "Review observed violations first; investigate possible exposure.",
         "stops": [
-            _stop("OBSERVED_SEPARATE_FROM_POSSIBLE",
-                  "Report observed violations separately from possible exposure."),
-            _stop("INCOMPLETE_PATHS_UNKNOWN",
-                  "Incomplete paths remain unknown, not safe.", "on_unavailable"),
+            _stop(
+                "OBSERVED_SEPARATE_FROM_POSSIBLE",
+                "Report observed violations separately from possible exposure.",
+            ),
+            _stop(
+                "INCOMPLETE_PATHS_UNKNOWN",
+                "Incomplete paths remain unknown, not safe.",
+                "on_unavailable",
+            ),
         ],
         "reference": (
             "# Security review checklist\n\n"
@@ -119,40 +155,70 @@ _DEFINITIONS: Final[list[dict[str, Any]]] = [
             _input("caller_keys", "string_list", "Entity keys of affected services."),
         ],
         "steps": [
-            _step("compare-schema", "impact.compare_snapshots",
-                  arguments={"snapshots": {"input": "comparison"}},
-                  expected_outputs=["mode"]),
-            _step("inspect-column", "impact.entity_exposure", needs=["compare-schema"],
-                  when={"step": "compare-schema", "outcome": ["satisfied"]},
-                  arguments={"entity": {"input": "entity"}}),
-            _step("baseline-gap", "skill.load_reference", needs=["compare-schema"],
-                  when={"step": "compare-schema", "outcome": ["unavailable"]},
-                  arguments={"path": {"value": "references/missing-baseline.md"}},
-                  mandatory=False),
-            _step("find-callers", "flow.trace", needs=["inspect-column"],
-                  arguments={"keys": {"input": "caller_keys"}, "view": {"value": "trace"},
-                             "depth": {"value": 3}},
-                  expected_outputs=["relationships"]),
+            _step(
+                "compare-schema",
+                "impact.compare_snapshots",
+                arguments={"snapshots": {"input": "comparison"}},
+                expected_outputs=["mode"],
+            ),
+            _step(
+                "inspect-column",
+                "impact.entity_exposure",
+                needs=["compare-schema"],
+                when={"step": "compare-schema", "outcome": ["satisfied"]},
+                arguments={"entity": {"input": "entity"}},
+            ),
+            _step(
+                "baseline-gap",
+                "skill.load_reference",
+                needs=["compare-schema"],
+                when={"step": "compare-schema", "outcome": ["unavailable"]},
+                arguments={"path": {"value": "references/missing-baseline.md"}},
+                mandatory=False,
+            ),
+            _step(
+                "find-callers",
+                "flow.trace",
+                needs=["inspect-column"],
+                arguments={
+                    "keys": {"input": "caller_keys"},
+                    "view": {"value": "trace"},
+                    "depth": {"value": 3},
+                },
+                expected_outputs=["relationships"],
+            ),
             _step("rollout-plan", "plan.link", needs=["find-callers"]),
             _verify("disposable-check", needs=["rollout-plan"]),
         ],
         "obligations": [
-            {"id": "previous-payload-compatible", "property_class": "persistence",
-             "property": "A previously valid payload works on the new schema.",
-             "expected": "Approved disposable-environment checks round-trip retained fixtures.",
-             "setup": "Disposable database restored from defined fixtures; never production.",
-             "mandatory": True, "critical": True, "evidence_steps": ["disposable-check"]},
+            {
+                "id": "previous-payload-compatible",
+                "property_class": "persistence",
+                "property": "A previously valid payload works on the new schema.",
+                "expected": "Approved disposable-environment checks round-trip retained fixtures.",
+                "setup": "Disposable database restored from defined fixtures; never production.",
+                "mandatory": True,
+                "critical": True,
+                "evidence_steps": ["disposable-check"],
+            },
         ],
         "capabilities": [*_ANALYSIS, "approval.plan", "approval.verification"],
         "finding_steps": ["disposable-check"],
         "next_action": "Resolve unmet compatibility obligations before rollout.",
         "stops": [
-            _stop("NO_LIVE_PRODUCTION_MIGRATION",
-                  "No live production migration is run or proposed for execution."),
-            _stop("DISPOSABLE_ENVIRONMENT_REQUIRED",
-                  "Compatibility and preservation claims require approved disposable checks."),
-            _stop("MISSING_BASELINE_UNRESOLVED",
-                  "A missing baseline leaves the comparison unresolved.", "on_unavailable"),
+            _stop(
+                "NO_LIVE_PRODUCTION_MIGRATION",
+                "No live production migration is run or proposed for execution.",
+            ),
+            _stop(
+                "DISPOSABLE_ENVIRONMENT_REQUIRED",
+                "Compatibility and preservation claims require approved disposable checks.",
+            ),
+            _stop(
+                "MISSING_BASELINE_UNRESOLVED",
+                "A missing baseline leaves the comparison unresolved.",
+                "on_unavailable",
+            ),
         ],
         "reference": (
             "# Missing baseline\n\n"
@@ -180,33 +246,60 @@ _DEFINITIONS: Final[list[dict[str, Any]]] = [
             _input("consumer_keys", "string_list", "Entity keys of affected consumers."),
         ],
         "steps": [
-            _step("compare-manifests", "impact.compare_snapshots",
-                  arguments={"snapshots": {"input": "comparison"}}),
-            _step("find-usage", "source.search_text", needs=["compare-manifests"],
-                  arguments={"query": {"input": "package"}}),
-            _step("consumers", "flow.trace", needs=["find-usage"],
-                  arguments={"keys": {"input": "consumer_keys"}, "view": {"value": "trace"},
-                             "depth": {"value": 2}}),
-            _step("formats", "skill.load_reference", mandatory=False,
-                  arguments={"path": {"value": "references/supported-formats.md"}}),
+            _step(
+                "compare-manifests",
+                "impact.compare_snapshots",
+                arguments={"snapshots": {"input": "comparison"}},
+            ),
+            _step(
+                "find-usage",
+                "source.search_text",
+                needs=["compare-manifests"],
+                arguments={"query": {"input": "package"}},
+            ),
+            _step(
+                "consumers",
+                "flow.trace",
+                needs=["find-usage"],
+                arguments={
+                    "keys": {"input": "consumer_keys"},
+                    "view": {"value": "trace"},
+                    "depth": {"value": 2},
+                },
+            ),
+            _step(
+                "formats",
+                "skill.load_reference",
+                mandatory=False,
+                arguments={"path": {"value": "references/supported-formats.md"}},
+            ),
             _verify("compatibility-check", needs=["consumers"]),
         ],
         "obligations": [
-            {"id": "consumers-compatible", "property_class": "contract",
-             "property": "Affected consumers keep working with the upgraded dependency.",
-             "expected": "Selected compatibility checks pass in the isolated environment.",
-             "mandatory": True, "critical": False, "evidence_steps": ["compatibility-check"]},
+            {
+                "id": "consumers-compatible",
+                "property_class": "contract",
+                "property": "Affected consumers keep working with the upgraded dependency.",
+                "expected": "Selected compatibility checks pass in the isolated environment.",
+                "mandatory": True,
+                "critical": False,
+                "evidence_steps": ["compatibility-check"],
+            },
         ],
         "capabilities": [*_ANALYSIS, "approval.verification"],
         "finding_steps": ["compatibility-check"],
         "next_action": "Run the unexecuted compatibility checks through native verification.",
         "stops": [
             _stop("NO_HOST_INSTALL", "No package is installed on the host."),
-            _stop("ADVISORY_EVIDENCE_STALE",
-                  "Advisory data is not fetched; treat advisory evidence as stale."),
-            _stop("UNSUPPORTED_OR_UNEXECUTED",
-                  "Unsupported package formats and unexecuted tests are reported, not passed.",
-                  "on_unavailable"),
+            _stop(
+                "ADVISORY_EVIDENCE_STALE",
+                "Advisory data is not fetched; treat advisory evidence as stale.",
+            ),
+            _stop(
+                "UNSUPPORTED_OR_UNEXECUTED",
+                "Unsupported package formats and unexecuted tests are reported, not passed.",
+                "on_unavailable",
+            ),
         ],
         "reference": (
             "# Supported formats\n\n"
@@ -234,37 +327,69 @@ _DEFINITIONS: Final[list[dict[str, Any]]] = [
             _input("baseline", "snapshot", "Admitted baseline snapshot."),
         ],
         "steps": [
-            _step("rules-change", "architecture.query",
-                  arguments={"keys": {"input": "keys"}, "view": {"value": "rules"},
-                             "rule_version": {"input": "rule_version"}},
-                  expected_outputs=["relationships"]),
-            _step("rules-baseline", "architecture.query",
-                  arguments={"keys": {"input": "keys"}, "view": {"value": "rules"},
-                             "rule_version": {"input": "rule_version"},
-                             "at_snapshot": {"input": "baseline"}},
-                  expected_outputs=["relationships"]),
-            _step("crossings", "flow.trace", needs=["rules-change", "rules-baseline"],
-                  arguments={"keys": {"input": "keys"}, "view": {"value": "trace"},
-                             "depth": {"value": 3}}),
-            _step("conventions", "skill.load_reference", mandatory=False,
-                  arguments={"path": {"value": "references/classification.md"}}),
+            _step(
+                "rules-change",
+                "architecture.query",
+                arguments={
+                    "keys": {"input": "keys"},
+                    "view": {"value": "rules"},
+                    "rule_version": {"input": "rule_version"},
+                },
+                expected_outputs=["relationships"],
+            ),
+            _step(
+                "rules-baseline",
+                "architecture.query",
+                arguments={
+                    "keys": {"input": "keys"},
+                    "view": {"value": "rules"},
+                    "rule_version": {"input": "rule_version"},
+                    "at_snapshot": {"input": "baseline"},
+                },
+                expected_outputs=["relationships"],
+            ),
+            _step(
+                "crossings",
+                "flow.trace",
+                needs=["rules-change", "rules-baseline"],
+                arguments={
+                    "keys": {"input": "keys"},
+                    "view": {"value": "trace"},
+                    "depth": {"value": 3},
+                },
+            ),
+            _step(
+                "conventions",
+                "skill.load_reference",
+                mandatory=False,
+                arguments={"path": {"value": "references/classification.md"}},
+            ),
             _verify(needs=["crossings"], mandatory=False),
         ],
         "obligations": [
-            {"id": "hard-rule-witnessed", "property_class": "static",
-             "property": "Every reported hard-rule violation has a witnessed edge.",
-             "expected": "Native rule evaluation witnesses each violating edge.",
-             "mandatory": False, "critical": False, "evidence_steps": ["verify"]},
+            {
+                "id": "hard-rule-witnessed",
+                "property_class": "static",
+                "property": "Every reported hard-rule violation has a witnessed edge.",
+                "expected": "Native rule evaluation witnesses each violating edge.",
+                "mandatory": False,
+                "critical": False,
+                "evidence_steps": ["verify"],
+            },
         ],
         "capabilities": [*_ANALYSIS, "approval.verification"],
         "finding_steps": ["verify"],
         "next_action": "Triage new violations before historical debt.",
         "stops": [
-            _stop("SEPARATE_NEW_HISTORICAL_ADVISORY",
-                  "New violations, historical debt and advisory conventions are reported "
-                  "separately."),
-            _stop("HARD_RULE_NEEDS_WITNESS",
-                  "A hard rule is enforced only with a witnessed edge.", "on_unavailable"),
+            _stop(
+                "SEPARATE_NEW_HISTORICAL_ADVISORY",
+                "New violations, historical debt and advisory conventions are reported separately.",
+            ),
+            _stop(
+                "HARD_RULE_NEEDS_WITNESS",
+                "A hard rule is enforced only with a witnessed edge.",
+                "on_unavailable",
+            ),
         ],
         "reference": (
             "# Classification\n\n"
@@ -291,27 +416,39 @@ _DEFINITIONS: Final[list[dict[str, Any]]] = [
             _input("component", "string", "Literal component or route name to locate."),
         ],
         "steps": [
-            _step("locate", "source.search_text",
-                  arguments={"query": {"input": "component"}}),
-            _step("profiles", "skill.load_reference", mandatory=False,
-                  arguments={"path": {"value": "references/visual-evidence.md"}}),
+            _step("locate", "source.search_text", arguments={"query": {"input": "component"}}),
+            _step(
+                "profiles",
+                "skill.load_reference",
+                mandatory=False,
+                arguments={"path": {"value": "references/visual-evidence.md"}},
+            ),
             _verify("visual-verification", needs=["locate"]),
         ],
         "obligations": [
-            {"id": "visual-measured", "property_class": "behavior",
-             "property": "The approved visual coverage is measured on qualified captures.",
-             "expected": "Native visual verification reports measured, masked comparisons.",
-             "mandatory": True, "critical": True, "evidence_steps": ["visual-verification"]},
+            {
+                "id": "visual-measured",
+                "property_class": "behavior",
+                "property": "The approved visual coverage is measured on qualified captures.",
+                "expected": "Native visual verification reports measured, masked comparisons.",
+                "mandatory": True,
+                "critical": True,
+                "evidence_steps": ["visual-verification"],
+            },
         ],
         "capabilities": ["native.snapshot_read", "skill.reference", "approval.verification"],
         "finding_steps": ["visual-verification"],
         "next_action": "Qualify the missing runtime evidence, then re-run native verification.",
         "stops": [
-            _stop("MEASURED_EVIDENCE_ONLY",
-                  "Never substitute a model impression for a measured visual result."),
-            _stop("UNQUALIFIED_VISUAL_RUNTIME",
-                  "An unqualified VM, decoder or profile is reported as missing evidence.",
-                  "on_unavailable"),
+            _stop(
+                "MEASURED_EVIDENCE_ONLY",
+                "Never substitute a model impression for a measured visual result.",
+            ),
+            _stop(
+                "UNQUALIFIED_VISUAL_RUNTIME",
+                "An unqualified VM, decoder or profile is reported as missing evidence.",
+                "on_unavailable",
+            ),
         ],
         "reference": (
             "# Visual evidence\n\n"
@@ -338,30 +475,48 @@ _DEFINITIONS: Final[list[dict[str, Any]]] = [
             _verify("pinned-checks"),
             _step("defects", "investigation.link", mandatory=False),
             _step("ci-observation", "external.link", mandatory=False),
-            _step("notes-template", "skill.load_reference", mandatory=False,
-                  arguments={"path": {"value": "references/release-notes.md"}}),
-            _step("confirm-disclosure", "disclosure.confirm",
-                  needs=["pinned-checks"]),
+            _step(
+                "notes-template",
+                "skill.load_reference",
+                mandatory=False,
+                arguments={"path": {"value": "references/release-notes.md"}},
+            ),
+            _step("confirm-disclosure", "disclosure.confirm", needs=["pinned-checks"]),
         ],
         "obligations": [
-            {"id": "pinned-checks-pass", "property_class": "behavior",
-             "property": "The pinned release checks pass on the release candidate.",
-             "expected": "The linked native verification report is verified.",
-             "mandatory": True, "critical": True, "evidence_steps": ["pinned-checks"]},
+            {
+                "id": "pinned-checks-pass",
+                "property_class": "behavior",
+                "property": "The pinned release checks pass on the release candidate.",
+                "expected": "The linked native verification report is verified.",
+                "mandatory": True,
+                "critical": True,
+                "evidence_steps": ["pinned-checks"],
+            },
         ],
-        "capabilities": ["skill.reference", "approval.verification", "approval.investigation",
-                         "approval.external", "approval.disclosure"],
+        "capabilities": [
+            "skill.reference",
+            "approval.verification",
+            "approval.investigation",
+            "approval.external",
+            "approval.disclosure",
+        ],
         "provider_calls": 1,
         "finding_steps": ["pinned-checks"],
         "next_action": "Review the proposed ticket or documentation update; publish manually.",
         "stops": [
-            _stop("NO_RELEASE_OR_DEPLOYMENT",
-                  "Stop at readiness; no release, deployment or infrastructure mutation."),
-            _stop("CI_REMOTE_OBSERVATION",
-                  "CI reports remain remote observations unless independently verified."),
-            _stop("PROPOSAL_ONLY",
-                  "The ticket or documentation update is a proposal; BuildLens does not "
-                  "publish it."),
+            _stop(
+                "NO_RELEASE_OR_DEPLOYMENT",
+                "Stop at readiness; no release, deployment or infrastructure mutation.",
+            ),
+            _stop(
+                "CI_REMOTE_OBSERVATION",
+                "CI reports remain remote observations unless independently verified.",
+            ),
+            _stop(
+                "PROPOSAL_ONLY",
+                "The ticket or documentation update is a proposal; BuildLens does not publish it.",
+            ),
         ],
         "reference": (
             "# Release notes template\n\n"
@@ -422,7 +577,7 @@ def _files(definition: dict[str, Any]) -> tuple[RawFile, ...]:
         "license: Apache-2.0\n"
         "metadata:\n"
         "  publisher: BuildLens\n"
-        f"  release: \"{RELEASE_VERSION}\"\n"
+        f'  release: "{RELEASE_VERSION}"\n'
         "---\n"
         f"# {definition['title']}\n\n"
         f"{definition['guidance']}\n\n"

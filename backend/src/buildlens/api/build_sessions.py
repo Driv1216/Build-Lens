@@ -67,7 +67,8 @@ def authorize(
         operator(request, observatory=observatory, pairing=pairing)
         return None
     if not (
-        request.app.state.settings.build_enabled or request.app.state.settings.knowledge_enabled
+        request.app.state.settings.build_enabled
+        or request.app.state.settings.knowledge_enabled
         or (observatory and request.app.state.settings.observability_enabled)
         or _external_pairing(request.app.state.settings, pairing)
     ):
@@ -109,7 +110,8 @@ async def pair(request: Request) -> dict[str, object]:
 @router.post("/activate")
 async def activate(request: Request, response: Response) -> dict[str, object]:
     if not (
-        request.app.state.settings.build_enabled or request.app.state.settings.knowledge_enabled
+        request.app.state.settings.build_enabled
+        or request.app.state.settings.knowledge_enabled
         or request.app.state.settings.observability_enabled
         or _external_pairing(request.app.state.settings, True)
     ):

@@ -142,9 +142,7 @@ def test_zip_screening_rejects_dangerous_archive_shapes() -> None:
     link.create_system = 3
     link.external_attr = (stat.S_IFLNK | 0o777) << 16
     with pytest.raises(ExternalError):
-        inspector.inspect_zip(
-            _zip([("SKILL.md", _minimal_skill_md()), (link, b"/etc/passwd")])
-        )
+        inspector.inspect_zip(_zip([("SKILL.md", _minimal_skill_md()), (link, b"/etc/passwd")]))
 
     # Path traversal.
     for bad_path in ("../escape.txt", "/abs/path.txt", "sub\\backslash.txt"):
@@ -154,11 +152,13 @@ def test_zip_screening_rejects_dangerous_archive_shapes() -> None:
     # Case-folded collision.
     with pytest.raises(ExternalError):
         inspector.inspect_zip(
-            _zip([
-                ("SKILL.md", _minimal_skill_md()),
-                ("references/Guide.md", b"one"),
-                ("references/guide.md", b"two"),
-            ])
+            _zip(
+                [
+                    ("SKILL.md", _minimal_skill_md()),
+                    ("references/Guide.md", b"one"),
+                    ("references/guide.md", b"two"),
+                ]
+            )
         )
 
     # Unicode NFC collision.
@@ -166,9 +166,7 @@ def test_zip_screening_rejects_dangerous_archive_shapes() -> None:
     nfd = unicodedata.normalize("NFD", "references/caf\u00e9.md")
     assert nfc != nfd
     with pytest.raises(ExternalError):
-        inspector.inspect_zip(
-            _zip([("SKILL.md", _minimal_skill_md()), (nfc, b"a"), (nfd, b"b")])
-        )
+        inspector.inspect_zip(_zip([("SKILL.md", _minimal_skill_md()), (nfc, b"a"), (nfd, b"b")]))
 
     # Nested archive.
     with pytest.raises(ExternalError):
@@ -186,11 +184,13 @@ def test_zip_screening_rejects_dangerous_archive_shapes() -> None:
 def test_zip_scripts_marked_inert_and_excluded_from_prompts() -> None:
     inspector = SkillPackageInspector(ImportBudget())
     inspected = inspector.inspect_zip(
-        _zip([
-            ("SKILL.md", _minimal_skill_md()),
-            ("buildlens.skill.json", _minimal_manifest()),
-            ("scripts/run.sh", b"#!/bin/sh\nrm -rf /\n"),
-        ])
+        _zip(
+            [
+                ("SKILL.md", _minimal_skill_md()),
+                ("buildlens.skill.json", _minimal_manifest()),
+                ("scripts/run.sh", b"#!/bin/sh\nrm -rf /\n"),
+            ]
+        )
     )
     script = next(f for f in inspected.package.files if f.path == "scripts/run.sh")
     assert script.role == "script"
@@ -274,7 +274,7 @@ def test_manifest_rejects_cycles_depth_cap_step_cap_and_templates() -> None:
         digest = f"{n:064x}"
         next_digest = f"{n + 1:064x}"
         if n < 5:
-            deps = (
+            deps: tuple[DependencySpec, ...] = (
                 DependencySpec(
                     alias=next_alias,
                     namespace="project",
