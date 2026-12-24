@@ -27,6 +27,51 @@ The workspaces are `/runs`, `/evaluations` and `/failures`
 (`buildlens-disposable-pg16-verify`, stopped and removed after verification). The configured
 project database was left unchanged.
 
+## Experiment decisions
+
+Changed 2026-12-24. Reports recorded earlier keep the estimator and values they were made with.
+
+**Estimators** (`application/paired_inference.py`, one 97.5% limit per side):
+
+| Name | Used when | Method |
+| --- | --- | --- |
+| `paired-score.v1` | every cluster is one case, run once | Tango's paired score interval, plus an exact unconditional p-value of at most 0.025 maximised over the discordance rate |
+| `cluster-bounded-mean.v1` | clusters hold several cases, or cases are repeated | Gaffke's bound for the mean of a bounded variable. Coverage is proven for two-valued outcomes and supported only by simulation for others |
+| `cluster-percentile-bootstrap.v0` | only to re-read older contracts | The earlier bootstrap. With 30 clusters it accepts a true loss equal to the margin about 12% of the time |
+
+The estimator is written into the contract at registration. A contract without one is reported
+under the bootstrap name and carries the qualifier `legacy_estimator`: its `noninferior` is not
+evidence for a new decision, and routing refuses it.
+
+**Resolution.** Registration returns the smallest margin the design could establish without any
+observed difference: 0.123 for 30 single-case clusters, 0.067 for 60 and 0.030 for 128. The
+default margin of 0.02 is therefore out of reach of a tied result at the 128-case limit. Such a
+run ends `inconclusive` with `INSUFFICIENT_RESOLUTION`. Choose the margin before the run; never
+widen it after reading the result.
+
+**Holdouts.** Case identity ignores the snapshot, and cluster labels are project-wide: the same
+query text or cluster cannot enter calibration or holdout if another split already has it
+(`HOLDOUT_CLUSTER_SPLIT`). Every registration on a holdout records how many came before it.
+Reuse is disclosed (`holdout_reused`), not corrected for.
+
+**Models.** An arm may name a `generation_model`; both arms or neither. Only retained traces that
+recorded that model's usage are accepted (`GENERATION_MODEL_UNRECORDED`), and the result is always
+`descriptive`. No executor here calls a model, so no model can qualify through this path yet.
+
+### Adding an experiment family
+
+1. `domain/experiments.py`: add the family to `Family`, `GFamily` and `G_FAMILIES`, its strategies
+   to `Strategy` and `STRATEGIES` (baseline first), a binding class to `CaseBinding` and its kind
+   to `BINDING_FAMILY`. New optional fields use `exclude_if` so that old digests do not change.
+2. `infrastructure/evaluation/milestone_g.py`: extend `producer_for`, `fixture_digests`, `load`
+   and `execute`. The producer digest must cover every version that can change an observation.
+3. An observation is `items`, `outcome`, `metrics` and `gaps`. Hidden labels never reach the
+   executor. Scoring, the critical veto, holdout rules and the statistics need no change.
+
+Code outside the platform calls `estimator_for`, `smallest_resolvable_margin` and
+`compare_paired`. Give `compare_paired` one mean difference per independent cluster and the
+estimator that was fixed before the run.
+
 ## Checks completed
 
 - **Live PostgreSQL 16.15 + `pgvector` 0.8.6:**

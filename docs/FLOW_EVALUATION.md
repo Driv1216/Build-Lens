@@ -146,3 +146,9 @@ Worker-spawning operations must run from guarded script files, not a stdin main 
 Databases and temporary corpus copies are retained as reproducibility evidence until the
 owner explicitly chooses to remove them. Original evaluation files and historical failed
 attempts remain available; failure is not rewritten as success.
+
+## Reproducing the TypeScript enumeration
+
+The retained evaluation used TypeScript 5.7.3, and `flow_source_index.mjs` refuses any other version.
+The frontend has since moved on, so the checker has its own pinned install. Run `npm ci` in
+`backend/scripts/typescript_oracle` before `scripts/flow_evaluate.py`.

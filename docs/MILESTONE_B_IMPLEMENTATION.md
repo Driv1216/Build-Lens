@@ -42,6 +42,44 @@ Enable `BUILDLENS_BUILD_ENABLED`, set a random operator credential of at least 3
 `BUILDLENS_BUILD_RUNTIME_ROOT` outside the project and private candidate root. The configured developer database has not been
 modified by the implementation checks; database tests use disposable instances and databases.
 
+## Contracts changed in December 2026
+
+These replace the matching statements elsewhere in this record. Older records stay readable, and
+their digests do not change. Migration `0046_build_applied` is required.
+
+**Editing.** Model decisions use `build-edit.v2`. A replacement quotes the exact text it replaces;
+the text must occur once, or once at a given `start_line`. All edits to a file resolve against its
+original content, so one batch can change a file in several places. Refusals name the cause:
+`ANCHOR_MISSING`, `ANCHOR_AMBIGUOUS` (with line numbers), `EDITS_OVERLAP`, `STALE_PREIMAGE`.
+Operators may still submit the older offset form. Reads take line ranges and report the next line.
+
+**Protected paths.** A grant does not cover CI workflows, Git hooks, `.envrc` and similar files that
+run code on a developer machine, even inside a granted directory. List a path in the grant's
+`scope.unprotected` to include it. Only the terminal credential may create or approve such a grant.
+`Makefile`, `conftest.py` and `package.json` also run code but are ordinary edit targets, so they are
+not protected by default.
+
+**Interrupted and refused rounds.** An expired request, a malformed answer, a refusal or a failed
+preview returns the Build to a state with a next step. `GET /builds/{run}/next-actions` lists the
+legal steps. Settled rounds are charged the usage the provider reported; unknown usage keeps the
+full reservation. A task that needs no edit is completed with a rationale and evidence, which never
+satisfies a verification obligation.
+
+**Verdicts.** A behaviour requirement is met by a check that failed on the baseline and passes on
+the candidate (`fail_to_pass`), or by one whose target did not exist on the baseline (`new_target`).
+If its checks already passed before the change, the requirement is `preserved_only` and the report is
+`partially_verified`. Owner-declared repository checks (tests, lint, typecheck, build) are pinned with
+`verification prepare --policy POLICY.json`. The guest image has no package manager or test
+framework, so without a runnable policy the report says `regression_not_executed`.
+
+**Verification time.** A check declares its upper bound: two sides, each repeated, with 15 seconds of
+VM overhead per job. The default check declares 300 seconds. It is refused before it starts with
+`VERIFICATION_DEADLINE_INSUFFICIENT` if the caller allows less. `advance` allows
+`BUILDLENS_BUILD_VERIFICATION_TIMEOUT_SECONDS` (default 360). A workflow step allows at most 170
+seconds, so use shorter job limits or run the session as jobs (see `BACKGROUND_JOBS.md`).
+
+**Application.** See "Direct checkout application and recovery" below.
+
 ## Candidate identity, retention and scaling
 
 Typed create/replace/delete/rename batches validate the entire result before publishing a new
@@ -185,13 +223,15 @@ request deadlines have installation settings. Profile names are not universal ta
 
 ## Direct checkout application and recovery
 
-Application requires a current complete `verified` report, receipt reauthentication, exact candidate,
+Application requires a current complete `verified` report, or a `partially_verified` one the owner
+explicitly accepts. It also requires receipt reauthentication, exact candidate,
 unchanged approved Plan, destination, Git identity and owner-reviewed file proposal. Acceptance is
 its own explicit operation; implementation or verification alone cannot apply files. The model
 has no acceptance, application or recovery-grant action.
 
 The supported destination is an ordinary canonical Git checkout on APFS, on the same volume as
-its private escrow. Linked worktrees, missing destination parents, unsupported file metadata,
+its private escrow. Missing destination directories are listed in the proposal, created parent
+first and journaled. Linked worktrees, unsupported file metadata,
 hardlinks, symlinks, special files, nonzero filesystem flags and ambiguous rename deltas fail
 safely. Current direct-application batches are limited to 128 changed files. Existing file modes,
 UID/GID and platform provenance attributes are preserved; ACLs and other extended attributes
@@ -216,8 +256,23 @@ Recovery compares actual target/escrow placements against the durable intent and
 metadata identities. A crash between exchange and journal completion can be established without
 replaying the mutation. Partial staging, changed files, displaced-version changes or uncertain
 placements remain `recovery_required`. Recovery never guesses a rollback or overwrites changes
-just to finish. Further developer reconciliation requires inspecting retained versions and a new
-reviewed candidate; the API deliberately cannot force a conflicting recovery.
+just to finish.
+
+Every verification session of the same checkpoint counts, including abandoned ones. A failing
+receipt in any of them blocks application until the owner explains that receipt in at least 20
+characters. The preview then has no confirmation and lists `blockers`. The explanations become part
+of the confirmed proposal.
+
+A partial application is finished or undone by a second previewed step: `complete` writes the
+remaining new files, and `restore` writes the retained old ones. Each has its own confirmation. Only
+files that still hold the exact old or new content are touched; every other file is skipped and
+reported, and the journal stays `recovery_required`. A restore removes a directory it created only
+if it is empty. It writes a fresh copy, so the original inode stays in escrow. A cancelled Build can
+still be restored but not completed. Directories emptied by an application are left in place.
+
+A settled application ends the Build as `applied`, which frees the project for the next one. Tests
+stop a real process at every journal, directory and rename step, before and after it, and recover
+in both directions. They do not cover power loss.
 
 ## Operator workflow
 
@@ -240,6 +295,12 @@ reviewed candidate; the API deliberately cannot force a conflicting recovery.
    checkout proposal and confirmation digest. `apply --payload ACCEPTANCE.json` binds that digest,
    verification ID, current Build generation, request UUID and `quiescent: true`. `get --execution`
    inspects the journal; `recover --execution --payload ...` requires its current recovery digest.
+   To answer blockers, preview again with `--payload` containing `explanations` (receipt ID to text)
+   and `accept_partially_verified`, and repeat both fields in the acceptance. For a partial
+   application use `recovery-preview --payload '{"action": "restore"}'` saved as a file, then
+   `recovery` with the action, its confirmation, a fresh request UUID and `quiescent: true`.
+6. `buildlens build list`, `verifications` and `next-actions` show what exists and what can happen
+   next. Lists are newest first with a cursor.
 
 The paired `/build` workbench exposes specification review, approval, execution, report, exact
 application preview, explicit quiescence acceptance and recovery inspection. APIs remain disabled

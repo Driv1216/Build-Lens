@@ -1,16 +1,20 @@
 # BuildLens architecture
 
-BuildLens is a modular monolith through **Phase 3, Stage 13 — Semantic Project Model**.
-React/Vite calls FastAPI; PostgreSQL is authoritative. Snapshots, structural analysis, and
-processing are explicit user operations; embedding preparation is a separate persistent operation.
-No repository modules are imported or executed.
+BuildLens is a modular monolith. React/Vite calls FastAPI; PostgreSQL is authoritative. Snapshots,
+structural analysis and processing are explicit user operations; embedding preparation is a separate
+persistent operation. Analysis never imports or executes repository modules; only an approved Build
+verification runs project code, inside its virtual machine. The sections below follow the stages in
+order. The December 2026 changes across all of them are in
+[ARCHITECTURE_OVERHAUL.md](ARCHITECTURE_OVERHAUL.md).
 
 ## Boundaries
 
 - `domain` owns immutable observations, stable identities, producer contracts, eligibility,
   shared decoding, source coordinates, and content screening.
-- `application` owns use cases and typed store, reader, inspector, and analyzer ports. It has no
-  SQLAlchemy, FastAPI, or infrastructure imports.
+- `application` owns use cases and typed store, reader, inspector, and analyzer ports. It must not
+  import SQLAlchemy, FastAPI or infrastructure. `tests/unit/test_architecture_boundaries.py` enforces
+  this and lists the known violations: five infrastructure imports, LangGraph and LangSmith in
+  `agent_runtime`, and SQLAlchemy in `embeddings`. That list may only shrink.
 - `infrastructure` implements PostgreSQL stores, inventory, bounded Git invocation, secure POSIX
   traversal, supervised execution of trusted BuildLens readers/parsers/processors, and an optional
   offline Sentence Transformers worker.
@@ -20,7 +24,8 @@ No repository modules are imported or executed.
 
 Operations read and produce observations outside publication transactions. Trusted reusable
 workers have parent-enforced deadlines and byte progress accounting; timeout/crash terminates
-and replaces the worker. They are synchronous operation helpers, not a background job platform.
+and replaces the worker. They are synchronous operation helpers. Queued work is separate: an opt-in
+worker process runs jobs from PostgreSQL ([BACKGROUND_JOBS.md](BACKGROUND_JOBS.md)).
 
 ## Persistence and publication
 
@@ -30,8 +35,9 @@ Structural runs own per-artifact outcomes, lexical symbols, and unresolved impor
 runs own artifact outcomes and exact source chunks. Stable symbol identities belong to a
 project's artifact identity; observation UUIDs belong to one retained run.
 
-Publication locks the snapshot row and checks captured authority. Structural persistence flushes
-analysis and artifact outcomes before identities and parent-first symbols, then imports. Processing
+Publication locks the snapshot row and checks captured authority. Structural persistence writes
+analysis, artifacts, identities, symbols and evidence in bulk (`infrastructure/persistence/bulk.py`)
+and locks the snapshot row only for the final authority check. Processing
 persists its run before outcomes and chunks. Active pointers change only inside a successful
 transaction. Failed attempts remain separate from usable evidence. A competing attempt is retained
 as superseded and cannot overwrite changed authority. Returned observations contain persisted
@@ -87,6 +93,15 @@ and reuse provenance. Publication locks the snapshot and atomically inserts the 
 before moving `active_embedding_run_id`. Failed and superseded attempts cannot replace active
 evidence or supply reuse.
 
+Preparation can be interrupted. Each worker batch of at most 32 chunks is written to
+`embedding_vector_cache` (migration `0049`), keyed by project, embedding contract and text hash, so
+a stopped, failed or timed-out attempt loses at most one batch and the next attempt embeds only what
+is missing. A vector depends on nothing else, so it also survives a processing-contract change. The
+immutable run is still published whole, in one transaction; nothing is searchable before that. A row
+taken from this cache is labelled `cached`, never `reused`, because it names no source row. One
+preparation runs at a time and a second is refused. Searches share the model worker with it, wait
+for at most the batch in progress, and give up at their own deadline.
+
 The pinned CPU MiniLM adapter embeds `chunk.content` verbatim. Long documents are tokenized without
 truncation, split into consecutive token-ID payload windows, encoded in batches, normalized per
 window, averaged by non-special-token count, and normalized again. Queries are trimmed only at the
@@ -104,6 +119,27 @@ The common snapshot-scoped `/search` contract requires `exact`, `lexical`, `sema
 retrieval session holds one shared snapshot lock while PostgreSQL selects candidate metadata and
 hydrates final IDs. Every branch revalidates current processing authority, structural dependencies,
 ownership, quarantine/supersession, filters, and source hashes before returning.
+
+Pointers, flags and revisions are read again on every check, under the shared snapshot lock. The
+comparison of a run with its structural dependencies reads every symbol, but both sides are written
+once, so its result is remembered per process by run, analysis and dependency contract. Rows edited
+by hand in the database are therefore noticed only by a new process.
+
+Two lexical rankings exist. `BUILDLENS_RETRIEVAL_POLICY` selects the default, a search request may
+name another in `policy`, and results and evaluation manifests record the one that ran.
+`stage8.retrieval.v2` is the default since 2026-12-24; [the evaluation
+record](EVALUATION.md#lexical-v2-against-v1-24-december-2026) gives the measurements.
+
+**`stage8.retrieval.v2`** ranks with BM25F, computed in PostgreSQL. `chunk_lexical_documents`
+(migration `0048`) holds one `english` text-search document per chunk of an active run, written in
+the transaction that publishes the run. The path, qualified symbol name, heading path and JSON path
+form the header field with weight 3; the content has weight 1. Both are split at camelCase and at
+every non-alphanumeric character, so `getUser`, `get_user` and "get user" are the same words. One
+matching word is enough to be a candidate; rare words count more, and long chunks count less
+(k1 0.9, b 0.4). Document frequencies cover the whole searched run, before filters. Exact symbol and
+path matches still come first. A question of stop words alone has no lexical candidates.
+
+**`stage8.retrieval.v1`** is unchanged and described next. Exact matching is common to both.
 
 Exact matching bypasses normalization and compares declaration name, qualified name, and full
 artifact-processing locator using literal case-sensitive `C` collation. Lexical matching applies
@@ -190,8 +226,11 @@ execution evidence and limits are recorded in CURRENT_STATE.md. The OpenAI paid 
 
 ## Security and resources
 
-The API is a local, unauthenticated interface bound to loopback. Host/origin restrictions and JSON
-mutation guards protect browser entry points; they are not an authentication system. PostgreSQL
+The API is a local interface bound to loopback and is unauthenticated by default. Host/origin
+restrictions and JSON mutation guards protect browser entry points; they are not an authentication
+system. `BUILDLENS_API_PAIRING_REQUIRED` opts in to requiring the operator credential or a paired
+session on every route; see [SECURITY_MODEL.md](SECURITY_MODEL.md) for the boundary and its limits.
+PostgreSQL
 Compose exposure is loopback-only and credentials must come from environment configuration.
 
 Inventory, ignore controls, fingerprints, and processing use descriptor-relative no-follow
@@ -399,14 +438,20 @@ deferred, not passed.** Design, deviations and verification: [SEMANTIC_MODEL.md]
 - Additive per-artifact passes are recorded in `artifact_extractions`, each with its own contract digest:
   - `python-facts.v1`, a second `ast` + `tokenize` pass beside the unchanged parser
   - `typescript-declarations.v1` and `javascript-declarations.v1`, parse-only `tree-sitter` in the same supervised worker, with a canary handshake and fail-closed grammar checks
-- `domain/extractors.py` is the language registry.
+  - `syntax-<language>.v1` for Go, Rust, Java, C, C++, C#, Ruby, PHP, SQL and Shell: declaration names, containment and spans from a tree-sitter grammar, and nothing else. No imports, references or resolution are claimed (`infrastructure/structural/syntax_only.py`)
+- `domain/extractors.py` is the language registry; `tier` separates resolved from `syntax_only` languages.
+
+**Incremental evidence and coverage (migration `0052`)**
+- Reuse and identity continuity look for the nearest verified evidence of the same artifact in the project, so an un-analysed snapshot does not break either. Continuity depends on the identity scheme, not on the reader or Python patch version (`declaration-continuity.v2`).
+- Unchanged files are exempt from the operation deadline and byte budget. When a limit still drops a file that had evidence, the run is stored but not activated (`withheld_limit_loss`); repeat it to continue, or pass `accept_coverage_loss=true`.
+- `structural_analyses.coverage` counts syntax-only, unsupported, generated, partially parsed and limited files (`domain/structural.py` documents the keys). A run with unsupported source files is `partial`, never `complete`.
 
 **Authority**
 - A parsed non-Python artifact must reference its declaration extraction (DB CHECK).
 - It is current only while that contract is current (M4). Python evidence in the same run is unaffected.
 
 **Processing**
-- Processing admits `.ts/.tsx/.js/.jsx` (not `.min.js`) behind the same structural prerequisite.
+- `processor_route` (`application/processors.py`) names the processor for every file. Declaration languages need verified structure; `syntax_only` chunks follow grammar declarations; `text_only` chunks are plain text of a recognised format without symbols; lockfiles and generated files have no route.
 - Chunks are cut from offset-precise declaration regions.
 - `artifact_processings.fingerprint_scheme` tags TS/JS dependencies (`ts-declarations-dependency.v1`); `NULL` remains the legacy Python fingerprint.
 - A TS extractor contract change makes processing runs that contain TS dependencies stale, because Stage 5 freshness is run-level. Runs without TS dependencies are unaffected.
@@ -498,7 +543,8 @@ deviations: [ARCHITECTURE_INTELLIGENCE.md](ARCHITECTURE_INTELLIGENCE.md).
   - response and branch panels;
   - a step inspector with stored source.
   State lives in URL parameters, and requests go through the same stale-safe `useRequest`/`useLatestRequest` hooks.
-- **Explanations (Milestone E).** `application/flow_explanation.py` explains a pinned trace through the unchanged Stage 13 outbound gate and generators: plan → confirm → one ticketed request. `flow-validator.v1` keeps only claims consistent with the trace's steps, tiers, lanes, effects and outcomes. Explanations live in `flow_explanation_*` tables (migration `0019`), never write the flow model and are never Ask evidence.
+- **References.** `domain/flow_references.py` projects the flow graph into `flow_symbol_references` (migration `0050`): who uses a symbol, with tier, conditions and witness edges. `application/flow_references.py` serves it with the reasons a use could be missing. It is not a second call graph.
+- **Explanations (Milestone E).** `application/flow_explanation.py` explains a pinned trace through the unchanged Stage 13 outbound gate and generators: plan → confirm → one ticketed request. The model selects facts by id, `flow-validator.v2` checks each against the trace, and BuildLens writes the sentences. Explanations live in `flow_explanation_*` tables (migration `0019`), never write the flow model and are never Ask evidence.
 
 ## Stages 17–18 — Engineering Planning and Native Tools
 

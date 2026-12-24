@@ -68,13 +68,20 @@ preview, approve the exact preview digest and reconcile attempts.
 Terminal-only: `skills/versions/{id}/trust` and `skills/versions/{id}/revoke`. Skill execution
 runs in the skill service, outside the generic LangGraph dispatcher.
 
+A step runs at most once. Trust is read again in the transaction that admits a step, so a
+revocation by another process stops the next step. A step that fails unexpectedly settles
+`unavailable` (`SKILL_STEP_FAULT`, or `SKILL_STEP_INTERRUPTED` when its request was cancelled). If
+the process died, reading or advancing the run 60 seconds after the step's deadline settles it as
+`SKILL_STEP_OUTCOME_UNKNOWN`. Cancelling closes the run and all its open steps together.
+
 ### Stage 37 — semantic review (`0044_reviews`)
 
 | Layer | Files |
 | --- | --- |
-| Domain | `domain/reviews.py` (origins, frozen comparison, path rows, coverage, declarations, matches, findings, rules, policy, exceptions, publications, audit) |
-| Application | `application/reviews_service.py`, `reviews_intake.py` (freeze, manifests, cursors, PR reconciliation), `reviews_matcher.py` (exact and calibrated correspondence), `reviews_impact.py` (graphs, bounded reverse traversal, affected tests), `reviews_detectors.py` (rule detectors, adjudication), `reviews_policy.py` (findings, history, policy evaluation, publication rendering), `reviews_ports.py` |
-| Infrastructure | `infrastructure/reviews_parser.py`, `reviews_runtime.py`, `persistence/reviews.py`, `persistence/reviews_schema.py` |
+| Domain | `domain/reviews.py` (origins, frozen comparison, path rows, coverage, declarations, matches, findings, rules, policy, exceptions, publications, audit, version constants: `PARSER_VERSION`, `POLICY_EVALUATION_VERSION`, `MATCHER_VERSION`, `IMPACT_VERSION`, `DETECTORS_VERSION`, `CAUSE_VERSION`) |
+| Application | `application/reviews_service.py`, `reviews_engine.py` (pure shared entry point `analyze` + `settle`), `reviews_intake.py` (freeze, manifests, cursors, PR reconciliation, module configs), `reviews_matcher.py` (exact and calibrated correspondence), `reviews_binding.py` (symbol binding via `application/module_resolution.py`), `reviews_context.py` (bounded mention scan for caller context), `reviews_impact.py` (graphs, bounded reverse traversal, affected tests), `reviews_facts.py` (shared detector helpers), `reviews_contracts.py` (consumer-driven API and Python argument checks), `reviews_detectors.py` (rule detectors, adjudication), `reviews_policy.py` (findings, history, policy evaluation, publication rendering), `reviews_ports.py` |
+| Infrastructure | `infrastructure/reviews_parser.py`, `reviews_python.py`, `reviews_script.py`, `reviews_syntax.py`, `reviews_evidence.py` (Build receipts, project decisions, local merge bases), `reviews_runtime.py`, `persistence/reviews.py`, `persistence/reviews_schema.py` |
+| Scripts | `backend/scripts/review_calibration.py` (offline synthetic correspondence challenge; labelled `synthetic`) |
 | HTTP | `api/reviews_routes.py`, `api/reviews_schemas.py`: `reviews`, `reviews/audit`, `reviews/{id}[/paths\|declarations\|matches\|findings\|publications]`, `reviews/findings/{id}`, `reviews/publications/{id}[/approve\|reconcile]`, `review-policies[/active\|exceptions\|{id}[/preview\|activate]]`, `review-policies/exceptions/{id}/activate` |
 | CLI | `cli/reviews_cli.py` → `buildlens review snapshots\|build\|patch\|pull-request\|list\|show\|paths\|matches\|findings\|finding\|audit`, `review policy propose\|list\|active\|show\|preview\|activate`, `review exception propose\|list\|approve`, `review publication preview\|show\|approve\|reconcile` |
 
@@ -154,6 +161,17 @@ lost response), the attempt is `delivery_unknown` and its ID is returned in the 
 resubmit; run `buildlens integrations reconcile` or the workspace **Reconcile** action, which
 settles to `confirmed_delivered`, `confirmed_not_delivered` or `ambiguous`.
 
+An attempt whose process died is settled the next time any attempt is read, approved or
+reconciled: `cancelled_before_send` if nothing had been dispatched, otherwise
+`delivery_unknown`. An attempt that may still be running answers
+`EXTERNAL_ATTEMPT_STILL_RUNNING`. The connection's grant is checked again in the transaction that
+marks the dispatch, so nothing is sent after a committed revocation.
+
+Revocation is recorded before the local credential is deleted. If deletion fails,
+`local_credentials` says `failed`; revoke again to finish. An unknown delivery on a revoked
+connection cannot be reconciled and keeps its target blocked, because looking it up would use the
+revoked credential.
+
 ### CI execution profile rules (`application/external_ci.py`)
 
 `github_actions.dispatch` and `github_actions.rerun_failed` need an owner-approved profile that
@@ -218,43 +236,115 @@ in-flight mutation per target.
 
 ## Review rule reference
 
-From `domain/reviews.py::RULES` (all version 1):
+From `domain/reviews.py::RULES` (version 2; `model.hypothesis` remains version 1). Stored policies
+keep `schema_version = "review-policy.v1"`; policies carrying older mandatory rule versions still
+load for reading, fail `parse_policy` with `REVIEW_POLICY_RULE_VERSION_MISMATCH`, and withhold
+clearance with `MANDATORY_RULE_VERSION_STALE:<rule>` during evaluation.
 
-| Rule | Family | Default severity | Native witness | Claim limit |
-| --- | --- | --- | --- | --- |
-| `api.removed_declaration` | api | high | yes | A broken supported static binding is testable; dynamic dispatch or reflection leaves a gap. |
-| `api.signature_compatibility` | api | high | yes | Incompatible arity at a resolved unchanged call site is a witness; other consumers stay unassessed. |
-| `architecture.prohibited_dependency` | architecture | medium | yes | A new prohibited import proves a rule violation, not a runtime failure. |
-| `persistence.destructive_migration` | persistence | high | no | Syntax alone cannot establish data loss or deployment order. |
-| `configuration.default_changed` | configuration | medium | no | A changed default is observed; downstream effect needs its readers. |
-| `security.guard_removed` | security | high | no | An absent local check may be enforced elsewhere; counterevidence is sought before escalating. |
-| `behavior.constant_changed` | behavior | low | no | A changed literal is observed; its behavioral effect is not proven. |
-| `behavior.error_path_changed` | behavior | medium | no | Changed raised types are observed; handlers may still cover them. |
-| `tests.paired_regression` | tests | high | yes | Only a trustworthy paired check (baseline satisfied, candidate violated under comparable conditions) establishes an introduced failure. |
-| `model.hypothesis` | model | low | no | A model hypothesis guides inspection; it is never proof. Disabled in the default policy. |
+Version constants in `domain/reviews.py`: `PARSER_VERSION = "review-parser.v2"`,
+`POLICY_EVALUATION_VERSION = "review-policy-eval.v2"`, `MATCHER_VERSION = "review-matcher.v2"`,
+`IMPACT_VERSION = "review-impact.v2"`, `DETECTORS_VERSION = "review-detectors.v2"`, and
+`CAUSE_VERSION = "review-cause.v2"` (cause anchors now include the module path; `review-cause.v1`
+records stay readable and are matched conservatively by rule, contract and path).
+
+Reviews ship in **advisory mode** (`ReviewSettings.enforcement = "advisory"`) until real-world
+precision is demonstrated. A finding that policy would block is recorded as `advisory` with
+`ADVISORY_MODE_WOULD_BLOCK`, listed in `Recommendation.would_block`, withholds clearance, and
+sets outcome to `comment`. `REQUEST_CHANGES` publication previews and approvals (including older
+previewed rows) are refused with `REVIEW_ADVISORY_MODE_NEVER_BLOCKS`. Every recommendation carries
+`limits: ("STATIC_RULES_ONLY", "PRECISION_NOT_MEASURED")`.
+
+| Rule | Family | Version | Default severity | Native witness | Claim limit |
+| --- | --- | --- | --- | --- | --- |
+| `api.removed_declaration` | api | 2 | high | yes | Demonstrated when a name read in the candidate no longer binds and did bind in the baseline. Dynamic dispatch, reflection and external consumers stay unassessed. |
+| `api.signature_compatibility` | api | 2 | high | yes | Demonstrated for Python when a resolved call in the candidate cannot bind its arguments. JavaScript accepts any argument count, and TypeScript needs a type checker, so both stay advisory. |
+| `architecture.prohibited_dependency` | architecture | 2 | medium | yes | A new prohibited import proves a rule violation, not a runtime failure. An import that cannot be resolved leaves the rule undetermined, never satisfied. |
+| `persistence.destructive_migration` | persistence | 2 | high | no | Operations that `upgrade` can reach (test files excluded; constraint-only and non-migration SQL drops default to medium). Syntax alone cannot establish data loss or deployment order. |
+| `configuration.default_changed` | configuration | 2 | medium | no | A changed default in a configuration context is observed (tests and `*VERSION` constants excluded); downstream effect needs its readers. |
+| `security.guard_removed` | security | 2 | medium | no | Authorization, validation and path checks only (test files excluded). An absent local check may be enforced elsewhere. |
+| `behavior.constant_changed` | behavior | 2 | low | no | A changed literal is observed (tests and prose strings excluded; single replacements only); its behavioral effect is not proven. |
+| `behavior.error_path_changed` | behavior | 2 | medium | no | Changed raised types are observed; handlers may still cover them. |
+| `tests.paired_regression` | tests | 2 | high | yes | Only a trustworthy paired check (baseline satisfied, candidate violated under comparable conditions) establishes an introduced failure. |
+| `model.hypothesis` | model | 1 | low | no | A model hypothesis guides inspection; it is never proof. Disabled in the default policy. |
+
+Shared entry point: `application/reviews_engine.py` exposes pure `analyze(EngineInput)` and
+`settle(EngineResult, ...)` so `ReviewService` and the evaluation harness run the same pipeline.
+Import resolution reuses `application/module_resolution.py` (`ModuleResolver`/`ExportResolver`);
+unresolved/ambiguous/inferred imports on governed paths emit `NOT_DETERMINABLE:<gaps>` rather than
+passing. Relevant missing evidence (malformed caller files, dotted references in strings, unpacked
+`*args`/`**kwargs` calls, unreadable module configs, opaque/unscanned files, unassessed non-prose
+changed files, undecided high-severity findings, or open/unassessed series items) always withholds
+clearance. For pull requests, `introduction_claims` stays `false` until a local clone observes a
+unique merge base matching the base snapshot commit (`LocalMergeBases`; otherwise
+`MERGE_BASE_UNOBSERVED` or `BASE_SNAPSHOT_IS_NOT_MERGE_BASE`).
+
+Composed evidence ports (`infrastructure/reviews_evidence.py`, wired in
+`build_reviews_runtime`): `BuildReceipts` authenticates `build-execution.v2` receipts for the
+reviewed checkpoint and baseline; only a consistent, non-conflicting paired receipt demonstrates a
+regression, while unpaired v1 receipts, `new_target`, or conflicting repeats leave execution
+coverage `partial` and never block. `ProjectDecisions` attaches accepted, fresh, project-visible,
+shared decisions anchored to changed paths as non-proof `memory_note` context.
+
+History (`carry_history`) resolves a series item only when the candidate no longer satisfies a
+head-checkable rule, or for diff-only rules when the baseline tree digest matches. When the
+baseline advances or evidence is missing, the item remains `unassessed` and is carried forward
+across reviews (`SERIES_ITEMS_STILL_OPEN` withholds clearance).
 
 System restrictions apply before any project policy: `UNSUPPORTED_NEVER_PUBLISHED`,
 `MODEL_TEXT_NEVER_PROOF`, `REMOTE_TEXT_NEVER_PROOF`, `MISSING_BASELINE_NEVER_A_PASS`,
 `EDITED_MOVE_NEVER_SOLE_BLOCKING_PROOF`, `PUBLICATION_REQUIRES_APPROVAL` and
 `DISCLOSURE_CONSTRAINTS_NOT_EXCEPTABLE`. Coverage is reported per dimension (manifest,
-semantic, impact, execution). A partial, truncated or capped review never yields clearance, and
-the workspace never shows it as clean.
+semantic, impact, execution), plus `unassessed_paths`. A partial, truncated or capped review never
+yields clearance, and the workspace never shows it as clean.
 
 ### Matcher calibration and ablation (`exact` vs `calibrated`)
 
-- **`exact`** (production baseline): unchanged files, unique exact file moves, stable identity
-  (same path, unique qualified name, compatible kind) and exact subtree moves. Duplicated digests
-  never pair automatically.
+- **`exact`** (default, `review_matcher_mode = "exact"`): unchanged files, unique exact file
+  moves, stable identity (same path, unique qualified name, compatible kind), exact subtree moves
+  (cross-name pairs require at least `MIN_MOVE_SIZE = 16` syntax nodes, else `ambiguous`), and
+  same-name/same-syntax members of paired classes. Duplicated digests never pair automatically.
 - **`calibrated`** adds the edited-move scorer: candidates narrowed by language, role, arity and
   syntax shingles (≤ 20 each), weighted structure 0.40 / signature 0.25 / neighborhood 0.25 /
-  context 0.10. A pair needs a reciprocal unique best match, ≥ 2 independent supporting
-  signals, a score ≥ 0.80 and a lead ≥ 0.15. Scores are ranking heuristics, never
-  probabilities. Ambiguous, split, merged and copied declarations stay separate with candidate
-  links. Nothing transfers across an uncertain match.
+  context 0.10. A pair needs a reciprocal unique best match, ≥ 2 independent supporting signals, a
+  score ≥ 0.80, a lead ≥ 0.15, and either the same declared name or identifier overlap
+  ≥ `MIN_IDENTIFIER_OVERLAP = 0.85` (so structurally similar siblings such as `get_user` /
+  `get_invoice` do not pair). Scores are ranking heuristics, never probabilities. Ambiguous, split,
+  merged and copied declarations stay separate with candidate links. Nothing transfers across an
+  uncertain match.
 
-The thresholds are **uncalibrated proposals**. The 20-labelled-edited-move calibration and the
-`review.exact.v1` vs `review.calibrated.v1` ablation are registered as G evaluation strategies
-(below) but have not been run on a held-out set.
+The thresholds are **uncalibrated proposals**. An offline **synthetic** correspondence challenge
+exists at `backend/scripts/review_calibration.py` (162 cases generated mechanically from 32
+application functions: `rename`, `reorder`, `extract`, `neighbour`, `duplicates`, `trivial`,
+`siblings`). On that **synthetic** set (`review-matcher.v2`):
+
+| Mode | Cases | TP | FP | FN | Precision (synthetic) | Recall (synthetic) | Decision |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `exact` | 162 | 32 | 0 | 64 | 1.000 | 0.333 | `rejected` |
+| `calibrated` | 162 | 73 | 0 | 23 | 1.000 | 0.760 | `rejected` |
+
+Synthetic sets can only **reject** thresholds, never certify them. The 20-labelled-edited-move
+calibration and the `review.exact.v1` vs `review.calibrated.v1` ablation on an independently
+labelled held-out set have **not** been run; real-world precision and recall are **unmeasured**.
+
+### 35-commit repository replay (behaviour change only)
+
+Replaying `ReviewService._analyze` + `reviews_engine.settle(..., enforcement="advisory")` over the
+same 35 non-merge commits (≤ 60 changed files) of this repository measures **behaviour change
+only**. The commits have **no independent labels**, so precision and recall remain **unmeasured**.
+
+| Metric | Before (HEAD v1 pipeline) | After (v2 pipeline, advisory) |
+| --- | --- | --- |
+| Commits replayed (errors) | 35 (0) | 35 (0) |
+| Clearance `cleared` / `withheld` | 0 / 35 | 15 / 20 |
+| Outcomes | `incomplete` 22, `no_blocking_findings` 7, `comment` 6 | `incomplete` 18, `no_blocking_findings` 10, `comment` 7 (5 cleared, 2 withheld) |
+| Total findings | 119 (all advisory) | 30 (all `supported_risk`, advisory) |
+| `security.guard_removed` | 46 (high) | 3 (medium) |
+| `behavior.constant_changed` | 28 (low) | 16 (low) |
+| `configuration.default_changed` | 21 (medium) | 0 |
+| `persistence.destructive_migration` | 12 (high) | 2 (medium) |
+| `behavior.error_path_changed` | 6 (medium) | 6 (medium) |
+| `api.removed_declaration` | 4 (medium) | 0 |
+| `api.signature_compatibility` | 2 (medium) | 3 (2 medium, 1 low) |
 
 ### Proof classes vs `claims.v1`
 
@@ -288,8 +378,9 @@ Wave 3B extends the existing platform without changing earlier contracts:
   `Arm.strategy`. Both new fields are omitted from serialization when unset, so existing
   revision, registration and matrix digests are byte-identical.
 - `application/experiments.py`: `strategy_design()` admits G arms without a retrieval `mode`.
-  The two-arm limit, 128-case revision cap, 512-cell matrix cap, critical veto (candidate last)
-  and the equal-cluster bootstrap estimator are unchanged.
+  The two-arm limit, 128-case revision cap, 512-cell matrix cap and critical veto (candidate
+  last) are unchanged. Decisions use the estimators described in
+  [Milestone E](MILESTONE_E_IMPLEMENTATION.md#experiment-decisions).
 - `infrastructure/evaluation/milestone_g.py`: fixture store, producer digests, verification and
   the seven strategies. `infrastructure/evaluation/platform.py` routes the typed G branch
   through registration, authority, claim, execution, settlement and scoring.
@@ -300,7 +391,7 @@ Wave 3B extends the existing platform without changing earlier contracts:
 | --- | --- | --- | --- |
 | `external_integration` | `integration.manual_evidence.v1` (equivalent manually supplied evidence) | `integration.governed_connector.v1` | curated profile lookup, grant / permission group / read-only / local-only / CI checks, `_validate_arguments`, MCP catalog `screen()` and exact reviewed-digest admission, provider status mapping, adapter result projection |
 | `skill_execution` | `skill.unassisted.v1` (same operations, no procedure) or `skill.instructions_only.v1` (ablation) | `skill.structured.v1` | `SkillManifest` contract, `validate_manifest`, capability gating, `needs`/`when`, budgets, obligations, finding steps, stop conditions |
-| `semantic_review` | `review.exact.v1` | `review.calibrated.v1` | `match`, `build_graph`, `traverse`, `affected_tests`, `summarize`, `run_detectors`, `build_findings`, policy `evaluate` |
+| `semantic_review` | `review.exact.v1` | `review.calibrated.v1` | `reviews_engine.analyze` and `settle`, the functions a real review runs |
 
 Repeats are fixed at 1 (fixtures are deterministic). A single-arm design may use any strategy
 of the family. The Impact/Investigator-versus-semantic-review comparison and any diff-only model
@@ -325,6 +416,8 @@ Producer and rule digests come from `milestone_g.provider_producer(provider)`,
 `skill_producer()`, `review_producer()` and `review_rules()`. A code change that alters a
 curated profile, the operation table or matcher constants changes the digest, so registration
 fails with `EVALUATION_PRODUCER_DRIFT` instead of silently comparing a different producer.
+Review cases bound before `milestone-g.review.v2` name the old producer and are refused this way:
+bind the same fixtures again in a new revision to run them. Recorded results are kept as they are.
 Skill bundles with dependencies or `skill.include` are refused
 (`EVALUATION_SKILL_DEPENDENCIES_UNSUPPORTED`) because closures need the trust store.
 
@@ -355,8 +448,8 @@ Signals emitted for oracles include `source:…`, `evidence:<field>:<value>`, `c
 `critical_unmet:<id>`, `denied:<step>`, `finding:<rule>:<path>`, `proof:<rule>:<class>`,
 `blocking:<rule>:<path>`, `match:<kind>:<confidence>:<base>:<head>`, `coverage:complete|partial`
 and `outcome:<recommendation>`. The analysis report keeps `descriptive` for non-holdout splits,
-and noninferiority still requires the preregistered 0.02 margin, ≥ `min_clusters` distinct
-clusters and a nondegenerate interval.
+and noninferiority requires the preregistered margin, ≥ `min_clusters` distinct clusters and a
+design that can resolve that margin.
 
 ## Browser workspaces
 
@@ -405,7 +498,9 @@ Milestone G items:
 | MCP protocol conformance against real servers (including the opt-in legacy `initialize` handshake) | **Open** |
 | Counting-transport tests (redirects, 401 challenges, disconnects, concurrent approvals, oversized streams) | **Open**, not verified here |
 | 60-case held-out evaluation revision per family (≥ 30 causal clusters) | **Open / blocked** (datasets not frozen) |
-| 20-labelled-edited-move matcher calibration and `exact` vs `calibrated` ablation | **Open / blocked** |
+| 20-labelled-edited-move matcher calibration and `exact` vs `calibrated` ablation | **Open / blocked** (synthetic challenge in `scripts/review_calibration.py` rejects both modes on recall; real-world precision/recall unmeasured) |
+| Review enforcement beyond `advisory` mode | **Open / blocked** (stays `advisory` until independent precision/recall are measured) |
+| Build receipt, project decision and local merge-base ports wired into `build_reviews_runtime` | **Implemented (offline tests only)** (`infrastructure/reviews_evidence.py`) |
 | Impact/Investigator vs semantic-review comparison; diff-only model comparison | **Open** (not implemented as G strategies; model comparison not authorized) |
 | Scalability fixtures (small/medium/over-budget, p50/p95, memory) | **Open** |
 | Full backend/frontend suites, PostgreSQL round-trip of `0042`–`0044`, OpenAPI check | Pending parent verification |

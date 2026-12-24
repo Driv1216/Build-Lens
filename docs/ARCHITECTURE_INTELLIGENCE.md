@@ -33,7 +33,7 @@ Three axes are kept apart (C-4):
 | Conformance outcome | `not_satisfied`, `satisfied_in_observed_graph`, `not_determinable`, `selector_matches_nothing` | Rule results, whose witness edges keep their own tiers |
 
 Inferred elements carry named conditions, never a numeric confidence. Absence claims are
-coverage-gated (`absence-gating.v1`): when coverage is incomplete, the claim becomes
+coverage-gated (`absence-gating.v2`): when coverage is incomplete, the claim becomes
 `ABSENCE_NOT_DETERMINABLE` with the gaps that block it.
 
 ## Contracts
@@ -43,7 +43,8 @@ existing runs stale (`ARCHITECTURE_CONTRACT_CHANGED`).
 
 | Contract | Meaning |
 | --- | --- |
-| `architecture-model.v2` | Node, edge, component and diagnostic vocabulary; v1 runs (pre-literal) are stale history |
+| `architecture-model.v3` | Node, edge, component and diagnostic vocabulary; v1 (pre-literal) and v2 (old import resolution) runs are stale history |
+| `import-resolution.v2` (`resolution`) | The catalog's import resolver, recorded in the run so that rules can tell whether "external" was proven. An import resolved through an assumption is an `inferred` edge; an unresolved one stays visible as an `unknown` edge with its reason, `candidates` and `candidates_complete` |
 | `architecture-integrity.v1` | Complete element digests (every semantic field and the evidence-link set); same-run composite FKs; cache invariants I-C1…I-C5 (I-C2 also binds the run row's coverage, R04); fail-closed authoritative reads; `/integrity` inspection |
 | `import-classes.v2` | Classes `unconditional`, `presumed_unconditional`, `conditional`, `elision_dependent`, `type_level`, `deferred`; class sets S0–S4 describe the static import relation only |
 | `scc.tarjan-iterative.v1`, `containment.v1`, `aggregation.v1` | Cycles per class set and level; containment hierarchy; aggregated `depends_on` edges |
@@ -51,8 +52,8 @@ existing runs stale (`ARCHITECTURE_CONTRACT_CHANGED`).
 | `python-architecture-literals.v1`, `ts-architecture-literals.v1` | Additive extractor passes (never in the catalog contract or processing fingerprints); rows `architecture-literal-rows.v2`; sanitisation `url-origin-path-only.v1`; the TS pass records `callee_scope` under `ts-callee-scope.v1` (R03) |
 | `router-binding.v1`, `http-sinks.v2`, `client-wrapper.v1`, `client-folding.v1` | Full endpoint paths through mounts; request sites only from recognised sinks or qualified wrappers whose root name no enclosing scope declares (v2, R03); URL folding |
 | `api-matching.v3` (D) | Destination classes first; product-automaton intersection of the two path patterns; no unconditional "matched" state. v3: typed converters accept only their own characters |
-| `manifest-facts.v1`, `package-matching.v1`, `database-view.v1`, `frontend-routes.v1`, `layer-candidates.v1`, `functional-slices.v1`, `absence-gating.v1`, `stdlib-lists.v1` | Milestone C views |
-| `architecture-rules.v1` | Owner-declared rules (API/CLI only, never from repository files), append-only versions, evaluated per request, never enforced |
+| `manifest-facts.v1`, `package-matching.v2`, `database-view.v1`, `frontend-routes.v1`, `layer-candidates.v1`, `functional-slices.v1`, `absence-gating.v2`, `stdlib-lists.v1` | Milestone C views |
+| `architecture-rules.v1` | Owner-declared rules (API/CLI only, never from repository files), append-only versions, evaluated per request, never enforced. A rule is `not_determinable`, never satisfied, when an unresolved import could reach the forbidden side (`UNRESOLVED_IMPORTS`), when a likely target has a forbidden alternative (`INFERRED_IMPORT_TARGET`), or when the run predates proven externals (`EXTERNAL_IMPORTS_NOT_PROVEN`) |
 | `architecture-evaluation.v1` (D) | The pre-registered evaluation protocol (unchanged by the remediation); scorer output `architecture-evaluation-score.v2` and human labels `architecture-api-labels.v2` (R01, R02) |
 
 ## Views, API and CLI
@@ -159,6 +160,7 @@ The upgraded Stage 11 corpus (below) is a real pre-literal example:
 
 - That directory is a separate Python project, with its own `pyproject.toml` and `src/` root, and runs in its own lab environment.
 - `import-resolution.v1` adds `<dir>/src` for every `pyproject.toml`, so it resolves the package there.
+- (`import-resolution.v2` keeps this behaviour; the scores above were measured with v1 and were not re-measured.)
 - The pre-registered oracle roots do not include that root, so the oracle labels these imports external.
 - They are classified `ORACLE_LIMITATION` in `module.explanations.json`. The code is applied by the implementer and is open to owner review; explanations never change the metrics.
 
@@ -387,8 +389,11 @@ Consequences:
 ## Known limits
 
 - **No call graph, flow tracing or impact analysis.** Stage 14 is the static substrate for Stages 15 and 16.
-- **Aliases** (`@/`, `~/`, `#`, `/`) are always `unknown`: no tsconfig or Vite config is read (C-6).
-- **Import-name ≠ distribution-name matching** stays `unknown`. Env-var reads and Python outbound URLs are not covered.
+- **Aliases** resolve only through `tsconfig`/`jsconfig` `paths` and `baseUrl`, `package.json` `imports`/`exports` and workspaces. Bundler aliases (Vite, webpack), `setup.py` contents and run-time `sys.path` edits are not read, so those imports stay `unknown` and block rules they could violate.
+- **Undeclared npm packages** also stay `unknown` and block such rules, because an unread bundler alias could redirect them. An undeclared Python package blocks a rule only when a repository file could satisfy it. Lockfile-only (transitive) packages count as undeclared.
+- **Languages without import extraction** stay visible. A syntax-only file (Go, Rust, Java and others) is `partial` with `IMPORTS_NOT_EXTRACTED`; an unsupported source file (Vue, Kotlin and others) is `not_analysed`. Rules over them report `FILE_SYNTAX_ONLY` or `FILE_UNSUPPORTED_LANGUAGE` when the forbidden side holds a file that language could import.
+- **Unreadable configuration** (a manifest with no stored text, for example one rejected as invalid JSON) is reported as `MODULE_CONFIG_UNREADABLE` rather than ignored.
+- **Import-name ≠ distribution-name matching** stays `unknown` outside the resolver's short table of known distributions (for example PyYAML and `yaml`). Env-var reads and Python outbound URLs are not covered.
 - **Functional slices** use imports, names and API links. Exclusive reachability over imports over-approximates coupling.
 - **Python guard context** is syntactic only: aliased `TYPE_CHECKING` sentinels are `conditional`.
 - **The integrity contract** detects inconsistent tampering. An actor who recomputes every digest, including the run's `graph_digest`, is out of scope.

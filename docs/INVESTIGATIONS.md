@@ -72,6 +72,8 @@ Semantic search first bounds the eligible vector population and pins its IDs bef
 
 Set `model_opt_in` and select Standard or Deeper to permit previews. The API additionally requires `BUILDLENS_INVESTIGATION_GENERATION_ENABLED=true` and the existing semantic provider configuration. Previewing renders and screens the canonical request without sending it. Each approval binds the digest, checkpoint, authorities, policy, configuration, and expiry.
 
+When a request would exceed 32 KiB, the oldest captured payloads are left out until it fits. Evidence IDs, receipts, digests, limits and hypotheses stay, and the request, the run and its report carry `CONTEXT_LIMITED`. The retained captures are not changed. If the request still does not fit, model reasoning ends and the local agenda finishes with stop reason `context_limited`. A ReAct transcript lists each evidence ID once, in the turn that added it.
+
 The send transaction commits approval consumption and external-attempt admission together. Only the committed attempt mints an `OutboundGate` ticket, redeemable once against the exact bytes. Admission and ticket redemption do not establish delivery. Transport or publication failure can leave delivery unknown; the consumed approval is never automatically resent or moved to another provider.
 
 Cancellation closes admission transactionally and fences later findings and reports. Cooperative signals also reach the owning worker. The physical worker slot remains occupied until its thread returns or supervised process reaping is observed. Diagnostic rows record physical return and elapsed overruns separately from the logical budget.

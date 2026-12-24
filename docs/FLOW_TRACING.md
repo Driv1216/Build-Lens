@@ -16,6 +16,39 @@ Stage 15 changes no earlier stage's status:
 - The Stage 14 pre-registered human API suite is still not done.
 - The Stage 14 R01–R05 remediation still awaits re-review.
 
+## Current contracts (December 2026 overhaul)
+
+The milestone sections below are the record of what was built and measured in November 2026. Where they disagree with this section, this section is current.
+
+| Part | Contract | What changed |
+|---|---|---|
+| Evidence | `flow-evidence.v3` | Union shapes, static class fields, decorator and value uses, the `.mjs`, `.cjs`, `.mts`, `.cts` and `.pyi` suffixes |
+| Model | `flow-model.v3` | Rendering, value, type, decorator, inheritance and property-read relations; override candidates; attribute types from every assignment; imports resolved by `import-resolution.v2` |
+| Trace | `flow-trace.v3` | Follows the new relations both ways; missing callers that cannot be ruled out are a gap |
+| References | `flow-references.v1` | New: who uses a symbol |
+| Explanations | `flow-package.v2`, `flow-validator.v2`, `buildlens.flow.outbound.v2` | A model selects facts by id; BuildLens writes the sentences |
+
+**After upgrading:** run migration `0050`, then extract flow evidence and build the flow model again for each snapshot you use (`buildlens flow evidence run`, `buildlens flow build`). Older runs and pinned traces stay readable under their own labels, but they are stale, and a trace must be pinned again before it can be explained.
+
+### What a missing link means
+
+- **A call that is not resolved is a gap**, with its reason. This includes dynamic callees, unresolved background tasks and dependencies, `React.lazy`, and star imports.
+- **"No callers" is only stated when nothing stands in its way.** Otherwise the verdict is `ABSENCE_NOT_DETERMINABLE`, with reasons such as `REFERENCED_AS_VALUE`, `UNRESOLVED_CALLSITE_WITH_SAME_NAME`, `BASE_CLASS_NOT_VISIBLE` or `LANGUAGE_NOT_COVERED:<language>`.
+- **Languages without flow support are reported.** Files in syntax-only or unsupported languages give the model the outcome `partial`, a `LANGUAGE_NOT_COVERED` diagnostic per language, and `coverage.uncovered_languages`. They never read as covered.
+
+### References: who uses a symbol
+
+The flow model publishes a compact index beside its graph. It is a projection of the same edges, not a second call graph: each row joins the scope that uses a declaration to the function or class it uses.
+
+- **HTTP:** `GET /api/v1/projects/{p}/snapshots/{s}/references?symbol=…`. `symbol` is a node key, `symbol:<identity>` or a name. Optional: `direction` (`in` or `out`), `kind`, `tier`, `run_id`, `cursor` and `limit`.
+- **CLI:** `buildlens flow references`.
+- **Kinds:** `calls`, `may_call`, `registers`, `injects`, `routes`, `constructs`, `renders`, `reads`, `value`, `type`, `decorator` and `base`.
+- **Each item** has its best tier with that edge's conditions, the number of use sites, up to 20 lines and up to five witness edges. The edges of every returned item are re-verified against PostgreSQL.
+- **Every answer states its completeness**, with the reasons a use could be missing. An empty list is not proof that a symbol is unused.
+- A name that matches several declarations returns the candidates. BuildLens does not choose one.
+
+The index can be rebuilt from the graph, and `buildlens flow integrity` reports `REFERENCE_INDEX_MISMATCH` when the two differ. Runs built before the index existed are projected on request.
+
 ## Milestone A0 — coverage, semantics and cost spike (2026-11-01)
 
 A0 was a lab-only, read-only spike. Its evidence is in `.buildlens-eval/runs/stage15-a0-20261101/`, which is git-ignored: `REPORT.md`, `fastapi-semantics.v1.draft.json`, the measurements and `manifest.json`. It produced four results:
@@ -664,12 +697,12 @@ A read-only workspace at `/flows?project=&snapshot=&entry=&direction=&depth=&vie
 
 ## Milestone E — explanations of pinned traces (implemented; committed locally)
 
-An explanation is AI-generated text about one **pinned** trace (D4). It is bound to:
+An explanation is a set of facts about one **pinned** trace (D4), selected by a model and worded by BuildLens. It is bound to:
 - the trace's `trace_digest`;
 - a `FlowPackage` `package_digest`;
 - a confirmed plan's `plan_digest`.
 
-Every claim is re-checked by `flow-validator.v1` against the exact package that was sent. A kept claim is *consistent with the trace*, not a statement of runtime behaviour. Explanations never write flow nodes or edges and are never Ask evidence (INV-8).
+The model returns ids only. `flow-validator.v2` checks each selected fact against the exact package that was sent, and BuildLens writes its sentence from a fixed template. A kept claim *restates the trace*; it is not a statement of runtime behaviour, and a selection of true facts can still leave out something important. Explanations never write flow nodes or edges and are never Ask evidence (INV-8).
 
 **Code:**
 - `domain/flow_explanation.py` and `application/flow_package.py`;
@@ -682,14 +715,14 @@ Every claim is re-checked by `flow-validator.v1` against the exact package that 
 
 ### D5 — no shared validator (decision, for owner review)
 
-The Stage 13 validator's generic checks (1–4, 8, 9) are interleaved with its own package type inside `_claim`. Sharing them would require refactoring Stage 13 and then proving behavioural parity. Instead, `flow-validator.v1` stands alone. It reuses only Stage 13's unchanged pure helpers (`identifiers`, `static_claim_problem`, `screen_content`). The Stage 13 `OutboundGate` and generators are also reused unchanged: flow requests carry `buildlens.flow.outbound.v1` through a `CanonicalOutbound` subclass, so a flow ticket cannot authorise semantic-generation bytes, and the reverse holds too.
+The Stage 13 validator's generic checks (1–4, 8, 9) are interleaved with its own package type inside `_claim`. Sharing them would require refactoring Stage 13 and then proving behavioural parity. Instead, the flow validator stands alone. Version 1 reused only Stage 13's unchanged pure helpers (`identifiers`, `static_claim_problem`, `screen_content`). The Stage 13 `OutboundGate` and generators are also reused unchanged: flow requests carry `buildlens.flow.outbound.v2` through a `CanonicalOutbound` subclass, so a flow ticket cannot authorise semantic-generation bytes, and the reverse holds too.
 
 **No Stage 13 code changed.** As the parity check, the Stage 13 validation, outbound, generation and adversarial test modules run unchanged in the gate and pass.
 
 ### Lifecycle (as in Stage 13)
 
 1. **Plan** (`POST …/explanations/plan {trace_digest}`). The pinned trace must re-verify as `current`. The plan:
-   - builds the `FlowPackage` from the pinned record plus up to 8 hash-verified stored-chunk excerpts `E#` (catalog entity evidence; no disk reads);
+   - builds the `FlowPackage` from the pinned record only; since v2 no source text is sent;
    - renders the exact outbound request with the configured generator;
    - records its digest and size, the provider and model, the retention note, the configuration digest and an expiry;
    - **sends nothing**.
@@ -700,7 +733,7 @@ The Stage 13 validator's generic checks (1–4, 8, 9) are interleaved with its o
    - the exact request digest.
 
    The plan is then used **exactly once**: a row lock plus a unique run per plan. One single-use gate ticket is minted for the planned bytes, and the generator redeems it to send one request.
-3. **Validate and store.** Kept claims are stored with their step ids and quote citations. Rejected claims keep only their reason codes. Failures are refused, incomplete or provider errors (classes and status only).
+3. **Validate and store.** Kept claims are stored with their sentence, step ids and the selected structure (`flow_explanation_claims.structure`, migration `0050`). Rejected claims keep only their reason codes. Failures are refused, incomplete or provider errors (classes and status only).
 
 **Plan errors** fail closed with nothing sent: 409 `FLOW_EXPLANATION_PLAN_INVALID`, with one of these reasons:
 - `TRACE_NOT_CURRENT`;
@@ -714,36 +747,46 @@ The Stage 13 validator's generic checks (1–4, 8, 9) are interleaved with its o
 
 A disabled switch gives 409 `FLOW_EXPLANATION_DISABLED`.
 
-### `FlowPackage` (`flow-package.v1`)
+### `FlowPackage` (`flow-package.v2`)
 
 The package holds:
-- the pinned trace's hops `H#` and its first 160 steps `S#` (`truncated` is set beyond that), each with all four verdicts, conditions, lane, segment and outcome attributes;
+- the pinned trace's hops `H#` and its first 160 steps `S#` (`truncated` is set beyond that). Each step has its predicate, subject and object in the direction of the relation, all four verdicts, conditions, lane, segment and outcome attributes;
 - caveats, lanes and their order statements;
-- the gaps and database effects of the included steps;
-- the `E#` excerpts.
+- the gaps `U#` and database effects of the included steps and hops.
 
-The instructions say the project data is untrusted and spell out the wording rules. The JSON schema allows at most 12 claims (each citing 1–6 steps and 0–3 quotes) and at most 6 one-sentence unknowns.
+The schema has no free-text field. It allows at most 12 claims and 6 unknowns.
 
-### `flow-validator.v1`
+### `flow-validator.v2`
 
-**Generic checks:** structure; evidence ids; exact, unique quotes of 8–200 characters; identifier grounding in the package; the verdict lexicon; bidi and secret screening.
+A claim is `{predicate, subject, object, steps}`:
+- **One relation:** the predicate is a relation of the flow model, and exactly one step is cited.
+- **`database_effect`:** one cited step that has a database effect in the trace.
+- **`reaches`:** 2–8 steps in order, each starting where the previous one ended.
 
-**Flow checks:**
+There is no predicate for order, timing or execution. An unknown is `{gap}`, the id of a gap in the package.
 
 | Code | Rejects |
 |---|---|
-| `EDGE_NOT_IN_TRACE` | A cited step that is not in the package, or a named hop that no cited step connects (an invented edge) |
-| `LEVEL_OVERSTATED` | "executes", "runs", "is called" or similar |
-| `TIER_OVERSTATED` | Certainty words or "calls" over an inferred or unknown step |
-| `ORDER_NOT_IN_TRACE` | Order words across lanes whose order is not determined; the response-boundary order is exempt |
-| `BEHAVIOR_IN_GAP` | Behaviour asserted for an unresolved step without saying it is unknown |
-| `COMMIT_OVERSTATED` | "saved"/"persisted"/"stored", or a commit not phrased as "reaches a commit" on a cited path that reaches one |
-| `RENDER_OVERSTATED` | "re-renders" or "the effect runs" |
-| `STATUS_OVERSTATED` | A status code that no cited outcome states |
+| `CLAIM_STRUCTURE`, `UNKNOWN_STRUCTURE` | Any other shape, including any text, and predicates outside the list |
+| `EDGE_NOT_IN_TRACE` | A step that is not in the package |
+| `PREDICATE_MISMATCH` | A step that is a different relation |
+| `DIRECTION_REVERSED` | The step's subject and object, swapped |
+| `ENDPOINT_MISMATCH` | Hops that the step does not connect |
+| `CHAIN_BROKEN` | A chain with a missing or misplaced step |
+| `CHAIN_NOT_CONTROL_FLOW` | A chain through a mention, a type, an unstarted coroutine, or a response going back to the client |
+| `PATH_REFUTED` | A chain through an unreachable or refuted step |
+| `EFFECT_NOT_IN_TRACE` | A database effect on a step that has none |
+| `GAP_UNKNOWN`, `DUPLICATE_CLAIM`, `DUPLICATE_UNKNOWN` | An unknown gap id, or a repeat |
 
-The checks are lexical and deliberately conservative: an honest claim worded outside them is dropped rather than accepted.
+Every sentence carries the weakest tier of its steps, their conditions, and any unreachable, refuted or undetermined verdict. Names from the project are quoted, with control and bidi characters removed.
 
-### Verification
+**Why v1 was replaced.** `flow-validator.v1` checked a model's own sentences against word lists. It accepted reversed and invented sentences, for example "add() kicks off create_item." Runs made under it stay readable: their `validator` field says `flow-validator.v1`, their label says the check could accept false sentences, and their claims have no `structure`.
+
+**Still disabled by default.** The real-model evaluation is pre-registered and not run.
+
+### Verification (v1, November 2026)
+
+The v2 checks are in the same two backend test files. They include the audit's reversed and invented claims.
 
 - **`tests/unit/test_flow_validation.py` (23):** honest claims pass, and 21 attacker claims each produce their designed code, one per generic and flow rule, while the honest claims around them stay. Also whole-output shape and empty-result semantics.
 - **`tests/integration/test_flow_explanation.py` (4)**, using a **loopback stub only** (an in-process `httpx.MockTransport` behind the real `LoopbackGenerator`; no model contacted):

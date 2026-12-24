@@ -1,14 +1,23 @@
 # BuildLens
 
 BuildLens is a local engineering-intelligence application with a modular Python backend,
-a React/Vite UI and PostgreSQL. **Milestone E (Stages 29–31) is complete by owner direction.**
-See the [Milestone E record](docs/MILESTONE_E_IMPLEMENTATION.md) and the
-[Milestone D record](docs/MILESTONE_D_IMPLEMENTATION.md).
+a React/Vite UI and PostgreSQL. Stages 1–39 of the blueprint are implemented; Stage 40 (team and cloud) is not.
+Live-model quality is **not measured** for any of them. The latest work is the
+[December 2026 overhaul](docs/ARCHITECTURE_OVERHAUL.md).
 You start each operation explicitly; an open Investigator workspace or CLI then advances its
 authorized local work within the selected limits and pauses for each exact model approval.
 
 Status at a glance:
 
+- **December 2026 overhaul** (security, analysis, retrieval, Build, storage and interface repairs, plus
+  Stages 34, 38 and 39) is implemented. [Model routing](docs/MODEL_ROUTING.md),
+  [background jobs](docs/BACKGROUND_JOBS.md) and strict pairing are off by default. The
+  [multi-agent experiment](docs/MULTI_AGENT_EXPERIMENT.md) is a harness only; no live arm has run.
+- **Stages 35–37** (external connections, reusable skills and semantic reviews) are implemented.
+  Reviews are advisory and their precision is unmeasured. See the
+  [Milestone G record](docs/MILESTONE_G_IMPLEMENTATION.md).
+- **Stages 21–33** (Build, verification, runtime, claims, memory, learning, observability, evaluation
+  and multimodal evidence) are implemented. Each milestone record in `docs/` states what was checked.
 - **Stages 19–20** (shared authorization and work budgets, automatic read-only investigation,
   exact model approvals, retained reports, replay and Plan handoff) are implemented and locally
   verified. The founder accepted the delivered scope on **2026-12-06**. Independent technical
@@ -50,8 +59,9 @@ layer over the production services, with no new HTTP routes, frontend features, 
 or migrations. Retained history endpoints are metadata-only. Stage 13 adds the semantic catalog
 (with import resolution) and controlled interpretations, described below. Later stages add bounded
 Flow, Impact, Planning and Investigator capabilities. The Investigator does not execute or modify
-target code; unrestricted execution, multi-agent orchestration and hosted scheduling remain outside
-its scope. Authentication, an ANN index and automatic history deletion are not included. See
+target code; unrestricted execution and hosted scheduling remain outside BuildLens's scope. The API is
+unauthenticated on loopback unless [strict pairing](docs/SECURITY_MODEL.md) is on. An ANN index and
+automatic history deletion are not included. See
 [current verification](CURRENT_STATE.md) and [architecture](docs/ARCHITECTURE.md).
 
 ## Local setup
@@ -142,6 +152,19 @@ attempt separately from usable, stale, historical, or quarantined evidence.
 `PYTHONPATH=src` keeps development execution pointed at current source while the frozen
 installation also verifies the package and existing `buildlens` CLI entry point.
 
+### Bring a repository up to date in one step
+
+`buildlens onboard` shows the plan and asks before it runs every required stage in order:
+
+```sh
+cd backend
+uv run --no-sync buildlens onboard /path/to/repository
+```
+
+To run the same pipeline in a separate process, set `BUILDLENS_JOBS_ENABLED=true`, start
+`buildlens worker`, and queue the plan with `buildlens jobs pipeline` or from the Today page. Every
+setting is listed in [CONFIGURATION.md](docs/CONFIGURATION.md).
+
 ## API
 
 All paths below are under `/api/v1`. Mutations use JSON, including `{}` for explicit operations.
@@ -226,11 +249,16 @@ verification receipts in the [Stages 19–20 report](docs/STAGES19_20_IMPLEMENTA
 For a real installation, stop the API and **take and verify a backup before migration**:
 
 ```sh
-docker compose exec -T db pg_dump -U buildlens -Fc buildlens > buildlens-before-repair.dump
 cd backend
-uv run --no-sync alembic upgrade head
+uv run --no-sync buildlens db status
+uv run --no-sync buildlens db upgrade
 uv run --no-sync buildlens diagnostics
 ```
+
+`db upgrade` writes a dump, verifies it and then applies the pending migrations. Migrations `0045`–`0053`
+change derived evidence contracts, so existing projects need a new snapshot and a full rebuild
+afterwards. The steps are in the
+[overhaul record](docs/ARCHITECTURE_OVERHAUL.md#upgrading-an-existing-installation).
 
 The Alpine-to-pgvector image transition must use logical backup/restore into a new volume; never
 attach the old Alpine volume to the Debian image. Follow the complete
@@ -245,7 +273,8 @@ Stage 4 downgrade also refuses when multiple retained structural runs violate th
 Run counts and stored-content sizes grow intentionally. `buildlens diagnostics` reports counts,
 chunk bytes, vector storage, embedding outcomes, and unvalidated constraints without exposing
 content. `buildlens doctor` verifies connectivity, extension version/schema, and a cosine probe.
-There is no automatic deletion policy.
+There is no automatic deletion policy. `buildlens storage` can remove a small, reviewed set of
+superseded evidence after a verified backup; see [STORAGE.md](docs/STORAGE.md).
 
 Regenerate through the UI/API only when the named snapshot's bytes are available or compatible
 verified evidence can be reused. If old snapshot bytes no longer exist, preserve that snapshot

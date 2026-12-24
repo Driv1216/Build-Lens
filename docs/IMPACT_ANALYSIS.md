@@ -4,9 +4,22 @@ Stage 16 analyzes selected changes against bounded, verified repository evidence
 implementation covers the supported fragments below. The existing Stage 13–15 qualification
 and evaluation records retain their original scope and source identities.
 
-The independent-review corrections use `impact.v5`, `impact-syntax.v8`, and migration
+The independent-review corrections used `impact.v5`, `impact-syntax.v8`, and migration
 `0021_impact_provenance`. The precise capability matrix, evidence contracts, verification
 receipts and outstanding scope proposals are in [STAGE16_CORRECTIONS.md](STAGE16_CORRECTIONS.md).
+
+The current contract is `impact.v6`. It reads `flow-model.v3` graphs and adds three things:
+
+- **More ways to be affected.** Rendering, property reads, construction, decorators and override
+  candidates propagate. A declaration that is only mentioned as a value, a type or a base class is listed as
+  `NAMED_NOT_CALLED`, below findings with a structural link.
+- **Relations it does not follow** are reported as `RELATION_NOT_PROPAGATED:<relation>`.
+- **Languages without flow support** are reported as `LANGUAGE_NOT_COVERED`, in preparation and
+  in results. They are never counted as unaffected.
+
+After upgrading, build the flow model again and prepare the snapshots again. Saved `impact.v5`
+reports stay readable under their own label.
+
 The understanding gate remains closed pending the recorded owner decisions.
 
 ## Use the workbench

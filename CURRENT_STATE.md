@@ -1,5 +1,21 @@
 # BuildLens current state
 
+**December 2026 architecture overhaul, with Stages 34, 38 and 39 · IMPLEMENTED (2026-12-24).**
+
+An audit of the whole system, its repairs, model routing, a multi-agent experiment harness and background
+jobs. Migrations `0045`–`0053`. Stage 40 (team and cloud) is out of scope by owner direction. The
+[overhaul record](docs/ARCHITECTURE_OVERHAUL.md) has the research, measurements, checks, known limits and
+upgrade steps.
+
+Open, and not to be read as passed:
+
+- Live-model testing was deferred by the owner. No provider was called and no arm of the Stage 38 experiment has run.
+- No model is `qualified`, so routing uses operator-chosen models.
+- The new word search was tuned on the same 24 cases it was measured on. Review precision is unmeasured.
+- The Build virtual machine was not run on this source.
+- Known advisories remain in `orjson`, `pillow` and the pinned model libraries.
+- Existing projects need a new snapshot and a full rebuild after upgrading.
+
 **Milestone E — Observability, LangSmith Integration & Evaluation Platform · COMPLETE by owner direction (2026-12-19).**
 
 Stages 29–31 are closed at the delivered scope. Migrations `0033`–`0037` and the 12 Milestone E

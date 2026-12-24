@@ -102,8 +102,8 @@ cannot interleave with PostgreSQL pipeline writes. Loss of this connection ends 
 writes. Restored graph state is validated against the native workflow before routing/effects.
 
 Before dispatch, `acquire` reopens the stable operation ID derived from workflow and step. A
-completed journal entry supplies its recorded result. An uncertain entry asks the native service
-for proven publication; it never dispatches again. New work records exact input digest, native
+completed journal entry supplies its recorded result. An uncertain entry is settled by the native
+service and is never dispatched again. New work records exact input digest, native
 request ID and driver fence before invoking a service. Native services still enforce approvals,
 CAS/leases, policy and their physical execution fences. A graph position supplies no native grant.
 
@@ -158,8 +158,22 @@ shows operation ID, step, driver, input digest, status and result digest without
 If the process stopped after native publication but before the graph checkpoint, recover with a
 fresh mutation UUID and current generation. Recovery takes the saver lock, increments the native
 driver, restores the previous graph position, and reopens the same operation ID. A recorded native
-result is republished without executing again. If publication cannot be proved, the run remains
-`recovery_required`; stop confirmation does not turn an unknown effect into confirmed non-execution.
+result is republished without executing again. Otherwise the native service settles the step:
+
+- A step that never began left its approval or budget as it was. The workflow offers it again.
+- An interrupted model round, edit or diagnostic goes through its native recovery under request IDs
+  derived from the operation, so the workflow still owns the Build. Its charge is kept.
+- A verification check with a protected completion is reopened. One with an unknown effect closes
+  its session. The next attempt is a new session with a new impact review and approval. After three
+  such sessions the workflow ends as `failed`.
+- A stale, expired or too short decision returns the workflow to the approval it was waiting for.
+
+If physical work may still be running, the run remains `recovery_required`; recover again once the
+VM has stopped. Stop confirmation does not turn an unknown effect into confirmed non-execution.
+A Build change made outside the workflow still stops it with `RUNTIME_REPAIR_EXTERNAL_BUILD_CHANGE`.
+The one exception is verifying the workflow's own frozen session elsewhere, for example as jobs.
+Do that when a step is refused with `VERIFICATION_DEADLINE_INSUFFICIENT`, then recover the workflow.
+A workflow can also end as `partially_verified`; see `MILESTONE_B_IMPLEMENTATION.md`.
 Use the native verification/VM recovery controls to inspect and reconcile physical work. Do not
 manually edit graph checkpoints or clear a capacity fence.
 

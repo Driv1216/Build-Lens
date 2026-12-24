@@ -379,6 +379,75 @@ retain their original execution-time states. Repeating the same offline report i
 No Stage 12 retrieval or architecture change is part of this closure.
 
 
+## Lexical v2 against v1, 24 December 2026
+
+`stage8.retrieval.v1` returns no lexical candidate for any of the 24 answerable R1 questions, because
+it requires every word of the question in one field. Its hybrid ranking is therefore the semantic
+ranking. `stage8.retrieval.v2` ranks with BM25F instead; see [ARCHITECTURE.md](ARCHITECTURE.md#lexical-and-hybrid-retrieval).
+
+`backend/scripts/retrieval_ablation.py` loads the 2,099 retained chunks and their stored vectors into
+a disposable database, runs the production search service and SQL under both policies, and scores
+them against the approved R1 judgments. It first has to reproduce the published v1 figures of
+2026-10-02 to 0.01 points, and it did. The embedding model did not run: the question vectors had been
+computed from the pinned MiniLM weights beforehand. One run, macro means in percent:
+
+| Arm | R@1 | R@5 | R@10 | R@32 | MRR | Cov@5 | Cov@32 | Unjudged@10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Semantic | 11.0 | 20.6 | 39.7 | 64.3 | 45.6 | 16.7 | 44.4 | 0.0 |
+| v1 hybrid | 11.0 | 20.6 | 39.7 | 64.3 | 45.6 | 16.7 | 44.4 | 0.0 |
+| v2 lexical | 24.1 | 54.0 | 63.2 | 74.7 | 70.1 | 47.2 | 68.1 | 47.9 |
+| v2 hybrid | 16.6 | 44.3 | 58.9 | 79.2 | 65.1 | 33.3 | 68.1 | 10.0 |
+
+Cov is the share of requirements whose source spans are fully returned; it does not depend on which
+chunks were judged. Paired differences, v2 hybrid minus v1 hybrid, with bootstrap 95% intervals
+(10,000 resamples, fixed seed):
+
+| Metric | Difference in points | 95% interval | Better / worse cases |
+| --- | --- | --- | --- |
+| R@5 | +23.7 | 12.5 to 36.2 | 14 / 1 |
+| R@32 | +14.8 | 3.6 to 28.0 | 8 / 1 |
+| MRR | +19.6 | 6.3 to 33.4 | 12 / 1 |
+| Cov@5 | +16.7 | 4.2 to 33.3 | 4 / 0 |
+| Cov@32 | +23.6 | 7.6 to 41.0 | 8 / 1 |
+
+The rule was written before this run: adopt v2 as the default if the paired R@5 and Cov@32 intervals
+exclude zero, no exact-identifier case regresses, and lexical p95 is under 500 ms at 20,000 chunks.
+
+- Both intervals exclude zero.
+- None of the six identifier cases lost R@5 or Cov@32. Of 61 sampled queries that are exactly a
+  symbol name or a path, none returned fewer exact matches in its first ten.
+- Lexical search took 111 ms at p50 and 171 ms at p95 over 20,990 chunks. That is one timed pass of
+  the 24 questions on a warm local database, and the corpus is ten copies of the retained one.
+
+All four conditions hold, so v2 is the default. Three cases got worse on some metric:
+`architecture-02` (Cov@32 from 1.0 to 0.5), `cross_file-06` (R@5 from 0.25 to 0.12) and `semantic-03`
+(MRR from 1.0 to 0.33).
+
+**Limits.**
+
+- 24 cases from one repository, with no holdout. k1, b and the header weight were chosen after a
+  prototype had been scored on these same cases, so the size of the gain is optimistic.
+- The judged pool came from the semantic ranking. Unjudged chunks count as irrelevant, which works
+  against v2: 10% of the first ten in its hybrid arm and 48% in its lexical arm are unjudged.
+- v2 lexical alone scored higher than v2 hybrid at small cutoffs. Fusion stays 1:1; changing it on
+  these cases would be tuning on the test set.
+- Not measured here: v2 with the cross-encoder, packed context, answer quality, and any comparison
+  with the reranked arm of 2026-10-02. In the audit's prototype the current reranker raised MRR of
+  this fusion and lowered its R@10.
+
+Still open: a human review of the unjudged first-ten results as a new dataset revision, and at least
+30 new questions from a second repository as an untouched holdout.
+
+The full result and the question vectors are in
+`.buildlens-eval/runs/retrieval-ablation-20261224/` (git-ignored). To repeat it:
+
+```bash
+cd backend
+BUILDLENS_TEST_ADMIN_URL=postgresql+psycopg://postgres@127.0.0.1:5432/postgres \
+  uv run --no-sync python -m scripts.retrieval_ablation \
+  --query-vectors ../.buildlens-eval/runs/retrieval-ablation-20261224/query-vectors.json
+```
+
 ## Stage 12 laboratory scoring
 
 **Status: complete, 2026-10-25.** The retained benchmark completed 900/900 evaluations;
