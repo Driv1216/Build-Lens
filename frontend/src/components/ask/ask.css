@@ -1,0 +1,11 @@
+@layer page {
+  .ask-form { display: grid; gap: var(--s3); max-width: 60rem; }
+  .ask-form textarea { min-height: 5rem; }
+  .asked { font: var(--type-section); font-weight: 550; }
+  .answer { display: grid; gap: var(--s3); list-style: none; padding: 0; }
+  .answer > li > p { font-size: 1rem; line-height: 1.5rem; }
+  .part-list { display: grid; gap: var(--s2); list-style: none; padding: 0; }
+  .hits { display: grid; list-style: none; padding: 0; border-top: 1px solid var(--line); }
+  .hits > li { display: grid; gap: var(--s2); padding: var(--s3) 0 var(--s4); border-bottom: 1px solid var(--line); min-width: 0; }
+  .hits .source-lines { max-height: 12rem; }
+}

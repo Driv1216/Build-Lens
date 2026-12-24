@@ -1,0 +1,19 @@
+@layer page {
+  .align-start { justify-self: start; }
+  .paths code { font-size: .8125rem; }
+  /* Text a model wrote: a dashed rule, as for inferred evidence. */
+  .model-text { display: grid; gap: var(--s2); padding-left: var(--s3); border-left: 2px dashed var(--control); }
+  .check-form { display: grid; gap: var(--s3); padding: var(--s4) 0; border-bottom: 1px solid var(--line); }
+  .check-form > legend { padding: 0; font-weight: 650; }
+  .file-changes { list-style: none; padding: 0; border-top: 1px solid var(--line); }
+  .file-changes li { display: grid; grid-template-columns: 5rem minmax(0, 1fr); gap: var(--s1) var(--s3); padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
+}
+@layer page {
+  .cell-button { min-height: 1.5rem; padding: 0; text-align: left; justify-content: start; }
+  .cell-button:hover:not(:disabled) { background: transparent; text-decoration: underline; }
+}
+@layer page {
+  .align-end { align-self: end; }
+  .obligation { display: grid; gap: var(--s2); justify-items: start; padding: var(--s3) 0; border-top: 1px solid var(--line); }
+  .obligation > .check-form { width: 100%; }
+}

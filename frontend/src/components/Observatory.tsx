@@ -1,14 +1,20 @@
-import { useEffect, useState } from 'react'
-import { operatorRequest, type OperatorSession } from '../api/build'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keys } from '../api/keys'
+import { useDraft } from '../session/context'
+import { ApprovalSheet, Button, ErrorNotice, Loading } from '../ui'
+import { WriteError } from './operator/parts'
+import { useState } from 'react'
+import { operatorRequest } from '../api/operator'
+import type { OperatorSession } from '../api/build'
 import { SessionGate } from '../session/SessionGate'
 import { Page } from '../shell/Page'
 import { Comparison, Registration, RevisionForm } from './EvaluationForms'
-import '../legacy/observatory.css'
+import './operator/observatory.css'
 
 type Span = {id: string; parent: string | null; operation: string; offset_ns: number; duration_ns: number | null; exclusive_ns: number | null; status: string; error?: string}
 type Observation = {kind: string; span: string | null; attributes: Record<string, unknown>}
 type Row = {name?: string; split?: string; verdict?: string; id: string; fingerprint: string; created_at: string; state?: string; operation?: string; family?: string; purpose?: string; source?: string; slot?: string}
-type Detail = Row & {trace?: string; experiment?: string; dataset?: string; summary?: unknown; checks?: {findings: {code:string; classification:string; span:string}[]}; payload: {cases?:{traces:Record<string,string>}[]; split?:string; spans?: Span[]; events?: Observation[]; gaps?: string[]; cursor?: number; digest?: string; contract?: {expected: number}; proposal?: {calls: unknown[]}}; related?: {trace: string; kind: string}[]}
+type Detail = Row & {trace?: string; experiment?: string; dataset?: string; resolution?: {clusters: number; single_trial: number | null; repeated_trials: number | null}; summary?: unknown; checks?: {findings: {code:string; classification:string; span:string}[]}; payload: {cases?:{traces:Record<string,string>}[]; split?:string; spans?: Span[]; events?: Observation[]; gaps?: string[]; cursor?: number; digest?: string; contract?: {expected: number}; proposal?: {calls: unknown[]}}; related?: {trace: string; kind: string}[]}
 type RecordPage = {rows: Row[]; more: boolean}
 type Form = Record<string, unknown>
 const kinds = ['traces', 'datasets', 'experiments', 'trials', 'reviews', 'failures', 'findings', 'regressions', 'exports', 'attempts', 'feedback', 'archives']
@@ -31,13 +37,13 @@ export function Timeline({ record, select }: {record: Detail; select: (s: Span) 
       <button aria-pressed={focus === s.id} onClick={() => setFocus(focus === s.id ? undefined : s.id)}>
         {s.parent && '↳ '}{s.operation}<small>{s.error || s.status} · {duration(s.duration_ns)}</small>
       </button>
-      <div className="obs-track"><i style={{left: (100*s.offset_ns/total)+'%', width: (100*(s.duration_ns ?? 0)/total)+'%'}} /></div>
+      {s.duration_ns != null && <div className="obs-track"><i style={{left: (100*s.offset_ns/total)+'%', width: (100*(s.duration_ns ?? 0)/total)+'%'}} /></div>}
       {focus === s.id && <div className="obs-detail">
         <p>Exclusive time {duration(s.exclusive_ns)} · Parent {s.parent ?? 'root'}</p>
         <button onClick={() => select(s)}>Investigate this span</button>
       </div>}
     </div>)}
-    {usage.map((e,i) => <p key={i}>Generation {i+1} · {String(e.attributes.input ?? 'unknown')} input tokens · {String(e.attributes.output ?? 'unknown')} output tokens · {e.attributes.estimated_usd ? '$'+String(e.attributes.estimated_usd)+' estimated' : 'Cost unknown'}</p>)}
+    {usage.map((e,i) => <p key={i}>Generation {i+1} · {String(e.attributes.input ?? 'unknown')} input tokens · {String(e.attributes.output ?? 'unknown')} output tokens · {e.attributes.estimated_usd != null ? '$'+String(e.attributes.estimated_usd)+' estimated' : 'Cost unknown'}</p>)}
     {record.checks?.findings.map((f,i) => <div key={i} className="obs-line">
       <span>{f.classification} · {f.code.replaceAll('_',' ')}</span>
       <button onClick={() => setFocus(f.span)}>Locate span</button>
@@ -63,54 +69,52 @@ export default function Observatory({page}: {page: string}) {
 
 function Workbench({session, initial}: {session: OperatorSession; initial: string}) {
   const [kind, setKind] = useState(initial)
-  const [page, setPage] = useState<RecordPage>({rows: [], more: false})
+  const client = useQueryClient()
   const [offset, setOffset] = useState(0)
   const [owner, setOwner] = useState('')
-  const [record, setRecord] = useState<Detail>()
-  const [busy, setBusy] = useState(false)
+  const [id, setId] = useState('')
+  const [approving, setApproving] = useState(false)
   const [error, setError] = useState('')
   const [response, setResponse] = useState<unknown>()
-  const [refresh, setRefresh] = useState(0)
   const [action, setAction] = useState('')
   const [body, setBody] = useState('')
-  const [judge, setJudge] = useState('')
+  const [judge, setJudge] = useDraft('trace-judge')
   const [reviewed, setReviewed] = useState(false)
-  const api = <T,>(path: string, input?: object) => operatorRequest<T>(session, 'observability/' + path, input)
-  useEffect(() => {
-    const controller = new AbortController()
-    const url = 'observability/records/' + kind + '?offset=' + offset + (owner ? '&owner=' + encodeURIComponent(owner) : '')
-    operatorRequest<RecordPage>(session, url, undefined, controller.signal).then(data => {
-      if (!controller.signal.aborted) setPage(data)
-    }).catch(() => { if (!controller.signal.aborted) setError('Could not load records. Check the project session and observability settings.') })
-    return () => controller.abort()
-  }, [session, refresh, offset, kind, owner])
+  const prefix = keys.paired(session.project, 'observability')
+  const api = <T,>(path: string, body?: object, signal?: AbortSignal) => operatorRequest<T>(session, 'observability/' + path, { body, signal })
+  const list = useQuery({
+    queryKey: [...prefix, kind, 'list', offset, owner],
+    queryFn: ({ signal }) => operatorRequest<RecordPage>(session, 'observability/records/' + kind, { signal, query: { offset, owner: owner || undefined } }),
+  })
+  const page = list.data
+  const detail = useQuery({
+    queryKey: [...prefix, kind, 'record', id], enabled: Boolean(id),
+    queryFn: ({ signal }) => api<Detail>('records/' + kind + '/' + encodeURIComponent(id), undefined, signal),
+  })
+  const record = detail.data
+  const operation = useMutation({ mutationFn: (work: () => Promise<void>) => work() })
+  const busy = operation.isPending
+  const perform = operation.mutate
   function browse(next: string, filter = '') {
-    setKind(next); setOffset(0); setOwner(filter); setPage({rows: [], more: false})
-    setRecord(undefined); setAction(''); setResponse(undefined); setError(''); setReviewed(false)
-  }
-  async function perform(fn: () => Promise<void>) {
-    setBusy(true); setError('')
-    try { await fn() } catch (e) { setError(e instanceof Error ? e.message : 'Request failed') }
-    finally { setBusy(false) }
+    setKind(next); setOffset(0); setOwner(filter); open('')
   }
   function openRelated(collection: string, id: string) {
     browse(collection)
-    void perform(async () => setRecord(await api<Detail>('records/'+collection+'/'+encodeURIComponent(id))))
+    open(id)
   }
   function open(id: string) {
-    void perform(async () => {
-      setRecord(await api<Detail>('records/' + kind + '/' + id))
-      setResponse(undefined); setAction(''); setReviewed(false)
-    })
+    setId(id); setResponse(undefined); setAction(''); setReviewed(false); setApproving(false); setError(''); operation.reset()
   }
   function edit(name: string, template: Form) {
     setAction(name); setBody(pretty(template)); setResponse(undefined)
   }
   function send(name: string, data: object) {
     void perform(async () => {
-      const result = await api<Form>(name, data)
-      setResponse(result); setAction(''); setRefresh(x => x+1); setReviewed(false)
-      if (record && ['control', 'dispatch'].includes(name)) setRecord(await api<Detail>('records/'+kind+'/'+record.id))
+      setError('')
+      try {
+        const result = await api<Form>(name, data)
+        setResponse(result); setAction(''); setReviewed(false)
+      } finally { await client.invalidateQueries({ queryKey: prefix }) }
     })
   }
   function incident(span?: string) {
@@ -125,15 +129,17 @@ function Workbench({session, initial}: {session: OperatorSession; initial: strin
       {kinds.map(k => <button key={k} disabled={busy} aria-pressed={k === kind} onClick={() => browse(k)}>{k}</button>)}
     </div>
     {error && <p role="alert" className="error">{error}</p>}
+    <WriteError error={operation.error} />
     <div className="obs-grid">
       <aside className="card">
-        <div className="obs-line"><h2>{kind}</h2><button disabled={busy} onClick={() => setRefresh(x => x+1)}>Refresh</button></div>
+        <div className="obs-line"><h2>{kind}</h2><Button disabled={busy} busy={list.isFetching} onClick={() => void client.invalidateQueries({ queryKey: prefix })}>Refresh</Button></div>
         {owner && <button onClick={() => browse(kind)}>Clear filter</button>}
-        {!page.rows.length && <p className="note">No records on this page.</p>}
-        {page.rows.map(r => <button key={r.id} disabled={busy} aria-pressed={record?.id === r.id} onClick={() => open(r.id)}>
+        {list.error ? <ErrorNotice error={list.error} onRetry={() => void list.refetch()} /> : !page
+          ? <Loading>Loading records…</Loading> : !page.rows.length ? <p className="muted">No records on this page.</p> : null}
+        {page?.rows.map(r => <button key={r.id} disabled={busy} aria-pressed={record?.id === r.id} onClick={() => open(r.id)}>
           {title(r)}<small>{r.verdict || r.state || r.source || r.split} · {new Date(r.created_at).toLocaleString()}</small>
         </button>)}
-        <div className="obs-line"><button disabled={!offset || busy} onClick={() => setOffset(offset-50)}>Previous</button><button disabled={!page.more || busy} onClick={() => setOffset(offset+50)}>Next</button></div>
+        <div className="obs-line"><button disabled={!offset || busy} onClick={() => setOffset(offset-50)}>Previous</button><button disabled={!page?.more || busy} onClick={() => setOffset(offset+50)}>Next</button></div>
       </aside>
       <article className="card">
         <fieldset disabled={busy}>
@@ -149,7 +155,8 @@ function Workbench({session, initial}: {session: OperatorSession; initial: strin
           </div>
           {kind === 'datasets' && <RevisionForm send={send} />}
           {kind === 'archives' && <button onClick={() => edit('bundles', {family:'flow', fingerprint:''})}>Score retained bundle</button>}
-          {!record && !action && <p>Select a record to inspect its evidence and available actions.</p>}
+          {id && detail.error ? <ErrorNotice error={detail.error} onRetry={() => void detail.refetch()} /> : id && !record ? <Loading>Loading the record…</Loading> : null}
+          {!id && !action && <p>Select a record to inspect its evidence and available actions.</p>}
           {record && <>
             <h2>{title(record)} · {record.state || record.source}</h2><code>{record.id}</code>
             <div className="obs-line">
@@ -163,7 +170,7 @@ function Workbench({session, initial}: {session: OperatorSession; initial: strin
               {record.related?.map((r,i) => <button key={i} onClick={() => open(r.trace)}>Shared {r.kind} · {r.trace.slice(0,8)}</button>)}
             </>}
             {kind === 'datasets' && <Registration key={record.id} id={record.id} family={record.family} send={send}
-              replay={Object.keys(record.payload.cases?.[0]?.traces ?? {})} regression={record.payload.split === 'regression'} />}
+              replay={Object.keys(record.payload.cases?.[0]?.traces ?? {})} regression={record.payload.split === 'regression'} resolution={record.resolution} />}
             {kind === 'experiments' && <>
               <p>{record.payload.cursor} of {record.payload.contract?.expected} trial slots settled</p>
               <progress value={record.payload.cursor} max={record.payload.contract?.expected} />
@@ -197,9 +204,15 @@ function Workbench({session, initial}: {session: OperatorSession; initial: strin
               {record.state === 'partial' && <p className="obs-gap">The receiver reported partial ingestion. A retry could duplicate spans.</p>}
               <pre>{pretty(record.payload.proposal)}</pre>
               <details><summary>Feedback coverage and disagreements</summary><pre>{pretty(record.summary)}</pre></details>
+              <ApprovalSheet request={approving && record.payload.digest ? {
+                title: 'Approve this disclosure', digest: record.payload.digest,
+                effect: <p>Authorize the recorded export. Each send is a separate step.</p>,
+                scope: [{ label: 'Exact proposal', value: <pre>{pretty(record.payload.proposal)}</pre> }],
+                notProven: ['That the receiver will accept the export or keep it private.'],
+              } : null} busy={busy} onClose={() => setApproving(false)} onApprove={() => { setApproving(false); exportAction('approve') }} />
               <button onClick={() => browse('attempts',record.id)}>Delivery history</button>
               <div className="obs-line">
-                {record.state === 'preview' && <button onClick={() => exportAction('approve')}>Approve this disclosure</button>}
+                {record.state === 'preview' && <Button disabled={!record.payload.digest} onClick={() => setApproving(true)}>Review this disclosure</Button>}
                 {record.state === 'approved' && <button onClick={() => exportAction('send')}>Send next request</button>}
                 {record.state === 'approved' && <button onClick={() => exportAction('send',8)}>Send up to 8 requests</button>}
                 {record.state === 'unknown' && <button onClick={() => exportAction('reconcile')}>Reconcile remote record</button>}

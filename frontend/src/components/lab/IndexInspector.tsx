@@ -1,82 +1,61 @@
-import { useEffect, useState } from 'react'
-import { getBoundaries, getIndex, listIndexes, type Boundaries, type IndexSummary } from '../../api/lab'
-import { BoundaryLanes } from './visuals'
+import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router'
+import { getIndex, listIndexes, type IndexManifest } from '../../api/lab'
+import { AsyncView, DataTable, Digest, Panel, SelectField, StatusWord } from '../../ui'
+import { CodeList, Disclosure } from '../evidence/Codes'
+import { measured, when } from '../evidence/format'
+import { useAddress } from '../evidence/useExhibit'
+import { Boundaries } from './Boundaries'
+import { labKey } from './labKeys'
+import { CORPUS, VECTORS } from './labWords'
+import { useLabLink } from './useLabLink'
+
+const PLAIN: Record<string, string> = { FILTERED: 'Outside the filters of the experiment.', EMPTY: 'The file is empty.' }
 
 export function IndexInspector() {
-  const [indexes, setIndexes] = useState<IndexSummary[]>([])
-  const [selected, setSelected] = useState('')
-  const [manifest, setManifest] = useState<Record<string, unknown> | null>(null)
-  const [locator, setLocator] = useState('')
-  const [boundaries, setBoundaries] = useState<Boundaries | null>(null)
+  const [params, change] = useAddress()
+  const link = useLabLink()
+  const id = params.get('index') ?? ''
+  const file = params.get('file') ?? ''
+  const list = useQuery({ queryKey: labKey('indexes'), queryFn: ({ signal }) => listIndexes(signal) })
+  const manifest = useQuery({ queryKey: labKey('indexes', id), queryFn: ({ signal }) => getIndex(id, signal), enabled: Boolean(id) })
+  return <>
+    {id ? <Panel title="One index" className="lab-record-panel" actions={<Link to={link('indexes')}>All indexes</Link>}>
+      <AsyncView query={manifest} loading="Loading the index…" errorTitle="The index could not be read.">{value => <>
+        <Manifest value={value} />
+        {value.gateway?.available_locators?.length ? <SelectField label="Compare how a file was cut" className="lab-picker" value={file} onChange={event => change({ file: event.target.value, evidence: null })}>
+          <option value="">Choose a file</option>{value.gateway.available_locators.map(item => <option key={item} value={item}>{item}</option>)}</SelectField>
+          : <p className="muted">This index holds the pieces BuildLens made, so there are no other cuts to compare.</p>}
+        {file ? <Boundaries key={file} index={id} locator={file} /> : null}</>}</AsyncView></Panel> : null}
+    <Panel title="Stored indexes"><AsyncView query={list} loading="Loading the indexes…" errorTitle="The indexes could not be read.">{({ indexes }) =>
+      <DataTable caption="Indexes on this machine" tall empty="No index has been built yet." rows={indexes} rowKey={item => item.index_id} selectedKey={id || undefined} columns={[
+        { id: 'name', header: 'Experiment', cell: item => <Link to={link('indexes', { index: item.index_id })}>{item.config?.name ?? item.index_id.slice(0, 12)}</Link>, sortValue: item => item.config?.name ?? null },
+        { id: 'pipeline', header: 'Pipeline', cell: item => item.config ? <code>{item.config.pipeline}</code> : 'not recorded', sortValue: item => item.config?.pipeline ?? null },
+        { id: 'nodes', header: 'Pieces', numeric: true, cell: item => measured(item.nodes), sortValue: item => item.nodes },
+        { id: 'built', header: 'Built', cell: item => item.built_at ? when(item.built_at) : 'not recorded', sortValue: item => item.built_at },
+      ]} />}</AsyncView></Panel>
+  </>
+}
 
-  useEffect(() => {
-    const controller = new AbortController()
-    listIndexes(controller.signal).then((value) => !controller.signal.aborted && setIndexes(value.indexes)).catch(() => undefined)
-    return () => controller.abort()
-  }, [])
-
-  useEffect(() => {
-    if (!selected) return
-    const controller = new AbortController()
-    setManifest(null)
-    setBoundaries(null)
-    getIndex(selected, controller.signal).then((value) => !controller.signal.aborted && setManifest(value)).catch(() => undefined)
-    return () => controller.abort()
-  }, [selected])
-
-  useEffect(() => {
-    if (!selected || !locator) return
-    const controller = new AbortController()
-    getBoundaries(selected, locator, controller.signal)
-      .then((value) => !controller.signal.aborted && setBoundaries(value))
-      .catch(() => !controller.signal.aborted && setBoundaries(null))
-    return () => controller.abort()
-  }, [selected, locator])
-
-  const gateway = (manifest?.gateway ?? {}) as { available_locators?: string[] | null; skipped?: Record<string, number>; root_identity?: Record<string, unknown> }
-  const sizes = (boundaries?.framework_spans ?? []).flatMap(([s, e]) => (s === null || e === null ? [] : [e - s]))
-  return (
-    <section className="card lab-section">
-      <h2>Index inspector</h2>
-      <label>
-        Index
-        <select aria-label="Index" value={selected} onChange={(event) => setSelected(event.target.value)}>
-          <option value="">Select an index</option>
-          {indexes.map((index) => (
-            <option key={index.index_id} value={index.index_id}>
-              {index.config?.name} · {index.config?.pipeline} · {index.nodes ?? 0} nodes
-            </option>
-          ))}
-        </select>
-      </label>
-      {manifest && (
-        <div className="lab-grid">
-          <div className="lab-tile"><strong>Embedding provenance</strong><pre>{JSON.stringify(manifest.embedding, null, 2)}</pre></div>
-          <div className="lab-tile"><strong>Reuse verification</strong><pre>{JSON.stringify(manifest.reuse_verification, null, 2)}</pre></div>
-          <div className="lab-tile"><strong>Gateway</strong><pre>{JSON.stringify({ skipped: gateway.skipped, root_identity: gateway.root_identity }, null, 2)}</pre></div>
-          <div className="lab-tile"><strong>Build</strong><pre>{JSON.stringify({ build_ms: manifest.build_ms, bridge_ms: manifest.bridge_ms, worker_peak_rss: manifest.worker_peak_rss, versions: manifest.framework_versions }, null, 2)}</pre></div>
-        </div>
-      )}
-      {gateway.available_locators && (
-        <label>
-          Artifact (boundary diff)
-          <select aria-label="Artifact" value={locator} onChange={(event) => setLocator(event.target.value)}>
-            <option value="">Select an artifact</option>
-            {gateway.available_locators.map((value) => <option key={value} value={value}>{value}</option>)}
-          </select>
-        </label>
-      )}
-      {boundaries && boundaries.text && (
-        <>
-          <h3>Native chunks vs framework nodes · {boundaries.locator}</h3>
-          <BoundaryLanes length={boundaries.text.length} native={boundaries.native_spans.map(([s, e]) => [s, e])} framework={boundaries.framework_spans.map(([s, e, m]) => [s, e, m])} />
-          <p className="note">
-            {boundaries.native_spans.length} native chunks · {boundaries.framework_spans.length} framework nodes ·{' '}
-            {boundaries.framework_spans.filter(([s]) => s === null).length} unanchored · median node{' '}
-            {sizes.length ? sizes.sort((a, b) => a - b)[Math.floor(sizes.length / 2)] : 0} chars
-          </p>
-        </>
-      )}
-    </section>
-  )
+function Manifest({ value }: { value: IndexManifest }) {
+  const { embedding, reuse_verification: reuse, gateway } = value
+  const skipped = Object.entries(gateway?.skipped ?? {})
+  const vectors = !reuse?.applicable ? <StatusWord tone="none">No stored vectors were expected</StatusWord>
+    : reuse.verified_genuine_reuse ? <StatusWord tone="ok">Every vector is the stored one</StatusWord>
+      : <StatusWord tone="warn">{reuse.vectors_differing_from_stored ? `${reuse.vectors_differing_from_stored.toLocaleString()} vectors differ from the stored ones` : 'Not all vectors could be confirmed'}</StatusWord>
+  return <><h3>{value.config?.name ?? value.pipeline}</h3>
+    <dl className="record">
+      <dt>Pipeline</dt><dd><code>{value.pipeline}</code></dd>
+      <dt>Reads</dt><dd>{gateway?.mode ? CORPUS[gateway.mode] ?? gateway.mode : 'not recorded'}</dd>
+      <dt>Files or pieces read</dt><dd>{measured(gateway?.documents)}</dd>
+      <dt>Pieces stored</dt><dd>{measured(value.nodes)}</dd>
+      <dt>Embeddings</dt><dd>{embedding?.source ? VECTORS[embedding.source] ?? embedding.source : 'not recorded'}. {measured(embedding?.reused)} reused, {measured(embedding?.computed_via_bridge)} computed.</dd>
+      <dt>Reuse check</dt><dd>{vectors}</dd>
+      <dt>Time to build</dt><dd>{measured(value.build_ms === undefined ? null : value.build_ms / 1000, 1, ' s')}</dd>
+      <dt>Most memory used</dt><dd>{measured(value.worker_peak_rss ? value.worker_peak_rss / 2 ** 20 : null, 0, ' MiB')}</dd>
+      {value.index_id ? <><dt>Index</dt><dd><Digest value={value.index_id} label="index ID" /></dd></> : null}
+      {value.corpus_digest ? <><dt>Corpus</dt><dd><Digest value={value.corpus_digest} label="corpus digest" /></dd></> : null}
+    </dl>
+    {skipped.length ? <div className="gap-note"><p>{skipped.reduce((sum, [, count]) => sum + count, 0).toLocaleString()} sources were left out, so this index cannot find them.</p><CodeList codes={skipped.map(([code, count]) => PLAIN[code] ? `${PLAIN[code]} (${count})` : `${code}: ${count}`)} /></div> : null}
+    {value.framework_versions ? <Disclosure label="Versions"><p className="code-names">{Object.entries(value.framework_versions).map(([name, version]) => <code key={name}>{name} {version}</code>)}</p></Disclosure> : null}</>
 }

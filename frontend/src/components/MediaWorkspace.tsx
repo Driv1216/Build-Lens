@@ -1,9 +1,19 @@
-import { useEffect, useState } from 'react'
-import { operatorRequest, type OperatorSession } from '../api/build'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ApiError } from '../api/http'
+import { keys } from '../api/keys'
+import type { ModelRoute } from '../api/build'
+import { useProject } from '../project/context'
+import { useDraft } from '../session/context'
+import { ApprovalSheet, Button, Dialog, ErrorNotice, Loading, Panel, TextField } from '../ui'
+import { Raw, WriteError } from './operator/parts'
+import { routeScope } from './operator/route'
+import { useState } from 'react'
+import { operatorRequest } from '../api/operator'
+import type { OperatorSession } from '../api/build'
 import { SessionGate } from '../session/SessionGate'
 import { Page } from '../shell/Page'
-import '../legacy/observatory.css'
-import '../legacy/media.css'
+import './operator/observatory.css'
+import './operator/media.css'
 
 type Session = OperatorSession
 type Row = { id: string; state: string; purpose: string; created: string; profile?: {width: number; height: number; state: string; policy: string}; scope?: {checkpoint: string} }
@@ -12,8 +22,21 @@ type Detail = { total: number; page: {width: number; height: number; ocr: string
 type Measurement = {browser: Record<string, boolean | number | null>; coherent: boolean; pixel: {changed: number | null}; specification: {matched: boolean | null}; semantic: string}
 type Ref = {id: string; revision: string; page: number; revoked: string | null}
 const pretty = (data: unknown) => JSON.stringify(data, null, 2)
-const message = (e: unknown) => e instanceof Error ? e.message : 'Operation unavailable'
-const api = <T,>(s: Session, path: string, body?: object, signal?: AbortSignal) => operatorRequest<T>(s, 'media' + path, body, signal)
+const failures: Record<string, string> = {
+  MEDIA_PROVIDER_RATE_LIMITED: 'The provider rate limit was reached. Wait before preparing a new request.',
+  MEDIA_PROVIDER_CONFIGURATION_INVALID: 'Check the configured vision provider before preparing another request.',
+  MEDIA_PROVIDER_CONTEXT_REJECTED: 'The provider rejected the request size.',
+  MEDIA_DELIVERY_UNKNOWN: 'Delivery is unknown. Check the retained request before sending anything else.',
+  MEDIA_DISCLOSURE_DENIED: 'The request could not be authorized. Check the evidence, destination and disclosure restrictions.',
+  MEDIA_SENSITIVE_CONTENT: 'The request was refused because it contained sensitive content.',
+  MEDIA_UNAVAILABLE: 'Private media storage or processing is unavailable right now.',
+  INVALID_MEDIA_EVIDENCE: 'The media evidence could not be validated.',
+  MEDIA_LIMIT: 'The uploaded file exceeded the server size limit.',
+  MEDIA_EVIDENCE_REQUIRED: 'Select matching evidence before continuing.',
+  MEDIA_CLAIM_BINDING_REQUIRED: 'The referenced claim must include evidence from this artifact.',
+}
+const message = (e: unknown) => e instanceof ApiError ? (failures[e.code] ?? e.message) + ' (' + e.code + ')' : e instanceof Error ? e.message : 'Operation unavailable'
+const api = <T,>(s: Session, path: string, body?: object, signal?: AbortSignal) => operatorRequest<T>(s, 'media' + path, { body, signal })
 const base = (s: Session) => '/api/v1/projects/' + encodeURIComponent(s.project) + '/media'
 
 export default function MediaWorkspace({visual}: {visual: boolean}) {
@@ -24,48 +47,55 @@ export default function MediaWorkspace({visual}: {visual: boolean}) {
 }
 
 function Library({session, visual}: {session: Session; visual: boolean}) {
-  const [rows, setRows] = useState<Row[]>()
-  const [refs, setRefs] = useState<Ref[]>([])
+  const client = useQueryClient()
   const [selected, select] = useState('')
-  const [version, refresh] = useState(0)
-  const [error, setError] = useState('')
-  useEffect(() => {
-    const c = new AbortController()
-    Promise.all([api<Row[]>(session, visual ? '/observations' : '', undefined, c.signal), api<Ref[]>(session, '/references', undefined, c.signal)])
-      .then(([rows, refs]) => { if (!c.signal.aborted) { setRows(rows); setRefs(refs); setError('') } })
-      .catch(e => { if (!c.signal.aborted) setError(message(e)) })
-    return () => c.abort()
-  }, [session, visual, version])
+  const [confirm, setConfirm] = useState<null | { kind: 'reconcile' } | { kind: 'revoke'; id: string }>(null)
+  const prefix = keys.paired(session.project, 'media')
+  const list = useQuery({ queryKey: [...prefix, visual ? 'observations' : 'artifacts'],
+    queryFn: ({ signal }) => api<Row[]>(session, visual ? '/observations' : '', undefined, signal) })
+  const references = useQuery({ queryKey: [...prefix, 'references'], queryFn: ({ signal }) => api<Ref[]>(session, '/references', undefined, signal) })
+  const rows = list.data
+  const refs = references.data ?? []
+  const reload = () => client.invalidateQueries({ queryKey: prefix })
+  const update = useMutation({ mutationFn: (path: string) => api(session, path, {}), onSuccess: () => setConfirm(null), onSettled: reload })
   const row = rows?.find(r => r.id === selected) ?? rows?.find(r => visual || r.state === 'available')
-  const reload = () => refresh(v => v + 1)
   return <>
     {visual ? <Planner session={session} /> : <Upload session={session} done={id => { select(id); reload() }} />}
-    {error && <p role="alert">{error}</p>}
+    <WriteError error={update.error} title={update.error instanceof ApiError ? failures[update.error.code] : undefined} />
+    {list.error && <ErrorNotice error={list.error} onRetry={() => void list.refetch()} />}
     {!visual && rows?.some(r=>r.state==='staged') && <details><summary>Incomplete imports</summary>
-      {rows.filter(r=>r.state==='staged').map(r=><button key={r.id} onClick={async()=>{
-        try { await api(session,'/artifacts/'+r.id+'/process',{});reload() } catch(e){setError(message(e))}
+      {rows.filter(r=>r.state==='staged').map(r=><button key={r.id} disabled={update.isPending} onClick={()=>{
+        update.mutate('/artifacts/' + r.id + '/process')
       }}>Retry processing · {r.id.slice(0,8)}</button>)}
-      <button className="disclosure" onClick={async()=>{
-        if(!window.confirm('Finish durable publications and discard incomplete staging older than one hour?'))return
-        try { await api(session,'/reconcile',{});reload() } catch(e){setError(message(e))}
-      }}>Reconcile interrupted imports</button></details>}
+      <button className="disclosure" disabled={update.isPending} onClick={() => setConfirm({ kind: 'reconcile' })}>Reconcile interrupted imports</button></details>}
     <div className="obs-grid"><aside className="card">
       <div className="section-heading"><h2>{visual ? 'Observations' : 'Revisions'}</h2><button className="disclosure" onClick={reload}>Refresh</button></div>
-      {!rows && !error && <p role="status">Loading…</p>}
+      {list.isPending && <p role="status">Loading…</p>}
       {rows?.length === 0 && <p className="note">{visual ? 'A completed protected capture will appear here.' : 'Admit an image or PDF to begin.'}</p>}
       {rows?.map(r => <button key={r.id} disabled={!visual && r.state !== 'available'} onClick={() => select(r.id)} aria-pressed={r.id === row?.id}>
         {r.profile ? r.profile.width + ' × ' + r.profile.height + ' · ' + r.profile.state : r.purpose + ' · ' + r.state}
         <small>{new Date(r.created).toLocaleString()} · {r.id.slice(0,8)}</small></button>)}
       <h3>Approved references</h3>
+      {references.error ? <ErrorNotice error={references.error} onRetry={() => void references.refetch()} /> : references.isPending ? <Loading>Reading references…</Loading> : !refs.length ? <p>No references recorded.</p> : null}
       {refs.map(ref => <div className="media-ref" key={ref.id}><code>{ref.id}</code><small>Revision {ref.revision.slice(0,8)} · Page {ref.page}</small>
-        {ref.revoked ? 'Revoked' : <button className="disclosure" onClick={async () => {
-          if (!window.confirm('Revoke this reference for future operations?')) return
-          try { await api(session, '/references/' + ref.id + '/revoke', {}); reload() } catch (err) { setError(message(err)) }
-        }}>Revoke</button>}</div>)}
+        {ref.revoked ? 'Revoked' : <button className="disclosure" disabled={update.isPending} onClick={() => setConfirm({ kind: 'revoke', id: ref.id })}>Revoke</button>}</div>)}
     </aside>
     {row && (visual ? <Observation key={row.id} session={session} row={row} rows={rows ?? []} /> :
       <Artifact key={row.id} session={session} row={row} reload={reload} />)}
     </div>
+    <Dialog open={confirm !== null} title={confirm?.kind === 'reconcile' ? 'Reconcile interrupted imports?' : 'Revoke this reference?'} onClose={() => setConfirm(null)}>
+      <p>{confirm?.kind === 'reconcile'
+        ? 'Finish durable publications and discard incomplete staging older than one hour?'
+        : 'This reference will no longer be approved for future operations.'}</p>
+      <WriteError error={update.error} title={update.error instanceof ApiError ? failures[update.error.code] : undefined} />
+      <div className="dialog-actions">
+        <Button variant={confirm?.kind === 'revoke' ? 'danger' : 'primary'} busy={update.isPending} onClick={() => {
+          if (!confirm) return
+          update.mutate(confirm.kind === 'reconcile' ? '/reconcile' : '/references/' + confirm.id + '/revoke')
+        }}>{confirm?.kind === 'reconcile' ? 'Reconcile imports' : 'Revoke reference'}</Button>
+        <Button variant="quiet" onClick={() => setConfirm(null)}>Cancel</Button>
+      </div>
+    </Dialog>
   </>
 }
 
@@ -100,20 +130,20 @@ function Upload({session, done}: {session:Session; done:(id:string)=>void}) {
 
 function Artifact({session,row,reload}:{session:Session;row:Row;reload:()=>void}) {
   const [page, setPage] = useState(1)
-  const [detail, setDetail] = useState<Detail>()
   const [active, focus] = useState<Region>()
-  const [error,setError] = useState('')
-  const [reviewing,setReviewing]=useState(false)
-  const [preview,setPreview] = useState<{confirmation:string;intent:object}>()
   const path = '/artifacts/' + row.id
-  useEffect(() => {
-    const c = new AbortController()
-    api<Detail>(session,path+'?page='+page,undefined,c.signal).then(d => { if (!c.signal.aborted) setDetail(d) })
-      .catch(e => { if (!c.signal.aborted) setError(message(e)) })
-    return () => c.abort()
-  },[session,path,page])
-  const turn = (n:number) => { setDetail(undefined); focus(undefined); setPreview(undefined); setPage(n) }
+  const query = useQuery({ queryKey: keys.paired(session.project, 'media', row.id, page),
+    queryFn: ({ signal }) => api<Detail>(session, path + '?page=' + page, undefined, signal) })
+  const detail = query.data
+  const reference = useMutation({
+    mutationFn: (confirmation?: string) => api<{ confirmation?: string; intent?: object }>(session, '/references', { revision: row.id, page, confirmation }),
+    onSuccess: (_, confirmation) => { if (confirmation) reload() },
+  })
+  const preview = reference.data
+  const reviewing = reference.isPending
+  const turn = (n: number) => { focus(undefined); reference.reset(); setPage(n) }
   return <section className="card"><code>{row.id}</code>
+    {query.error ? <ErrorNotice error={query.error} onRetry={() => void query.refetch()} /> : query.isPending ? <Loading>Reading the page…</Loading> : null}
     {detail && <>
       <div className="obs-line"><button disabled={reviewing||page===1} onClick={() => turn(page-1)}>Previous</button>
         <strong>Page {page} of {detail.total}</strong><button disabled={reviewing||page>=detail.total} onClick={() => turn(page+1)}>Next</button>
@@ -124,23 +154,23 @@ function Artifact({session,row,reload}:{session:Session;row:Row;reload:()=>void}
       <h3>Reading order</h3><div className="media-regions">{detail.regions.map(r => <button key={r.order} aria-pressed={r===active} onClick={() => focus(r)}>
         {r.page}.{r.order} · {r.kind} {r.text}<small>{r.links.map(l => l.join(' → ')).join(' · ')}</small></button>)}</div>
       {['design','specification'].includes(row.purpose) && <div className="obs-line">
-        <button disabled={reviewing} onClick={async () => {
-          setReviewing(true)
-          try {
-            const result = await api<{confirmation:string;intent:object}>(session,'/references',{revision:row.id,page,confirmation:preview?.confirmation})
-            if (preview) { setPreview(undefined); reload() } else setPreview(result)
-          } catch (e) { setError(message(e)) } finally {setReviewing(false)}
-        }}>{preview ? 'Approve this exact page' : 'Review as reference'}</button>
-        {preview && <pre>{pretty(preview.intent)}</pre>}
+        <Button busy={reviewing} onClick={() => reference.mutate(undefined)}>Review as reference</Button>
+        <ApprovalSheet request={preview?.confirmation ? {
+          title: 'Approve this reference', digest: preview.confirmation,
+          effect: <p>Allow this page to serve as a reference for future project comparisons.</p>,
+          scope: [{ label: 'Revision', value: row.id }, { label: 'Page', value: page }, { label: 'Intent', value: <pre>{pretty(preview.intent)}</pre> }],
+          notProven: ['That a future implementation will match this reference.'],
+        } : null} busy={reviewing} error={reference.error} onApprove={digest => reference.mutate(digest)} onClose={() => reference.reset()} />
       </div>}
       <Connections key={page+'.'+active?.order} session={session} path={path} active={active}/>
       <Ask key={page} session={session} row={row} page={page}/>
     </>}
-    {error && <p role="alert">{error}</p>}
+    <WriteError error={reference.error} />
   </section>
 }
 
 function Connections({session,path,active}:{session:Session;path:string;active?:Region}) {
+  const { snapshotId } = useProject()
   const [result,show]=useState<unknown>()
   const [busy,wait]=useState(false)
   const [error,setError]=useState('')
@@ -153,50 +183,72 @@ function Connections({session,path,active}:{session:Session;path:string;active?:
     {!active?<p>Select a region to link it to source.</p>:<form onSubmit={e=>{
       e.preventDefault()
       const form=new FormData(e.currentTarget)
-      void submit('/relationships',{snapshot:form.get('snapshot'),locator:form.get('locator'),
+      void submit('/relationships',{snapshot:snapshotId,locator:form.get('locator'),
         region:active.page+'.'+active.order,observation:form.get('observation')||null,
         impact:form.get('impact')||null,contradiction:form.has('contradiction')})
     }}>
-      <label>Snapshot ID<input name="snapshot" required/></label>
+      {!snapshotId ? <p>Choose a snapshot to link source.</p> : null}
       <label>Source path<input name="locator" required/></label>
       <label>Impact report digest, if available<input name="impact"/></label>
       <label>Observation ID, if available<input name="observation"/></label>
       <label><input type="checkbox" name="contradiction"/> Mark as disputed</label>
-      <button disabled={busy}>Link region {active.page}.{active.order}</button>
+      <button disabled={busy || !snapshotId}>Link region {active.page}.{active.order}</button>
     </form>}
     {result!==undefined&&<pre>{pretty(result)}</pre>}{error&&<p role="alert">{error}</p>}</details>
 }
 
-function Ask({session,row,page}:{session:Session;row:Row;page:number}) {
-  const [query,setQuery] = useState('')
-  const [result,setResult] = useState<{review:string;plan:object;disclosure:{classification:string};evidence:{items:Region[];missing:string[]};interpretation?:string}>()
-  const [review,setReview] = useState<{request:string;review:string}>()
-  const [error,setError] = useState('')
-  const [busy,setBusy] = useState(false)
-  async function submit(generate:boolean, approved=false) {
-    setBusy(true); setError('')
-    const request=approved ? review?.request : crypto.randomUUID()
-    setReview(undefined)
-    try {
-      const value=await api<NonNullable<typeof result>>(session,'/ask',{ask:{request,operation:generate?'generate':'search',search:{query,revisions:[row.id],image:generate?row.id:null,page},approval:approved?review?.review:null}})
-      setResult(value)
-      if (generate && !approved && request) setReview({request,review:value.review})
-    } catch(e) { setError(message(e)) } finally {setBusy(false)}
-  }
-  return <><h3>Ask about this artifact</h3>
-    <label>Engineering question<input disabled={busy} value={query} onChange={e=>{setQuery(e.target.value);setReview(undefined);setResult(undefined)}}/></label>
-    <div className="obs-line"><button disabled={!query.trim()||busy} onClick={()=>submit(false)}>Search locally</button>
-      <button className="disclosure" disabled={!query.trim()||busy} onClick={()=>submit(true)}>Preview vision request</button></div>
-    {result && <><p>Missing evidence roles · {result.evidence.missing.join(', ')||'None'}</p>
-      {result.evidence.items.map((item,i)=><p key={i}>Page {item.page} · {item.text}</p>)}
-      {review && <><pre>{pretty(result.plan)}</pre><p>{result.disclosure.classification}</p>
-        {result.disclosure.classification==='approval_required' && <button disabled={busy} onClick={()=>submit(true,true)}>Authorize one request with this page</button>}</>}
-      {result.interpretation && <p>Model interpretation · {result.interpretation}</p>}</>}
-    {error && <p role="alert">{error}</p>}</>
+type Answer = {
+  review: string; plan: { route?: ModelRoute; provider: string; model: string; request: string; local_upper_estimate: number }
+  disclosure: { classification: string; dependencies: string[] }; evidence: { items: Region[]; missing: string[] }; interpretation?: string
+}
+
+function Ask({session, row, page}: {session: Session; row: Row; page: number}) {
+  const [query, setQuery] = useDraft('artifact-question/' + row.id + '/' + page)
+  const [reviewing, setReviewing] = useState(false)
+  const request = useMutation({
+    mutationFn: ({ generate, reviewed }: { generate: boolean; reviewed?: Answer }) => api<Answer>(session, '/ask', { ask: {
+      request: reviewed?.plan.request ?? crypto.randomUUID(), operation: generate ? 'generate' : 'search',
+      search: { query, revisions: [row.id], image: generate ? row.id : null, page }, approval: reviewed?.review ?? null,
+    } }),
+  })
+  const result = request.data
+  const preview = request.variables?.generate && !request.variables.reviewed ? result : undefined
+  const allowed = preview && preview.evidence.items.length > 0 && preview.disclosure.dependencies?.length && preview.plan.model &&
+    preview.plan.local_upper_estimate <= 512000 && (preview.disclosure.classification === 'approval_required' ||
+      (preview.disclosure.classification === 'local_only' && preview.plan.route?.locality === 'loopback_attested'))
+  return <Panel title="Ask about this artifact" level={3}>
+    <TextField label="Engineering question" disabled={request.isPending} value={query} onChange={event => { setQuery(event.target.value); request.reset() }} />
+    <div className="row">
+      <Button disabled={!query.trim() || request.isPending} onClick={() => request.mutate({ generate: false })}>Search locally</Button>
+      <Button disabled={!query.trim() || request.isPending} onClick={() => request.mutate({ generate: true })}>Preview vision request</Button>
+    </div>
+    {request.isPending && <Loading>Reading evidence…</Loading>}
+    {request.error && <WriteError error={request.error} title={request.error instanceof ApiError ? failures[request.error.code] : undefined} />}
+    {result && <>
+      <p>Missing evidence roles · {result.evidence.missing.join(', ') || 'None'}</p>
+      {result.evidence.items.map((item, i) => <p key={i}>Page {item.page} · {item.text}</p>)}
+      {result.interpretation && <p className="interpretation">Model interpretation · {result.interpretation}</p>}
+    </>}
+    {preview && <>
+      <Raw label="Exact request" value={preview.plan} />
+      <p>Disclosure · {preview.disclosure.classification.replaceAll('_', ' ')}</p>
+      {allowed ? <Button onClick={() => setReviewing(true)}>Review request</Button> : <p>This preview lacks eligible evidence or a permitted destination, or exceeds the size limit.</p>}
+      <ApprovalSheet request={reviewing ? {
+        title: 'Send this vision request', digest: preview.review,
+        effect: <p>Send this page and prompt once to {preview.plan.provider}, using {preview.plan.model}.</p>,
+        scope: [{ label: 'Revision', value: row.id }, { label: 'Page', value: page }, ...routeScope(preview.plan.route),
+          { label: 'Request', value: <pre>{pretty(preview.plan)}</pre> }],
+        notProven: ['That the interpretation is accurate.', 'How the provider retains the image or its contents.'],
+      } : null} busy={request.isPending} error={request.error} onClose={() => setReviewing(false)} onApprove={digest => {
+        if (digest !== preview.review) return
+        setReviewing(false)
+        request.mutate({ generate: true, reviewed: preview })
+      }} />
+    </>}
+  </Panel>
 }
 
 function Observation({session,row,rows}:{session:Session;row:Row;rows:Row[]}) {
-  const [data,setData]=useState<Measurement>()
   const [other,compare]=useState('')
   const [delta,setDelta]=useState<unknown>()
   const [busy,setBusy]=useState(false)
@@ -204,12 +256,11 @@ function Observation({session,row,rows}:{session:Session;row:Row;rows:Row[]}) {
   const [report,setReport]=useState<unknown>()
   const [error,setError]=useState('')
   const path='/observations/'+row.id
-  useEffect(()=>{
-    const c=new AbortController()
-    api<Measurement>(session,path,undefined,c.signal).then(r=>{if(!c.signal.aborted)setData(r)}).catch(e=>{if(!c.signal.aborted)setError(message(e))})
-    return ()=>c.abort()
-  },[session,path])
+  const query = useQuery({ queryKey: keys.paired(session.project, 'media', path),
+    queryFn: ({ signal }) => api<Measurement>(session, path, undefined, signal) })
+  const data = query.data
   return <section className="card"><h2>{row.profile?.policy} · {row.profile?.state}</h2>
+    {query.error ? <ErrorNotice error={query.error} onRetry={() => void query.refetch()} /> : query.isPending ? <Loading>Reading the observation…</Loading> : null}
     <code>{row.scope?.checkpoint}</code>
     <label>Compare another state or viewport<select disabled={busy} value={other} onChange={e=>{compare(e.target.value);setDelta(undefined)}}>
       <option value="">Single capture</option>{rows.filter(r=>r.id!==row.id).map(r=><option key={r.id} value={r.id}>{r.profile?.width} × {r.profile?.height} · {r.profile?.state} · {r.id.slice(0,8)}</option>)}</select></label>
@@ -235,7 +286,8 @@ const example={snapshot:'',strategy:'diagnostic',job:{recipe:'browser_scenario',
   visual:{width:390,height:844,dsf:1,state:'dashboard',target:'items',policy:'native'}}}}
 type Compiled={coverage:{predicates:object[]};plan?:string;parent?:string;check?:object;guards?:object[]}
 function Planner({session}:{session:Session}) {
-  const [draft,setDraft]=useState(pretty(example))
+  const { snapshotId } = useProject()
+  const [draft,setDraft] = useDraft('coverage/' + snapshotId, pretty({ ...example, snapshot: snapshotId }))
   const [cases,setCases]=useState<Compiled[]>([])
   const [result,setResult]=useState<unknown>()
   const [error,setError]=useState('')

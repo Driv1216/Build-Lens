@@ -1,11 +1,18 @@
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { keys } from '../../api/keys'
+import { useDraft } from '../../session/context'
+import { ApprovalSheet, Button, ErrorNotice, Loading, TextField } from '../../ui'
+import { WriteError } from '../operator/parts'
+import { routeScope } from '../operator/route'
 import { useState } from 'react'
-import { Link } from 'react-router'
-import { operatorRequest, type OperatorSession } from '../../api/build'
-import { usePageParams } from '../../project/context'
+import { Link, useSearchParams } from 'react-router'
+import { operatorRequest } from '../../api/operator'
+import type { OperatorSession } from '../../api/build'
+import { useProject } from '../../project/context'
 import { pageHref } from '../../routes'
 import { SessionGate } from '../../session/SessionGate'
 import { Page } from '../../shell/Page'
-import '../../legacy/knowledge.css'
+import './knowledge.css'
 
 type Source = { kind: string; id: string; parent?: string | null; snapshot?: string; step?: number }
 type Atom = { subject: string; predicate: string; value: string; scope: string; negative: boolean }
@@ -18,20 +25,15 @@ type Step = { authenticated?: boolean; assertions?: {text:string;classification:
 type Trace = { explanations?: (Lesson & {focus:number;depth:string;evidence:{index:number;step?:number}[]})[]; manifest: string; timeline: Step[]; links: Source[]; gaps: string[]; qualification: string }
 type Comparison = { walkthrough: {operation:string;before:number[]|null;after:number[]|null;questions:string[]}[]; before: string; after: string; diff: string; paths: string[]; path: string }
 type Root = Source & { at: string }
-type Preview = { attempt: string; confirmation: string; exact: string }
+type Preview = { route?: unknown; attempt: string; confirmation: string; exact: string }
 type Lesson = { interpretation: { explanation: string; citations: number[]; relationship: string; caveat: string; comprehension_question: string } }
 type Props = { session: OperatorSession }
 const labels: Record<string,string> = { claims: 'Claims', memory: 'Memory', explain: 'Explain' }
 
 function useOperation() {
-  const [busy,setBusy] = useState(false)
-  const [error,setError] = useState('')
-  async function perform(fn: () => Promise<void>) {
-    setBusy(true)
-    setError('')
-    try { await fn() } catch (reason) { setError(String(reason)) } finally { setBusy(false) }
-  }
-  return { busy, perform, notice: error ? <p className="error" role="alert">{error}</p> : busy && <p role="status">Checking retained evidence…</p> }
+  const action = useMutation({ mutationFn: (work: () => Promise<void>) => work() })
+  return { busy: action.isPending, perform: action.mutate, notice: action.isPending
+    ? <Loading>Checking retained evidence…</Loading> : <WriteError error={action.error} /> }
 }
 
 function Details({ label, value }: { label: string; value: unknown }) {
@@ -39,18 +41,19 @@ function Details({ label, value }: { label: string; value: unknown }) {
 }
 
 function Teacher({ session, target, title }: Props & { target: object; title: string }) {
-  const [question,setQuestion] = useState('')
+  const [question,setQuestion] = useDraft('teach/' + JSON.stringify(target))
   const [depth,setDepth] = useState('engineering')
+  const [reviewing, setReviewing] = useState(false)
   const [preview,setPreview] = useState<Preview>()
   const [lesson,setLesson] = useState<Lesson['interpretation']>()
   const { busy,perform,notice } = useOperation()
-  function reset() { setLesson(undefined); setPreview(undefined) }
+  function reset() { setReviewing(false); setLesson(undefined); setPreview(undefined) }
   return <section className="card">
     <h2>{title}</h2>
     <p className="note">Optional model interpretation · No provider request until you approve the exact preview.</p>
     <form onSubmit={e => { e.preventDefault(); void perform(async () => {
       reset()
-      setPreview(await operatorRequest(session,'knowledge/teach',{ ...target, question, depth }))
+      setPreview(await operatorRequest(session,'knowledge/teach',{ body: { ...target, question, depth } }))
     }) }}>
       <label>Question<textarea required minLength={2} maxLength={1500} disabled={busy} value={question} onChange={e => { reset(); setQuestion(e.target.value) }} /></label>
       <label>Depth<select disabled={busy} value={depth} onChange={e => { reset(); setDepth(e.target.value) }}>
@@ -60,14 +63,21 @@ function Teacher({ session, target, title }: Props & { target: object; title: st
     </form>
     {notice}
     {preview && <><h3>Provider request</h3><pre>{preview.exact}</pre>
-      {!lesson && <button disabled={busy} onClick={() => void perform(async () => {
+      {!lesson && <Button disabled={busy} onClick={() => setReviewing(true)}>Review model request</Button>}
+      <ApprovalSheet request={reviewing ? {
+        title: 'Send this teaching request', digest: preview.confirmation,
+        effect: <p>Send the displayed evidence and question to the model once.</p>,
+        scope: [...routeScope(preview.route), { label: 'Exact request', value: <pre>{preview.exact}</pre> }],
+        notProven: ['The model can misinterpret the evidence. Check its citations.'],
+      } : null} busy={busy} onClose={() => setReviewing(false)} approveLabel="Approve once and send" onApprove={() => perform(async () => {
+        setReviewing(false)
         const { attempt, confirmation } = preview
         setPreview(undefined)
-        const result = await operatorRequest<Lesson>(session,'knowledge/teach',{ ...target,question,depth,attempt,confirmation })
+        const result = await operatorRequest<Lesson>(session,'knowledge/teach', { body: { ...target,question,depth,attempt,confirmation } })
         setLesson(result.interpretation)
         setPreview(preview)
-      })}>Approve once and send</button>}</>}
-    {lesson && <article><p className="eyebrow">Model interpretation · {lesson.relationship}</p>
+      })} /></>}
+    {lesson && <article className="interpretation"><p className="eyebrow">Model interpretation · {lesson.relationship}</p>
       <p>{lesson.explanation}</p><p>Observations {lesson.citations.join(', ')} · {lesson.caveat}</p>
       <h3>Check your understanding</h3><p>{lesson.comprehension_question}</p>
       <button onClick={() => { setQuestion(lesson.comprehension_question); reset() }}>Explore this question</button>
@@ -76,10 +86,13 @@ function Teacher({ session, target, title }: Props & { target: object; title: st
 }
 
 function Claims({session}:Props) {
-  const [params] = usePageParams()
-  const [snapshot,setSnapshot] = useState(params.get('snapshot') || '')
-  const [query,setQuery] = useState('')
-  const [retained,setRetained] = useState<{id:string;text:string;at:string}[]>([])
+  const { snapshotId: snapshot } = useProject()
+  const [query,setQuery] = useDraft('claim-query')
+  const history = useQuery({
+    queryKey: keys.paired(session.project, 'knowledge', 'claims'), enabled: false,
+    queryFn: ({ signal }) => operatorRequest<{id:string;text:string;at:string}[]>(session, 'knowledge/claims', { signal }),
+  })
+  const retained = history.data ?? []
   const [prior,setPrior] = useState<{freshness:string;assessment:{status:string};original:{status:string}}>()
   const [sources,setSources] = useState<Witness[]>([])
   const [selected,setSelected] = useState<{ w: Witness; atom: Atom }>()
@@ -93,7 +106,8 @@ function Claims({session}:Props) {
   return <>
     <section className="card">
       <h2>Find a repository observation</h2>
-      <button disabled={busy} className="disclosure" onClick={() => void perform(async () => setRetained(await operatorRequest(session,'knowledge/claims')))}>Browse recent claims</button>
+      <Button busy={history.isFetching} onClick={() => void history.refetch()}>Browse recent claims</Button>
+      {history.error ? <ErrorNotice error={history.error} /> : history.data && !retained.length ? <p>No retained claims.</p> : null}
       {retained.length>0 && <label>Revalidate a claim<select value="" disabled={busy} onChange={e => {
         const id=e.target.value
         void perform(async () => { setPrior(undefined); setPrior(await operatorRequest(session,'knowledge/claims/'+id)) })
@@ -103,14 +117,13 @@ function Claims({session}:Props) {
       {prior && <article><strong>{prior.original.status} → {prior.assessment.status}</strong> · evidence {prior.freshness}
         <Details label="Prior and current assessments" value={prior} /></article>}
       <form onSubmit={e => { e.preventDefault(); clear(); void perform(async () => {
-        const records = await operatorRequest<Witness[]>(session,'knowledge/search',{snapshot,query})
+        const records = await operatorRequest<Witness[]>(session,'knowledge/search', { body: {snapshot,query} })
         if (!records.length) throw new Error('No matching observations. Absence is unproven.')
         setSources(records)
       }) }}>
-        <label>Snapshot<input required disabled={busy} value={snapshot} onChange={e => { clear(); setSnapshot(e.target.value) }} /></label>
-        <button type="button" className="disclosure" disabled={busy} onClick={() => void perform(async () => { clear(); setSnapshot((await operatorRequest<{ id: string }>(session,'snapshots/latest')).id) })}>Use latest snapshot</button>
-        <label>Symbol or file<input required maxLength={240} disabled={busy} value={query} onChange={e => { clear(); setQuery(e.target.value) }} /></label>
-        <button disabled={busy}>Find evidence</button>
+        {!snapshot && <p>Choose a snapshot before looking for evidence.</p>}
+        <TextField label="Symbol or file" required maxLength={240} disabled={busy} value={query} onChange={e => { clear(); setQuery(e.target.value) }} />
+        <Button type="submit" variant="primary" disabled={!snapshot || busy}>Find evidence</Button>
       </form>{notice}
       {sources.map(w => <article key={w.ref.id}><strong>{w.excerpt}</strong>
         {w.facts.map(atom => <p key={atom.predicate}><button className="disclosure" disabled={busy} onClick={() => { setSelected({w,atom}); setExtra([]); setResult(undefined); setSaved(undefined) }}>{atom.predicate} · {atom.value}</button></p>)}
@@ -131,7 +144,7 @@ function Claims({session}:Props) {
       <form onSubmit={e => { e.preventDefault(); void perform(async () => {
         const atoms = [selected,...extra].map(x => x.atom)
         const text = [claim,...extra.map(({atom}) => [atom.subject,atom.predicate,atom.value].join(' '))].join(join==='all'?' AND ':' OR ')
-        setResult(await operatorRequest(session,'knowledge/claims',{statement:{ text, alternatives:join==='all'?[atoms]:atoms.map(a => [a]) },evidence:[selected,...extra].map(x => x.w.ref)}))
+        setResult(await operatorRequest(session,'knowledge/claims', { body: {statement:{ text, alternatives:join==='all'?[atoms]:atoms.map(a => [a]) },evidence:[selected,...extra].map(x => x.w.ref)} }))
       }) }}>
         <label>Expected value<input required disabled={busy} value={selected.atom.value} onChange={e => {
           setSelected({...selected,atom:{...selected.atom,value:e.target.value}}); setResult(undefined); setSaved(undefined)
@@ -146,7 +159,7 @@ function Claims({session}:Props) {
         {result.assessment.status==='established' && !saved && <form onSubmit={e => {
           e.preventDefault()
           const data = new FormData(e.currentTarget)
-          void perform(async () => setSaved(await operatorRequest(session,'knowledge/memory',{ claim:result.claim,snapshot,text:data.get('text'),category:data.get('category'),anchor:data.get('anchor'),share:data.has('share') })))
+          void perform(async () => setSaved(await operatorRequest(session,'knowledge/memory', { body: { claim:result.claim,snapshot,text:data.get('text'),category:data.get('category'),anchor:data.get('anchor'),share:data.has('share') } })))
         }}>
           <label>Memory type<select name="category">{['lesson','decision','convention','failed_attempt','recurrence','completed_work'].map(c => <option key={c} value={c}>{c.replaceAll('_',' ')}</option>)}</select></label>
           <label>Relevant file or term<input name="anchor" minLength={2} required defaultValue={selected.atom.subject} /></label>
@@ -163,16 +176,28 @@ function Claims({session}:Props) {
 }
 
 function Memory({session}: Props) {
-  const [rows,setRows] = useState<Entry[]>([])
+  const [filter, setFilter] = useState('')
   const [details,setDetails] = useState<unknown>()
-  const [q,setQ] = useState('')
+  const [q,setQ] = useDraft('memory-search')
   const {busy,perform,notice} = useOperation()
-  const refresh = async () => setRows(q ? await operatorRequest(session,'knowledge/memory?q='+encodeURIComponent(q)) : await operatorRequest(session,'knowledge/memory/refresh',{}))
+  const memory = useQuery({
+    queryKey: keys.paired(session.project, 'memory', filter),
+    queryFn: ({ signal }) => operatorRequest<Entry[]>(session, 'knowledge/memory', { signal, query: { q: filter || undefined } }),
+  })
+  const rows = memory.data ?? []
+  const refresh = async () => {
+    if (!q.trim()) await operatorRequest(session, 'knowledge/memory/refresh', { body: {} })
+    setDetails(undefined)
+    if (q.trim() === filter) await memory.refetch()
+    else setFilter(q.trim())
+  }
   return <>
     <section className="card"><h2>Recall engineering advice</h2>
       <p>History remains visible after rejection or supersession. Only shared, eligible advice can enter a request.</p>
       <form onSubmit={e => { e.preventDefault(); void perform(refresh) }}><label>Search by topic<input value={q} onChange={e => setQ(e.target.value)} /></label><button disabled={busy}>Load memory</button></form>
       {notice}
+      {memory.error ? <ErrorNotice error={memory.error} onRetry={() => void memory.refetch()} /> : memory.isPending
+        ? <Loading>Loading memory…</Loading> : !rows.length ? <p>No matching memory entries.</p> : null}
       {details !== undefined && <Details label="Inspect history or assessment" value={details} />}
     </section>
     {rows.map(row => <article key={row.head} className="card"><p className="eyebrow">{row.item.category} · {row.status} · {row.fresh ? 'Evidence unchanged' : 'Recheck required'}</p>
@@ -184,11 +209,11 @@ function Memory({session}: Props) {
         e.preventDefault()
         const data=new FormData(e.currentTarget)
         void perform(async () => {
-          await operatorRequest(session,'knowledge/memory/'+row.entry,{head:row.head,action:data.get('action'),reason:data.get('reason'),target:data.get('target')||null})
+          await operatorRequest(session,'knowledge/memory/'+row.entry, { body: {head:row.head,action:data.get('action'),reason:data.get('reason'),target:data.get('target')||null} })
           await refresh()
         })
       }}>
-        <label>Review<select name="action">{['accept','reject','retire','conflict','supersede'].map(a => <option key={a}>{a}</option>)}</select></label>
+        <label>Review<select name="action" required defaultValue=""><option value="">Choose a decision</option>{['accept','reject','retire','conflict','supersede'].map(a => <option key={a}>{a}</option>)}</select></label>
         <label>Related entry for conflict or supersession<select name="target"><option value="">None</option>{rows.filter(other => other.entry!==row.entry && other.item.anchor===row.item.anchor).map(other => <option key={other.entry} value={other.entry}>{other.item.text}</option>)}</select></label>
         <label>Owner rationale<input name="reason" required maxLength={500} /></label>
         <button disabled={busy}>Record review</button>
@@ -198,7 +223,7 @@ function Memory({session}: Props) {
 }
 
 function Explain({session}: Props) {
-  const [params] = usePageParams()
+  const [params] = useSearchParams()
   const [runs,setRuns] = useState<Root[]>([])
   const [trace,setTrace] = useState<Trace>()
   const [focus,setFocus] = useState(0)
@@ -212,11 +237,11 @@ function Explain({session}: Props) {
   const step=trace?.timeline[focus]
   function move(index:number) { setFocus(index); setObserved(undefined); setDiff(undefined); setIncludeCode(false) }
   function open({kind,id,parent}:Source) {
-    void perform(async () => { setTrace(undefined); move(0); setTrace(await operatorRequest(session,'knowledge/trace',{kind,id,parent})) })
+    void perform(async () => { setTrace(undefined); move(0); setTrace(await operatorRequest(session,'knowledge/trace', { body: {kind,id,parent} })) })
   }
   function compare(path?:string) {
     setIncludeCode(false)
-    void perform(async () => setDiff(await operatorRequest(session,'knowledge/diff',{manifest:trace?.manifest,focus,path})))
+    void perform(async () => setDiff(await operatorRequest(session,'knowledge/diff', { body: {manifest:trace?.manifest,focus,path} })))
   }
   const run=params.get('run')
   return <>
@@ -236,8 +261,8 @@ function Explain({session}: Props) {
     </section>
     {trace && step && <>
       <p>{trace.qualification}</p>
-      {trace.gaps.map((g,i) => <p className="status partial" key={i}>{g}</p>)}
-      {snapshot && <nav className="app-nav" aria-label="Snapshot context">
+      {trace.gaps.map((g,i) => <p className="notice notice-warn" key={i}>{g}</p>)}
+      {snapshot && <nav className="row" aria-label="Snapshot context">
         <Link to={pageHref(session.project, 'architecture', { snapshot })}>Architecture at this snapshot</Link>
         <Link to={pageHref(session.project, 'flows', { snapshot })}>Trace a flow</Link>
         <Link to={pageHref(session.project, 'claims', { snapshot })}>Check a premise</Link>
@@ -259,12 +284,12 @@ function Explain({session}: Props) {
           {mode!=='overview' && step.changes?.map((c,i) => <p key={i}>Proposed change · {c}</p>)}
           {step.tradeoffs?.map((t,i) => <p key={i}>Tradeoff · {t}</p>)}
           {step.recorded_status && <p>Retained verification report · {step.recorded_status}</p>}
-          {step.limits?.map((l,i) => <p key={i} className="status partial">{l.replaceAll('_',' ')}</p>)}
+          {step.limits?.map((l,i) => <p key={i} className="notice notice-warn">{l.replaceAll('_',' ')}</p>)}
           {step.assertions?.map((a,i) => <p key={i}><strong>{a.classification}</strong> · {a.text}</p>)}
           {step.obligations?.map(o => <p key={o.obligation}><strong>{step.authenticated ? 'Reauthenticated' : 'Recorded only'}</strong> · {o.obligation} · {o.outcome} · {o.reason.replaceAll('_',' ')}</p>)}
           <Details label="Native record and evidence" value={step} />
           <button className="disclosure" disabled={busy} onClick={() => void perform(async () => {
-            const view=await operatorRequest<{evidence:Witness[]}>(session,'knowledge/claims',{evidence:[step.ref]})
+            const view=await operatorRequest<{evidence:Witness[]}>(session,'knowledge/claims', { body: {evidence:[step.ref]} })
             setObserved(view.evidence[0])
           })}>Inspect observed facts</button>
           {observed && <><p>{observed.excerpt}</p>{observed.facts.map((a,i) => <p key={i}><code>{a.subject}</code> {a.predicate} · {a.value}</p>)}
@@ -303,7 +328,8 @@ const descriptions: Record<string, string> = {
 }
 
 export default function KnowledgePage({page}:{page:string}) {
+  const { snapshotId } = useProject()
   return <Page title={labels[page]} description={descriptions[page]} className="knowledge">
-    <SessionGate>{session => page==='claims' ? <Claims session={session}/> : page==='memory' ? <Memory session={session}/> : <Explain session={session}/>}</SessionGate>
+    <SessionGate>{session => page==='claims' ? <Claims key={snapshotId} session={session}/> : page==='memory' ? <Memory session={session}/> : <Explain session={session}/>}</SessionGate>
   </Page>
 }

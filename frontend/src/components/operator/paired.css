@@ -1,0 +1,18 @@
+/* Shared by the pages that need an operator session. */
+@layer page {
+  .raw > pre { max-height: 24rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .raw > summary { font-weight: 400; color: var(--accent); width: fit-content; }
+  .cursor-table { display: grid; gap: var(--s2); justify-items: start; min-width: 0; }
+  .cursor-table > .table-scroll { width: 100%; }
+
+  /* A form reads top to bottom; short fields share a row when there is room. */
+  .form { display: grid; gap: var(--s4); max-width: 46rem; min-width: 0; }
+  .form-row { display: grid; gap: var(--s3) var(--s4); grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); align-items: start; }
+  .form > .btn { justify-self: start; }
+  .check { display: flex; align-items: flex-start; gap: var(--s2); font: var(--type-body); max-width: var(--prose); }
+  .check > input { flex: none; margin-top: .1875rem; }
+  .plain-list { list-style: none; margin: 0; padding: 0; }
+  .paths { display: grid; gap: var(--s1); }
+  .paths code { overflow-wrap: anywhere; }
+  .step-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); }
+}

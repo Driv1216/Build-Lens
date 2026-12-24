@@ -1,8 +1,0 @@
-@layer legacy {
-  .semantic-form { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr)); align-items: end; }
-  .semantic-form > label:has([aria-label='Semantic query']), .semantic-form > label:has([aria-label='Ask question']) { grid-column: 1 / -1; order: -1; }
-  .semantic-results ol { display: grid; gap: var(--s4); padding-left: var(--s5); }
-  .semantic-results li { border-top: 1px solid var(--line); padding-top: var(--s3); min-width: 0; }
-  .semantic-results pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; }
-  .context-builder { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s3); padding-top: var(--s4); border-top: 1px solid var(--line); }
-}

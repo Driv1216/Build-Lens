@@ -3,19 +3,6 @@ import { announce } from './announce'
 
 export type ExhibitTarget = { locator: string; start?: number | null; end?: number | null }
 
-function lines({ start, end }: ExhibitTarget): string {
-  if (!start) return ''
-  return end && end !== start ? ` lines ${start}–${end}` : ` line ${start}`
-}
-
-/** A numbered citation. Number exhibits in order of appearance on the page. */
-export function ExhibitRef({ number, target, open = false, onOpen }: {
-  number: number; target: ExhibitTarget; open?: boolean; onOpen: () => void
-}) {
-  return <button type="button" className="exhibit" aria-pressed={open} onClick={onOpen}
-    aria-label={`Exhibit ${number}, ${target.locator}${lines(target)}`}>E{number}</button>
-}
-
 /** The first 12 characters, a copy button, and the full value on request. */
 export function Digest({ value, label = 'digest' }: { value: string; label?: string }) {
   const [copied, setCopied] = useState(false)

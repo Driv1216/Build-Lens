@@ -1,0 +1,26 @@
+/* Traces, Evaluations and Debug. Artifacts and Visual also load it. */
+@layer page {
+  .obs { overflow-wrap: anywhere; }
+  .obs-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+  .obs-grid { display: grid; grid-template-columns: minmax(13rem, 28%) minmax(0, 1fr); gap: var(--s5); align-items: start; }
+  .obs-grid > * { min-width: 0; }
+  .obs aside.card { max-height: 75vh; overflow: auto; }
+  .obs aside.card > button { display: grid; justify-items: start; width: 100%; text-align: left; border-color: transparent; border-bottom-color: var(--line); border-radius: 0; }
+  .obs button[aria-pressed='true'] { background: var(--selected); }
+  .obs small { display: block; color: var(--muted); font-weight: 400; }
+  .obs fieldset { display: grid; gap: var(--s3); }
+  .obs fieldset > * { min-width: 0; }
+  .obs fieldset > button { justify-self: start; }
+  .obs pre { white-space: pre-wrap; max-height: 28rem; }
+  .obs textarea { font: var(--type-code); max-height: 28rem; }
+  .obs-gap { display: inline-block; margin-right: var(--s2); padding: 0 var(--s2); background: var(--warn-bg); color: var(--warn); font: var(--type-meta); line-height: 1.5rem; }
+  .obs-span { display: grid; grid-template-columns: minmax(8.5rem, 43%) 1fr; gap: var(--s3); align-items: center; margin: var(--s2) 0; }
+  .obs-span > button { display: grid; justify-items: start; width: 100%; text-align: left; }
+  .obs-track { height: .75rem; background: var(--sunken); overflow: hidden; }
+  .obs-track i { position: relative; display: block; min-width: 2px; height: 100%; background: var(--data-1); }
+  .obs-detail { grid-column: 1 / -1; }
+  .obs progress { width: 100%; }
+  .obs-fields { display: grid; gap: var(--s3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
+  .obs-compare article { padding-top: var(--s2); border-top: 1px solid var(--line); }
+  @media (max-width: 799px) { .obs-grid { grid-template-columns: minmax(0, 1fr); } .obs aside.card { max-height: 19rem; } }
+}

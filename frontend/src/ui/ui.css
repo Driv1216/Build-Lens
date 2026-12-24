@@ -3,6 +3,7 @@
   .muted { color: var(--muted); }
   .numeric { font-variant-numeric: tabular-nums; }
   .stack { display: grid; gap: var(--s4); align-content: start; min-width: 0; }
+  .stack > * { min-width: 0; }
   .row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); min-width: 0; }
 
   /* Button */

@@ -1,88 +1,78 @@
-import { useState } from 'react'
-import { getApiView, type ApiBranch, type ApiView as ApiViewData, type ArchNode } from '../../api/architecture'
-import { visible } from '../explore/visible'
-import { Status } from './Views'
-import { useRequest } from './useRequest'
+import type { ReactNode } from 'react'
+import { getApiView, type ApiBranch, type ArchNode } from '../../api/architecture'
+import { Button, DataTable, SelectField, StatusWord, type Tone } from '../../ui'
+import { codeSentence } from '../evidence/codeText'
+import { measured, plural, sentence, words } from '../evidence/format'
+import { ReadView } from '../evidence/ReadView'
+import { useAddress } from '../evidence/useExhibit'
+import { visible } from '../evidence/visible'
+import { NodeButton } from './EdgeRows'
+import { useItems } from './useItems'
+import { useArch } from './useScope'
+import type { Item } from './words'
 
-type Scope = { projectId: string; snapshotId: string; revision: string }
+const OUTCOMES: Record<string, { tone: Tone; text: string }> = {
+  conditional_candidate: { tone: 'none', text: 'Fits one endpoint' }, ambiguous: { tone: 'warn', text: 'Fits several endpoints' },
+  method_mismatch: { tone: 'warn', text: 'Path fits, method does not' }, method_unknown: { tone: 'warn', text: 'Path fits, method unknown' },
+  no_candidate: { tone: 'warn', text: 'Fits no endpoint' }, external_destination: { tone: 'none', text: 'Goes to another host' },
+  opaque_origin: { tone: 'warn', text: 'Base address unknown' }, opaque_path: { tone: 'warn', text: 'Path unknown' },
+}
+type EndpointPath = { path: string | null; reasons: string[]; conditions: string[] }
+type Coverage = { endpoints?: { total?: number; with_full_path?: number }; unrecognized_clients?: number }
+type Branch = { item: Item; branch: ApiBranch; client: ArchNode; first: boolean }
 
-const OUTCOME_TEXT: Record<string, string> = {
-  conditional_candidate: 'conditional candidate',
-  ambiguous: 'ambiguous',
-  method_mismatch: 'method mismatch',
-  method_unknown: 'method unknown',
-  no_candidate: 'no candidate',
-  external_destination: 'external host (ownership unknown)',
-  opaque_origin: 'base unknown',
-  opaque_path: 'path unknown',
+const branchesOf = (client: ArchNode): Branch[] => (client.attributes.branches as ApiBranch[] ?? []).map((branch, index) => ({
+  branch, client, first: index === 0,
+  item: {
+    id: `request:${client.key}:${index}`, evidence: client.evidence, module: client.locator ? `module:${client.locator}` : undefined, line: typeof client.attributes.line === 'number' ? client.attributes.line : undefined,
+    tier: branch.candidates.length ? 'inferred' : branch.outcome === 'external_destination' ? 'derived' : 'unknown',
+    statement: `${String(client.attributes.method ?? 'A request')} ${visible(branch.display)}: ${(OUTCOMES[branch.outcome]?.text ?? words(branch.outcome)).toLowerCase()}`, gaps: [...branch.conditions, ...branch.reasons],
+  },
+}))
+
+/** Requests matched to endpoints by their written address. A match is a candidate, never a call. */
+export function ApiView({ revision }: { revision: string }) {
+  const [params, change] = useAddress()
+  const outcome = params.get('outcome') ?? ''
+  const offset = Math.max(0, Number(params.get('offset')) || 0)
+  const api = useArch(revision, ['api', outcome, offset], (project, snapshot, signal) => getApiView(project, snapshot, outcome, offset, signal))
+  const rows = api.data?.clients.flatMap(branchesOf) ?? []
+  const { cite, exhibit } = useItems(rows.map(row => row.item), revision, api.data?.freshness_reasons ?? [])
+  return <ReadView query={api} loading="Loading the API map…" errorTitle="The API map could not be read.">{value => {
+    const coverage = value.coverage as Coverage
+    const endpoints = new Map(value.endpoints.map(item => [item.key, item]))
+    return <div className="stack">
+      <p className="muted">Requests are matched to endpoints by the address written in the code. A match shows what a request could reach, not that it is ever sent. The matching has not been independently evaluated.</p>
+      <dl className="record"><dt>Endpoints</dt><dd>{measured(coverage.endpoints?.total ?? value.endpoints_total)}, {measured(coverage.endpoints?.with_full_path)} with a full path</dd>
+        <dt>Requests</dt><dd>{value.clients_total.toLocaleString()}</dd><dt>Unknown clients</dt><dd>{measured(coverage.unrecognized_clients)}</dd></dl>
+      <section className="stack-tight"><h3>Requests</h3>
+        <div className="controls"><SelectField label="Result" value={outcome} onChange={event => change({ outcome: event.target.value || null, offset: null, evidence: null }, { replace: true })}><option value="">All</option>
+          {Object.entries(value.outcome_counts).map(([key, count]) => <option key={key} value={key}>{OUTCOMES[key]?.text ?? sentence(key)} ({count})</option>)}</SelectField></div>
+        {rows.length ? <ol className="statements">{rows.map(row => <Request key={row.item.id} row={row} endpoints={endpoints} cite={cite(row.item)} />)}</ol> : <p>{value.clients_total ? 'No request has this result.' : 'No request with a readable address was found.'}</p>}
+        {value.clients_total > value.clients.length ? <div className="row"><Button disabled={value.offset === 0} onClick={() => change({ offset: value.offset > value.limit ? String(value.offset - value.limit) : null, evidence: null })}>Earlier</Button>
+          <Button disabled={value.offset + value.clients.length >= value.clients_total} onClick={() => change({ offset: String(value.offset + value.limit), evidence: null })}>Later</Button>
+          <span className="muted">{value.offset + 1}–{value.offset + value.clients.length} of {value.clients_total.toLocaleString()} places in the code</span></div> : null}</section>
+      <DataTable tall caption={plural(value.endpoints_total, 'endpoint')} rows={value.endpoints} rowKey={item => item.key} empty="No endpoint was found." columns={[
+        { id: 'method', header: 'Method', cell: item => (item.attributes.methods as string[] | undefined)?.join(', ') || 'unknown', sortValue: item => (item.attributes.methods as string[] | undefined)?.join() || null },
+        { id: 'path', header: 'Path', cell: item => <Paths item={item} />, sortValue: item => (item.attributes.paths as EndpointPath[] | undefined)?.[0]?.path ?? null },
+        { id: 'handler', header: 'Function', cell: item => <NodeButton id={item.key}>{visible(String(item.attributes.function ?? item.name))}</NodeButton>, sortValue: item => String(item.attributes.function ?? item.name) },
+      ]} />
+      {value.destinations.length ? <section className="stack-tight"><h3>Other hosts</h3><p className="muted">Outside this repository. Who runs them is not known, so requests to them are never matched here.</p>
+        <ul>{value.destinations.map(item => <li key={item.key}><code>{visible(String(item.attributes.host ?? item.name))}</code></li>)}</ul></section> : null}
+      {exhibit}</div>
+  }}</ReadView>
 }
 
-type EndpointPath = { path: string | null; status: string; reasons: string[]; conditions: string[] }
-
-function Outcome({ value }: { value: string }) {
-  return <span className={`badge outcome-${value}`}>{OUTCOME_TEXT[value] ?? value}</span>
+function Paths({ item }: { item: ArchNode }) {
+  const paths = item.attributes.paths as EndpointPath[] | undefined
+  const reasons = item.attributes.reasons as string[] | undefined
+  if (!paths?.length) return <span className="muted">Not known. {reasons?.[0] ? codeSentence(reasons[0]) : ''}</span>
+  return <>{paths.map((path, index) => path.path === null ? <p key={index} className="muted">Not known. {path.reasons[0] ? codeSentence(path.reasons[0]) : ''}</p> : <p key={index}><code>{visible(path.path)}</code></p>)}</>
 }
 
-function Branch({ branch, endpoints, onSelect }: { branch: ApiBranch; endpoints: Map<string, ArchNode>; onSelect: (key: string) => void }) {
-  return <li className="api-branch">
-    <code>{visible(branch.display)}</code> <Outcome value={branch.outcome} />
-    {branch.host && <span className="note"> · {visible(branch.host)}{branch.port ? `:${branch.port}` : ''}</span>}
-    {branch.candidates.length > 0 && <span> → {branch.candidates.map(key => {
-      const endpoint = endpoints.get(key)
-      return <button key={key} className="link-button" onClick={() => onSelect(key)}>{endpoint ? visible(String(endpoint.attributes.function ?? endpoint.name)) : 'endpoint'}</button>
-    })}</span>}
-    {branch.strength && <span className="note"> · {branch.strength.replaceAll('_', ' ')}</span>}
-    {branch.conditions.length > 0 && <div className="conditions">{branch.conditions.map(item => <span key={item} className="class-chip">{item}</span>)}</div>}
-    {branch.reasons.length > 0 && <div className="note">{branch.reasons.join(' · ')}</div>}
-  </li>
-}
-
-/** Milestone B API map: every connection is a conditional candidate with its conditions. */
-export function ApiView({ projectId, snapshotId, revision, onSelect }: Scope & { onSelect: (key: string) => void }) {
-  const [outcome, setOutcome] = useState('')
-  const [offset, setOffset] = useState(0)
-  const { value, error } = useRequest<ApiViewData>(
-    signal => getApiView(projectId, snapshotId, outcome, offset, signal),
-    [projectId, snapshotId, revision, outcome, offset],
-  )
-  if (!value) return <Status error={error} />
-  const endpoints = new Map(value.endpoints.map(item => [item.key, item]))
-  const coverage = value.coverage as { endpoints?: { total: number; with_full_path: number; reasons: Record<string, number> }; unrecognized_clients?: number; url_usage?: Record<string, number> }
-  return <div className="api-view">
-    <p className="banner">Connections are conditional candidates inferred from literal URLs and route patterns. Each lists the assumptions it needs; none is a confirmed call.</p>
-    <dl className="snapshot-details">
-      <div><dt>endpoints</dt><dd>{coverage.endpoints?.total ?? 0}</dd></div>
-      <div><dt>with full path</dt><dd>{coverage.endpoints?.with_full_path ?? 0}</dd></div>
-      <div><dt>request sites</dt><dd>{value.clients_total}</dd></div>
-      <div><dt>unrecognized clients</dt><dd>{coverage.unrecognized_clients ?? 0}</dd></div>
-      {Object.entries(coverage.url_usage ?? {}).map(([key, count]) => <div key={key}><dt>{key.replaceAll('_', ' ').toLowerCase()}</dt><dd>{count}</dd></div>)}
-    </dl>
-    <label>Outcome <select aria-label="Request outcome" value={outcome} onChange={event => { setOutcome(event.target.value); setOffset(0) }}>
-      <option value="">all branches</option>
-      {Object.entries(value.outcome_counts).map(([key, count]) => <option key={key} value={key}>{OUTCOME_TEXT[key] ?? key} ({count})</option>)}
-    </select></label>
-    <h3>Request sites ({value.clients_total})</h3>
-    <ul className="edge-list">{value.clients.map(item => <li key={item.key} className="api-site">
-      <button className="link-button" onClick={() => onSelect(item.key)}>{visible(item.locator ?? '')}:{String(item.attributes.line)}</button>{' '}
-      <strong>{String(item.attributes.method ?? '?')}</strong>
-      {item.attributes.wrapper ? <span className="note"> via {visible(String(item.attributes.wrapper))}</span> : null}
-      <ul>{(item.attributes.branches as ApiBranch[]).map((branch, index) => <Branch key={index} branch={branch} endpoints={endpoints} onSelect={onSelect} />)}</ul>
-    </li>)}</ul>
-    {value.clients_total > value.offset + value.clients.length && <button onClick={() => setOffset(value.offset + value.limit)}>Next page</button>}
-    {value.offset > 0 && <button onClick={() => setOffset(Math.max(0, value.offset - value.limit))}>Previous page</button>}
-    <h3>Endpoints ({value.endpoints_total})</h3>
-    <ul className="edge-list">{value.endpoints.map(item => {
-      const paths = item.attributes.paths as EndpointPath[]
-      return <li key={item.key}>
-        <button className="link-button" onClick={() => onSelect(item.key)}>{visible(String(item.attributes.function ?? item.name))}</button>{' '}
-        <strong>{(item.attributes.methods as string[]).join(',') || '?'}</strong>{' '}
-        {paths.length ? paths.map((path, index) => <code key={index}>{path.path ? visible(path.path) : `unknown path (${path.reasons.join(', ')})`}</code>) : <span className="note">no full path ({(item.attributes.reasons as string[]).join(', ')})</span>}
-      </li>
-    })}</ul>
-    {value.destinations.length > 0 && <>
-      <h3>External hosts</h3>
-      <p className="note">Hosts outside the repository. Their ownership is unknown, so they are never matched to local endpoints.</p>
-      <ul className="edge-list">{value.destinations.map(item => <li key={item.key}><code>{visible(String(item.attributes.host))}</code> <span className="note">{String(item.attributes.class).replaceAll('_', ' ')}</span></li>)}</ul>
-    </>}
-  </div>
+function Request({ row: { branch, client, first }, endpoints, cite }: { row: Branch; endpoints: Map<string, ArchNode>; cite: ReactNode }) {
+  const result = OUTCOMES[branch.outcome] ?? { tone: 'warn' as const, text: sentence(branch.outcome) }
+  return <li className="arch-row"><div className="statement-line"><p><strong>{String(client.attributes.method ?? 'Method unknown')}</strong> <code>{visible(branch.display)}</code></p>{cite}</div>
+    <p className="row"><StatusWord tone={result.tone}>{result.text}</StatusWord>{branch.candidates.map(key => <NodeButton key={key} id={key}>{endpoints.has(key) ? visible(String(endpoints.get(key)!.attributes.function ?? endpoints.get(key)!.name)) : undefined}</NodeButton>)}</p>
+    <p className="statement-meta"><span>{visible(client.locator ?? 'file unknown')}{client.attributes.line ? `, line ${String(client.attributes.line)}` : ''}</span>{first ? null : <span>Another possible address of the same request</span>}{branch.reasons[0] ?? branch.conditions[0] ? <span>{codeSentence(branch.reasons[0] ?? branch.conditions[0])}</span> : null}</p></li>
 }

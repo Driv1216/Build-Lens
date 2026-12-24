@@ -18,12 +18,17 @@ export type Coverage = {
   observed_total: number | null; unknown_paths: boolean; eligible: number; analyzed: number
   semantic_ratio: number; impact: 'complete' | 'partial' | 'none'; impact_frontier: number
   execution: 'observed' | 'partial' | 'none'; continuation: string | null; caps_reached: string[]
+  unassessed_paths?: number
 }
 export type Recommendation = {
   outcome: 'request_changes' | 'comment' | 'incomplete' | 'no_blocking_findings'
   clearance: 'cleared' | 'withheld'; policy: string | null; policy_revision: number | null
+  policy_digest?: string | null
   matched_rules: string[]; withheld: string[]; system_restrictions: string[]
-  decisions: { finding: string; disposition: string; reasons: string[] }[]
+  decisions: { finding: string; disposition: string; reasons: string[]; exception?: string | null }[]
+  enforcement?: 'advisory' | 'enforced'
+  would_block?: string[]
+  limits?: string[]
 }
 export type Publication = {
   id: string; review: string; repository: string; pull_number: number; commit: string
@@ -90,8 +95,8 @@ export const reviews = {
     operatorRequest<Cursor<DeclarationMatch> & { note: string }>(s, 'reviews/' + segment(id) + '/matches', { query: { kind } }),
   findings: (s: OperatorSession, id: string, includeUnsupported = false) =>
     operatorRequest<{ items: Finding[]; recommendation: Recommendation }>(s, 'reviews/' + segment(id) + '/findings', { query: { include_unsupported: includeUnsupported } }),
-  audit: (s: OperatorSession, cursor?: string | null) =>
-    operatorRequest<Page<ReviewAuditEvent>>(s, 'reviews/audit', { query: { cursor, limit: 25 } }),
+  audit: (s: OperatorSession, cursor?: string | null, signal?: AbortSignal) =>
+    operatorRequest<Page<ReviewAuditEvent>>(s, 'reviews/audit', { signal, query: { cursor, limit: 25 } }),
   previewPublication: (s: OperatorSession, review: string, event: 'COMMENT' | 'REQUEST_CHANGES' | null, findings: string[] | null) =>
     operatorRequest<Publication>(s, 'reviews/' + segment(review) + '/publications', { body: { request_id: requestId(), event, findings } }),
   publication: (s: OperatorSession, id: string) => operatorRequest<Publication>(s, 'reviews/publications/' + segment(id)),

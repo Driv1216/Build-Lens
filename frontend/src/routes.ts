@@ -2,7 +2,7 @@
 export type PageId =
   | 'home' | 'snapshot' | 'ask' | 'search' | 'explore' | 'architecture' | 'flows' | 'explain'
   | 'investigate' | 'impact' | 'plan' | 'build' | 'failures' | 'reviews' | 'claims'
-  | 'memory' | 'artifacts' | 'visual' | 'runs' | 'evaluations' | 'integrations' | 'skills' | 'lab'
+  | 'models' | 'memory' | 'artifacts' | 'visual' | 'runs' | 'evaluations' | 'integrations' | 'skills' | 'lab'
 
 export type Page = {
   id: PageId
@@ -26,7 +26,7 @@ export const GROUPS: PageGroup[] = [
     page('build', 'Build'), page('failures', 'Debug')] },
   { label: 'Assure', pages: [page('reviews', 'Reviews'), page('claims', 'Claims')] },
   { label: 'Records', pages: [
-    page('memory', 'Memory'), page('artifacts', 'Artifacts'), page('visual', 'Visual'),
+    page('memory', 'Memory'), page('models', 'Models'), page('artifacts', 'Artifacts'), page('visual', 'Visual'),
     page('runs', 'Traces'), page('evaluations', 'Evaluations')] },
   { label: 'Setup', pages: [page('integrations', 'Integrations'), page('skills', 'Skills'), page('lab', 'Retrieval lab')] },
 ]

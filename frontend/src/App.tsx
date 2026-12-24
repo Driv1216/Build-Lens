@@ -27,6 +27,7 @@ const ImpactPage = named(() => import('./components/impact/ImpactPage'), 'Impact
 const InvestigatePage = named(() => import('./components/investigate/InvestigatePage'), 'InvestigatePage')
 const PlanPage = named(() => import('./components/plan/PlanPage'), 'PlanPage')
 const BuildPage = named(() => import('./components/build/BuildPage'), 'BuildPage')
+const ModelsPage = lazy(() => import('./components/models/ModelsPage'))
 const KnowledgePage = lazy(() => import('./components/knowledge/KnowledgePage'))
 const MediaWorkspace = lazy(() => import('./components/MediaWorkspace'))
 const Observatory = lazy(() => import('./components/Observatory'))
@@ -57,6 +58,7 @@ const ELEMENTS: Record<Exclude<PageId, 'home' | 'lab'>, ReactNode> = {
   failures: <Observatory page="failures" />,
   reviews: <ReviewsPage />,
   claims: <KnowledgePage page="claims" />,
+  models: <ModelsPage />,
   memory: <KnowledgePage page="memory" />,
   artifacts: <MediaWorkspace visual={false} />,
   visual: <MediaWorkspace visual />,

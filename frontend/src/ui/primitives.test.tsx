@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
-import { ApprovalSheet, DataTable, Dialog, ExhibitRef, Popover, SourceLines, Tabs, TextField, TierMark, type ApprovalRequest } from '.'
+import { ApprovalSheet, DataTable, Dialog, Popover, SourceLines, Tabs, TextField, TierMark, type ApprovalRequest } from '.'
 import { address, Providers } from '../test/render'
 
 describe('Field', () => {
@@ -87,11 +87,10 @@ describe('ApprovalSheet', () => {
 })
 
 describe('evidence', () => {
-  it('says provenance in words and names exhibits by their source', () => {
-    render(<><TierMark tier="inferred" /><ExhibitRef number={2} target={{ locator: 'app/a.py', start: 4, end: 9 }} onOpen={vi.fn()} />
+  it('says provenance in words and marks cited lines', () => {
+    render(<><TierMark tier="inferred" />
       <SourceLines label="Source" text={'one\ntwo'} start={4} cited={new Set([5])} /></>)
     expect(screen.getByText('Inferred')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Exhibit 2, app/a.py lines 4–9' })).toHaveTextContent('E2')
     expect(document.querySelector('li.cited')).toHaveTextContent('5two')
   })
 })

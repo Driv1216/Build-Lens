@@ -1,80 +1,44 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, expect, it, vi } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { expect, it, vi } from 'vitest'
 import { WorkflowPanel } from './WorkflowPanel'
-import { runtimeRequest, type Workflow } from '../../api/runtime'
+import { PROJECT, session } from '../../test/data'
+import { Providers } from '../../test/render'
+import { StubServer, paired, type StubRoutes } from '../../test/server'
 
-vi.mock('../../api/runtime', () => ({ runtimeRequest: vi.fn() }))
-const session = { project: 'project', csrf: 'csrf', expires_in_seconds: 3600 }
-let state: Workflow
-beforeEach(() => {
-  state = { id: 'workflow', project: 'project', generation: 0, status: 'ready', phase: 'created',
-    pending_ref: '', cursor: 0, version: 'runtime.v1', spec: {
-      definition: 'investigation', native_run: 'native', revision: 'snapshot', verification: null,
-    } }
-  vi.mocked(runtimeRequest).mockReset()
-  vi.mocked(runtimeRequest).mockImplementation(async (_project, path, _csrf, body) => {
-    if (path === '' && !body) return []
-    if (path === '' && body) return state
-    if (path?.endsWith('/events?after=0')) return []
-    if (path?.endsWith('/advance')) { state = { ...state, status: 'complete', generation: 1 }; return state }
-    return state
-  })
+const spec = { definition: 'investigation', native_run: 'native', revision: 'snapshot', verification: null }
+const state = { id: 'w', project: PROJECT, generation: 2, status: 'ready', phase: 'created', pending_ref: '', cursor: 0, version: 'runtime.v2', spec }
+const base = '/projects/:project/runtime/workflows'
+function open(routes: StubRoutes) {
+  const server = new StubServer({ ...paired, ...routes })
+  vi.stubGlobal('fetch', server.fetch)
+  render(<Providers><WorkflowPanel project={PROJECT} nativeRun="native" revision="snapshot" definition="investigation" operator={session} confirmation="native" /></Providers>)
+  return server
+}
+it('only advances when explicitly asked', async () => {
+  let started = false
+  const server = open({ ['GET ' + base]: () => started ? [state] : [], ['POST ' + base]: () => { started = true; return state }, ['POST ' + base + '/w/advance']: state })
+  await userEvent.click(await screen.findByText('Start a workflow'))
+  const advance = await screen.findByText('Run the next step')
+  expect(server.called('POST', /workflows/)).toHaveLength(1)
+  await userEvent.click(advance)
+  expect(server.called('POST', /advance$/)[0].body).toMatchObject({ generation: 2 })
 })
-
-it('opens and refreshes retained progress without starting an episode', async () => {
-  render(<WorkflowPanel project="project" nativeRun="native" revision="snapshot"
-    definition="investigation" operator={session} />)
-  fireEvent.click(await screen.findByRole('button', { name: 'Create production workflow' }))
-  await screen.findByRole('button', { name: 'Advance workflow' })
-  expect(vi.mocked(runtimeRequest).mock.calls.filter(call => call[3])).toHaveLength(1)
-  fireEvent.click(screen.getByRole('button', { name: 'Refresh retained progress' }))
-  await waitFor(() => expect(runtimeRequest).toHaveBeenCalledWith('project', '/workflow'))
-  expect(vi.mocked(runtimeRequest).mock.calls.filter(call => call[3])).toHaveLength(1)
-  fireEvent.click(screen.getByRole('button', { name: 'Advance workflow' }))
-  await screen.findByText(/complete · created/)
-  expect(vi.mocked(runtimeRequest).mock.calls.filter(call => call[1]?.endsWith('/advance'))).toHaveLength(1)
-})
-
-it('resumes with the decision reference for the displayed native approval', async () => {
-  state = { ...state, status: 'paused', phase: 'approval_required', pending_ref: 'native-preview', generation: 2 }
-  vi.mocked(runtimeRequest).mockImplementation(async (_project, path, _csrf, body) => {
-    if (path === '' && !body) return [state]
-    if (path?.endsWith('/events?after=0')) return []
-    if (path?.endsWith('/decisions')) return { id: 'approved-decision' }
-    return state
-  })
-  render(<WorkflowPanel project="project" nativeRun="native" revision="snapshot"
-    definition="investigation" operator={session} confirmation={'a'.repeat(64)} />)
-  fireEvent.click(await screen.findByRole('button', { name: /Open workflow/ }))
-  fireEvent.click(await screen.findByRole('button', { name: /Approve displayed native decision/ }))
-  await waitFor(() => expect(vi.mocked(runtimeRequest).mock.calls.some(call =>
-    call[1] === '/workflow/resume' && call[3]?.decision === 'approved-decision' && call[3]?.generation === 2)).toBe(true))
-})
-
-it('binds a fresh material impact review before approving a repaired comparison', async () => {
-  state = { ...state, version: 'runtime.v2', status: 'paused', phase: 'approval_required',
-    pending_ref: 'new-candidate:repair_prepare', generation: 5 }
-  const reviewed = 'Reviewed the exact changed paths, frozen oracle, and adjacent regression case.'
-  vi.mocked(runtimeRequest).mockImplementation(async (_project, path, _csrf, body) => {
-    if (path === '' && !body) return [state]
-    if (path?.endsWith('/events?after=0')) return []
-    if (path?.endsWith('/preview')) return { kind: 'repair_prepare', body: { checkpoint: 'candidate', checks: ['frozen'] },
-      confirmation: body ? 'reviewed-digest' : 'empty-review-digest', review_required: true, review: body?.review ?? '' }
-    if (path?.endsWith('/decisions')) return { id: 'reviewed-decision' }
-    return state
-  })
-  render(<WorkflowPanel project="project" nativeRun="native" revision="snapshot"
-    definition="verification_repair" verification="verification" operator={session} />)
-  // Use this verification's exact retained workflow.
-  state.spec = { ...state.spec, verification: 'verification' }
-  fireEvent.click(await screen.findByRole('button', { name: /Open workflow/ }))
-  const approve = await screen.findByRole('button', { name: /Approve displayed native decision/ })
-  expect(approve).toBeDisabled()
-  fireEvent.change(await screen.findByLabelText(/Material impact review/), { target: { value: reviewed } })
-  expect(approve).toBeDisabled()
-  fireEvent.click(screen.getByRole('button', { name: 'Review repaired comparison' }))
-  await waitFor(() => expect(approve).toBeEnabled())
-  fireEvent.click(approve)
-  await waitFor(() => expect(vi.mocked(runtimeRequest).mock.calls.some(call =>
-    call[1] === '/workflow/decisions' && call[3]?.confirmation === 'reviewed-digest' && call[3]?.review === reviewed)).toBe(true))
+it.each([true, false])('binds the displayed decision and resumes by reference, review required %s', async required => {
+  const decision = { kind: 'repair_prepare', body: {}, confirmation: 'original', review_required: required, review: '' }
+  const review = required ? 'Checked every changed path and the frozen oracle.' : ''
+  const server = open({ ['GET ' + base]: [{ ...state, pending_ref: 'pending', status: 'paused' }],
+    ['GET ' + base + '/w/preview']: decision, ['POST ' + base + '/w/preview']: { ...decision, review, confirmation: 'updated' },
+    ['POST ' + base + '/w/decisions']: { id: 'ref' }, ['POST ' + base + '/w/resume']: state })
+  const button = await screen.findByText('Review the decision')
+  if (required) {
+    fireEvent.change(await screen.findByLabelText(/Impact review/), { target: { value: review } })
+    expect(button).toBeDisabled()
+    await userEvent.click(screen.getByText('Update the decision'))
+  }
+  await waitFor(() => expect(button).toBeEnabled())
+  await userEvent.click(button)
+  await userEvent.click(screen.getByText('Approve and continue'))
+  await waitFor(() => expect(server.called('POST', /resume$/)[0].body).toMatchObject({ decision: 'ref', generation: 2 }))
+  expect(server.called('POST', /decisions$/)[0].body).toMatchObject({ confirmation: required ? 'updated' : 'original', review })
 })

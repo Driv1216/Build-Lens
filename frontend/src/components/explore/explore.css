@@ -1,0 +1,7 @@
+@layer page {
+  .source-parts { display: grid; gap: var(--s1); }
+  .source-parts .source-lines { max-height: 40rem; }
+  .source-gap { padding: 0 var(--s3); font: var(--type-meta); color: var(--muted); }
+  .source-omitted .source-lines li > span:last-child { color: var(--muted); }
+  .relation-target { overflow-wrap: anywhere; }
+}

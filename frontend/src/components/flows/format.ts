@@ -1,6 +1,7 @@
-import { ApiError } from '../../api/client'
-import type { Atom, Feasibility, FlowTrace, TraceHop } from '../../api/flow'
-import { visible } from '../explore/visible'
+import type { Atom, EntryKind, Feasibility, FlowTrace, TraceHop } from '../../api/flow'
+import { inWords } from '../evidence/codeText'
+import { sentence } from '../evidence/format'
+import { visible } from '../evidence/visible'
 
 /** Neutral wording per relation: a structural step is never described as an execution, and
  * scheduling ("registers") is kept apart from running ("invokes"). */
@@ -36,30 +37,54 @@ export const RELATION_TEXT: Record<string, string> = {
   navigates: 'navigates',
   crosses_boundary: 'crosses into',
   constructs: 'constructs',
-  unresolved: 'unresolved call',
+  unresolved: 'calls something unknown',
 }
 
 export const FEASIBILITY_TEXT: Record<Feasibility, string> = {
-  refuted_in_fragment: 'refuted in fragment',
-  consistent_in_fragment: 'consistent in fragment',
-  undetermined: 'undetermined',
+  refuted_in_fragment: 'The conditions contradict each other, so this path cannot happen',
+  consistent_in_fragment: 'The conditions that could be compared do not contradict each other',
+  undetermined: 'Not determined, because a condition could not be read',
+}
+/** Short forms, for the rows that differ from the ordinary case. */
+export const FEASIBILITY_SHORT: Partial<Record<Feasibility, string>> = {
+  refuted_in_fragment: 'Conditions contradict',
+  undetermined: 'Conditions not determined',
 }
 
 export const REACHABILITY_TEXT: Record<string, string> = {
-  reachable_in_model: 'reachable in model',
-  unreachable_static: 'statically unreachable',
-  unreachable_after_non_returning_call: 'after a call that never returns',
-  reachable_if_raises: 'only if something raises',
-  scope_reached: 'scope reached',
+  reachable_in_model: 'Reachable in the code model',
+  unreachable_static: 'No path in the function leads here',
+  unreachable_after_non_returning_call: 'After a call that never returns',
+  reachable_if_raises: 'Only if something raises',
+  scope_reached: 'The function is reached',
+}
+const ORDINARY = new Set(['reachable_in_model', 'scope_reached'])
+export const reachabilityShort = (verdict: string) => ORDINARY.has(verdict) ? null : REACHABILITY_TEXT[verdict] ?? sentence(verdict)
+
+export const STATUS_TEXT: Record<string, { tone: 'ok' | 'warn'; text: string }> = {
+  complete: { tone: 'ok', text: 'Complete within its limits' },
+  incomplete_evidence: { tone: 'warn', text: 'Incomplete: some calls could not be followed' },
+  truncated_depth: { tone: 'warn', text: 'Stopped at the depth limit' },
+  truncated_limit: { tone: 'warn', text: 'Stopped at the size limit' },
+  deadline: { tone: 'warn', text: 'Stopped at the time limit' },
 }
 
-export const STATUS_TEXT: Record<string, string> = {
-  complete: 'complete within bounds',
-  incomplete_evidence: 'incomplete evidence',
-  truncated_depth: 'truncated at the depth bound',
-  truncated_limit: 'truncated at the hop limit',
-  deadline: 'stopped at the deadline',
+export const GAP_TEXT: Record<string, string> = {
+  unresolved_callsite: 'A call could not be followed',
+  truncated_scope: 'A function is too large to be analysed fully',
+  opaque_function: 'A function has no readable body',
 }
+
+export const ENTRY_KINDS: Record<EntryKind, string> = {
+  http_endpoint: 'HTTP endpoints', dom_event: 'Browser events', effect: 'React effects', cli_command: 'Commands', asyncio_run: 'asyncio.run calls', module: 'Modules',
+}
+
+export const laneName = (lane: string) => lane === 'main' ? 'Main' : visible(lane)
+export const laneOrder = (order: string) => order === 'ORDER_NOT_DETERMINED' ? 'Order against the other lanes is not known.'
+  : order === 'SEQUENTIAL_BY_CFG_WITHIN_A_SCOPE' ? 'In control-flow order within each function.' : inWords(order)
+
+/** Steps are numbered in walk order everywhere, so a number means the same step on every tab. */
+export const stepNumbers = (trace: FlowTrace) => new Map(trace.steps.map((step, index) => [step.id, index + 1]))
 
 export function hopsById(trace: FlowTrace): Map<string, TraceHop> {
   return new Map(trace.hops.map(hop => [hop.id, hop]))
@@ -82,7 +107,7 @@ export function atomText(atom: Atom): string {
     case 'eq': return `${name} ${atom.value ? '==' : '!='} ${literal(atom.lit)}`
     case 'typeof': return `typeof ${name} ${atom.value ? '===' : '!=='} "${visible(atom.typeof ?? '')}"`
     case 'const': return `constant is ${polarity}truthy`
-    default: return `opaque condition (${atom.reason ?? 'unknown'}) is ${atom.value ? 'true' : 'false'}`
+    default: return `a condition that cannot be read is ${atom.value ? 'true' : 'false'}`
   }
 }
 
@@ -90,34 +115,8 @@ function literal(value: unknown[] | undefined): string {
   if (!value || value.length === 0) return '?'
   const [type, ...rest] = value
   if (type === 'none' || type === 'undefined') return String(type)
-  if (type === 'str' || type === 'bytes') return `${type} literal (length ${String(rest[1] ?? '?')})`
+  if (type === 'str' || type === 'bytes') return `a ${type} of length ${String(rest[1] ?? 'unknown')}`
   return `${String(type)} ${String(rest[0])}`
 }
 
-/** Keep the flow error code's explanation through ``useRequest`` (which keeps a message). */
-export function explained<T>(load: Promise<T>): Promise<T> {
-  return load.catch((reason: unknown) => {
-    if (reason instanceof DOMException && reason.name === 'AbortError') throw reason
-    throw new Error(describeFlow(reason))
-  })
-}
-
-export function describeFlow(reason: unknown): string {
-  if (reason instanceof ApiError) {
-    switch (reason.code) {
-      case 'FLOW_REQUIRED': return 'No flow model yet: build the flow evidence and the flow model from the snapshot panel.'
-      case 'FLOW_STALE': return 'The flow model is stale because its inputs changed: rebuild the flow evidence and the flow model.'
-      case 'FLOW_INTEGRITY_FAILED': return 'Stored flow rows failed verification, so no partial trace is shown. Run the flow integrity check for details.'
-      case 'FLOW_TRACE_TOO_LARGE': return 'This trace needs more verification than one request allows: lower the depth bound.'
-      case 'FLOW_NOT_FOUND': return 'That flow node is not in the active run.'
-      case 'FLOW_TRACE_NOT_FOUND': return 'That pinned trace is not stored for this snapshot.'
-      case 'FLOW_TRACE_NOT_PINNABLE': return 'A trace that stopped at its deadline is not reproducible, so it cannot be pinned.'
-      case 'FLOW_ENTRY_SEARCH_UNAVAILABLE': return 'Entry-point search needs retrieval to be configured.'
-      case 'FLOW_EVIDENCE_REQUIRED': return 'Run the flow evidence extraction first.'
-      case 'FLOW_EVIDENCE_STALE': return 'The flow evidence is stale: extract it again.'
-      case 'FLOW_INPUTS_INCONSISTENT': return 'Flow evidence, catalog and architecture must be current over one structural analysis.'
-    }
-  }
-  if (reason instanceof DOMException && reason.name === 'AbortError') return ''
-  return reason instanceof Error ? reason.message : String(reason)
-}
+export const conditionText = (terms: Atom[][]) => terms.length ? terms.map(term => term.map(atomText).join(' and ')).join(', or ') : ''

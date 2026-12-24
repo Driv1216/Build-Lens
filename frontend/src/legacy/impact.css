@@ -1,4 +1,0 @@
-@layer legacy {
-  .impact-before-after { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: var(--s4); }
-  .impact-before-after > div { min-width: 0; }
-}

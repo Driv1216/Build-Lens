@@ -1,0 +1,19 @@
+@layer page {
+  .trace-step { padding-left: calc(var(--depth, 0) * .75rem); min-width: 0; }
+  @container (max-width: 36rem) { .trace-step { padding-left: calc(var(--depth, 0) * .25rem); } }
+  .effect { padding: var(--s3) 0; border-bottom: 1px solid var(--line); display: grid; gap: var(--s1); }
+  .trace-gaps { list-style: none; padding: 0; display: grid; gap: var(--s2); }
+  .trace-gaps li, .lane-list li { display: flex; align-items: baseline; gap: var(--s2); }
+  .trace-gaps li > span:first-child { min-width: 0; }
+  .lane-list { list-style: none; padding: 0; display: grid; gap: var(--s1); }
+  .lane-list li { flex-wrap: wrap; }
+  .lane-rule { stroke: var(--line); }
+  .lane-edge { stroke: var(--control); stroke-width: 1.5; }
+  .tier-edge-inferred { stroke-dasharray: 5 3; }
+  .tier-edge-unknown { stroke-dasharray: 1 4; }
+  .lane-edge.is-refuted { stroke: var(--fail); }
+  .lane-hop circle { fill: var(--surface); stroke: var(--control); stroke-width: 1.5; }
+  .lane-hop.is-link { cursor: pointer; }
+  .lane-hop.is-link circle { stroke: var(--accent); }
+  .lane-hop.is-open circle { fill: var(--selected); stroke-width: 2.5; }
+}

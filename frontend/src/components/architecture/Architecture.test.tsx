@@ -1,139 +1,124 @@
-import { fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, request } from '../../api/client'
-import { ArchitecturePage } from './ArchitecturePage'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { expect, it } from 'vitest'
+import { archDetail, archEdges, archFindings, architectureStatus, archRules, entity, PROJECT } from '../../test/data'
+import { address, renderApp } from '../../test/render'
+import { refuse, type StubRoutes } from '../../test/server'
 
-vi.mock('../../api/client', async (original) => ({ ...(await original<typeof import('../../api/client')>()), request: vi.fn() }))
-const mocked = vi.mocked(request)
-beforeEach(() => { mocked.mockReset() })
+const base = '/projects/:project/snapshots/:snapshot/architecture'
+const show = (query = '', routes: StubRoutes = {}) => renderApp(`/p/${PROJECT}/architecture${query}`, routes)
+const NODE = '?node=module%3Aapp%2Forders%2Fservice.py'
+const rail = async (number: number) => (await screen.findByRole('heading', { name: `Exhibit ${number}` })).closest<HTMLElement>('.rail-body')!
 
-const run = { run_id: 'r1', snapshot_id: 's1', revision: 1, started_at: '', completed_at: '', outcome: 'partial', catalog_run_id: 'c1', graph_digest: 'g', architecture_digest: 'a', portable_digest: 'p', coverage: {}, diagnostics: [], superseded: false, quarantined: false }
-const fresh = { latest_attempt: run, active_run: run, freshness: 'fresh', freshness_reasons: [], catalog_ready: true }
-const node = (key: string, extra: Record<string, unknown> = {}) => ({
-  key, kind: key.split(':')[0], parent_key: null, name: key.replace(/^[a-z_]+:/, '').split('/').pop(), locator: null, language: 'Python', catalog_entity_key: 'file:1',
-  coverage_state: 'analysed', attributes: {}, metrics: { fan_in: 1, fan_out: 2 }, evidence: [{ source: 'architecture', digest: 'e'.repeat(64) }], ...extra,
+it('says which languages were not read, and why imports are unresolved', async () => {
+  show()
+  expect(await screen.findByRole('complementary', { name: 'Coverage gaps' })).toHaveTextContent('Go 2, SQL 1')
+  const reasons = await screen.findByRole('region', { name: 'Unresolved imports' })
+  expect(reasons).toHaveTextContent('No file in this snapshot matches the import. 3 statements')
+  expect(reasons).toHaveTextContent('@/ (3)')
+  expect(screen.queryByText(/tsconfig is never read/)).not.toBeInTheDocument()
 })
-const edge = { key: 'k1', kind: 'imports', source_key: 'module:app/a.py', target_key: 'module:app/b.py', target_text: null, tier: 'derived', resolution_status: 'resolved', import_class: 'presumed_unconditional', count: 2, attributes: {}, conditions: ['PYTHON_GUARD_CONTEXT_UNKNOWN'], evidence: [] }
-const scoped = { run_id: 'r1', freshness_reasons: [], verification: 'verified' }
 
-function route(path: string): unknown {
-  if (path === '/projects') return [{ id: 'p1', name: 'Demo', root_path: '/tmp/demo', created_at: '' }]
-  if (path.endsWith('/architecture')) return fresh
-  if (path.includes('/architecture/overview')) return { ...scoped, workspaces: [node('workspace:.', { kind: 'workspace', attributes: { manifests: ['pyproject.toml'] } })], node_counts: { module: 3 }, edge_counts: {}, component_counts: { 'module:S1': 1 }, diagnostic_counts: { IMPORT_CYCLE: 1 }, coverage: { alias: { statements: 2, prefixes: { '@/': 2 } }, statements: { by_resolution: { resolved: 4 }, by_class: { presumed_unconditional: 4 } } } }
-  if (path.includes('/architecture/tree')) return { ...scoped, parent: null, children: [node('container:app', { kind: 'container' })], diagnostic_counts: { 'container:app': 1 } }
-  if (path.includes('/architecture/node')) return { ...scoped, node: node('module:app/a.py', { kind: 'module', name: 'a‮.py' }), chain: [], children: [], outgoing: [edge], incoming: [], outgoing_total: 1, incoming_total: 0, components: [], diagnostics: [] }
-  if (path.includes('/architecture/cycles')) return { ...scoped, items: [{ key: 'component:module:x', level: 'module', class_set: 'S1', scope_key: null, members: ['module:app/a.py', 'module:app/b.py'], witness: ['k1'], attributes: {}, evidence: [] }], edges: { k1: edge }, total: 1 }
-  if (path.includes('/architecture/path')) return { ...scoped, source: 'module:app/b.py', target: 'module:app/a.py', class_set: 'S2', status: 'not_found_in_observed_graph', path: [], gaps: { complete: false, unknown_exits: [], coverage_gaps: [], run_gaps: ['OPAQUE_DYNAMIC_IMPORTS_NOT_OBSERVABLE'] } }
-  if (path.includes('/architecture/views/subsystems')) return { ...scoped, name: 'subsystems', nodes: [
-      node('layer_candidate:container:app', { kind: 'layer_candidate', name: 'layers of app', attributes: { order: [['container:app/api'], ['container:app/domain']], cyclic_groups: [], inversions: [{ from: 'container:app/domain', to: 'container:app/api', count: 1 }] } }),
-      node('functional_slice:orders:1', { kind: 'functional_slice', name: 'orders', attributes: { exclusive: 3, shared: 1, grouping: ['NAME_STEM'] } }),
-    ], nodes_total: 2, edges: [], edges_total: 0, diagnostics: [], coverage: { layers: {}, slices: { slices: 1, shared: 1 } }, limit: 500 }
-  if (path.includes('/architecture/views/database')) return { ...scoped, name: 'database', nodes: [
-      node('db_table:users', { kind: 'db_table', name: 'users', attributes: { models: [{ model: 'User' }], migrations: [{ line: 3 }], merged_by_name: true } }),
-    ], nodes_total: 1, edges: [], edges_total: 0, diagnostics: [{ ordinal: 1, code: 'NO_OBSERVED_MIGRATION', category: 'database', tier: 'derived', subjects: ['db_table:users'], attributes: { claim: 'NO_OBSERVED_MIGRATION', blocking_gaps: [] }, evidence: [] }],
-    coverage: { database: { tables: 1, not_covered: ['raw SQL'] } }, limit: 500 }
-  if (path.includes('/architecture/rule-results')) return { ...scoped, rule_set_version: 2, rule_set_digest: 'd'.repeat(64), result_key: 'k'.repeat(64), results: [
-      { rule: { name: 'domain is independent' }, outcome: 'not_satisfied', witnesses: [edge], witness_total: 1, witness_min_tier: 'derived', classes_evaluated: ['unconditional'], coverage_qualifier: [], matched: {} },
-      { rule: { name: 'api above db' }, outcome: 'not_determinable', witnesses: [], witness_total: 0, witness_min_tier: null, classes_evaluated: [], coverage_qualifier: ['UNRESOLVED_IMPORTS'], matched: {} },
-    ] }
-  if (path.includes('/architecture/api')) return {
-    ...scoped,
-    endpoints: [node('endpoint:symbol:app/api.py#get_user', { kind: 'api_endpoint', attributes: { function: 'get_user', methods: ['GET'], paths: [{ path: '/api/users/{user_id}', status: 'derived', reasons: [], conditions: [] }], reasons: [] } })],
-    endpoints_total: 1,
-    clients: [node('client:web/api.ts:3', { kind: 'client_call', locator: 'web/api.ts', attributes: { line: 4, method: 'GET', wrapper: 'web/client.ts#request', branches: [
-      { display: '{…}/users/{…}', destination: 'opaque_origin', outcome: 'opaque_origin', candidates: [], conditions: [], reasons: ['BASE_UNKNOWN'], host: null, port: null, scheme: null },
-      { display: '/api/users/{…}', destination: 'local_loopback', outcome: 'conditional_candidate', candidates: ['endpoint:symbol:app/api.py#get_user'], conditions: ['BASE_FROM_FALLBACK_LITERAL', 'LOOPBACK_ORIGIN_ASSUMED_LOCAL_BACKEND'], reasons: [], strength: 'segment_aligned', host: '127.0.0.1', port: '8000', scheme: 'http' },
-    ] } })],
-    clients_total: 1,
-    destinations: [node('destination:https://api.example.com', { kind: 'external_destination', attributes: { host: 'api.example.com', class: 'public_host_unbound', ownership: 'unknown' } })],
-    routers: [], connections: [], outcome_counts: { conditional_candidate: 1, opaque_origin: 1 },
-    coverage: { endpoints: { total: 1, with_full_path: 1, reasons: {} }, unrecognized_clients: 0, url_usage: {} }, limit: 100, offset: 0,
-  }
-  throw new Error(`unexpected ${path}`)
-}
+it('keeps an unresolved import visible with its reason and opens it as an exhibit', async () => {
+  show(NODE)
+  expect(await screen.findByText('shared.money')).toBeInTheDocument()
+  expect(screen.getByText('Not found')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: /^E2,/ }))
+  const open = await rail(2)
+  expect(within(open).getByText('Unknown')).toBeInTheDocument()
+  expect(open).toHaveTextContent('No file in this snapshot matches the import.')
+  expect(address()).toContain('evidence=edge')
+})
 
-function show(path: string) {
-  return render(<MemoryRouter initialEntries={[path]}><Routes><Route path="/architecture" element={<ArchitecturePage />} /></Routes></MemoryRouter>)
-}
+it('shows the import line behind a relation from its catalog fact', async () => {
+  const fact = { ...entity.facts[0], fact_digest: 'f'.repeat(64), rendered_text: 'imports Order at line 43', fact_kind: 'relation' as const }
+  const edge = { ...archEdges.models, evidence: [{ source: 'catalog' as const, digest: 'f'.repeat(64) }] }
+  show(NODE, { [`GET ${base}/node`]: { ...archDetail, outgoing: [edge] }, 'GET /projects/:project/snapshots/:snapshot/semantic/entities/:entity': { ...entity, facts: [fact] } })
+  fireEvent.click(await screen.findByRole('button', { name: /^E1,/ }))
+  const open = await rail(1)
+  await waitFor(() => expect(open.querySelector('li.cited')).toHaveTextContent('43'))
+})
 
-describe('ArchitecturePage', () => {
-  it('shows verified overview counts, alias gaps and the containment tree', async () => {
-    mocked.mockImplementation(async (path: string) => route(path))
-    show('/architecture?project=p1&snapshot=s1')
-    expect(await screen.findByText(/re-verified against its persisted rows/)).toBeInTheDocument()
-    expect(screen.getByText(/tsconfig is never read/)).toBeInTheDocument()
-    expect(await screen.findByText(/not a subsystem model/)).toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: 'Expand app' })).toBeInTheDocument()
-    expect(screen.getByText(/1 diagnostic$/)).toBeInTheDocument()
-  })
+it('does not claim that nothing is used when the file was not read', async () => {
+  show(NODE, { [`GET ${base}/node`]: { ...archDetail, node: { ...archDetail.node, coverage_state: 'not_analysed' }, outgoing: [], outgoing_total: 0 } })
+  expect(await screen.findByText('Not known, because the file was not fully read.')).toBeInTheDocument()
+  expect(screen.getByText('This file was not analysed, so its imports are unknown.')).toBeInTheDocument()
+})
 
-  it('labels cycles as static relations and renders bidi controls visibly in the inspector', async () => {
-    mocked.mockImplementation(async (path: string) => route(path))
-    show('/architecture?project=p1&snapshot=s1&view=cycles&node=module:app/a.py')
-    expect(await screen.findByText(/does not claim a runtime circular-import failure/)).toBeInTheDocument()
-    expect(await screen.findByText('a⟪U+202E⟫.py')).toBeInTheDocument()
-    expect(screen.getAllByText('presumed unconditional').length).toBeGreaterThan(0)
-    expect(screen.getByText(/PYTHON_GUARD_CONTEXT_UNKNOWN/)).toBeInTheDocument()
-  })
+it('states a rule that cannot be determined with the gap that causes it', async () => {
+  show('?view=rules')
+  expect(await screen.findByText('Broken')).toBeInTheDocument()
+  expect(screen.getByText('Cannot be determined')).toBeInTheDocument()
+  expect(screen.getByText('Some files on this side list declarations only, so their imports are unknown.')).toBeInTheDocument()
+  expect(screen.getByText('FILE_SYNTAX_ONLY').closest('details')).not.toHaveAttribute('open')
+})
 
-  it('never reports a plain absence when gaps remain', async () => {
-    mocked.mockImplementation(async (path: string) => route(path))
-    show('/architecture?project=p1&snapshot=s1&node=module:app/a.py')
-    fireEvent.change(await screen.findByPlaceholderText('app/db.py'), { target: { value: 'app/b.py' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Find path' }))
-    expect(await screen.findByText('not found in observed graph')).toBeInTheDocument()
-    expect(screen.getByText(/OPAQUE_DYNAMIC_IMPORTS_NOT_OBSERVABLE/)).toBeInTheDocument()
-  })
+it('saves rules only when they are valid, and keeps the text when the server refuses', async () => {
+  const { server } = show('?view=rules', { [`GET ${base}/rule-results`]: refuse(404, 'ARCHITECTURE_RULES_NOT_FOUND'), 'POST /projects/:project/architecture-rules': refuse(422, 'ARCHITECTURE_RULES_INVALID', { message: "Each rule needs a unique, plain 'name'." }) })
+  const text = await screen.findByRole('textbox', { name: 'Rules' })
+  fireEvent.change(text, { target: { value: '{' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save as a new version' }))
+  expect(await screen.findByText('This is not valid JSON.')).toBeInTheDocument()
+  expect(server.called('POST', /architecture-rules$/)).toHaveLength(0)
+  fireEvent.change(text, { target: { value: '[{}]' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save as a new version' }))
+  expect(await screen.findByText("Each rule needs a unique, plain 'name'.")).toBeInTheDocument()
+  expect(text).toHaveValue('[{}]')
+})
 
-  it('shows API connections only as conditional candidates with their assumptions', async () => {
-    mocked.mockImplementation(async (path: string) => route(path))
-    show('/architecture?project=p1&snapshot=s1&view=api')
-    expect(await screen.findByText(/none is a confirmed call/)).toBeInTheDocument()
-    expect(screen.getByText('conditional candidate')).toBeInTheDocument()
-    expect(screen.getByText('base unknown')).toBeInTheDocument()
-    expect(screen.getByText('LOOPBACK_ORIGIN_ASSUMED_LOCAL_BACKEND')).toBeInTheDocument()
-    expect(screen.getByText(/ownership is unknown/)).toBeInTheDocument()
-    expect(screen.getByText('/api/users/{user_id}')).toBeInTheDocument()
-    expect(screen.queryByText(/confirmed match/)).not.toBeInTheDocument()
-  })
+it('says there may be more when a search met something unread', async () => {
+  show(`${NODE}&tab=reach`)
+  const limits = await screen.findByRole('complementary', { name: 'Limits of this search' })
+  expect(limits).toHaveTextContent('There may be more.')
+  expect(limits).toHaveTextContent('1 import not resolved')
+  expect(limits).toHaveTextContent('1 file not fully read')
+})
 
-  it('labels layers and slices as inferred and rules as intent with conformance outcomes', async () => {
-    mocked.mockImplementation(async (path: string) => route(path))
-    show('/architecture?project=p1&snapshot=s1&view=subsystems')
-    expect(await screen.findByText(/This is not intended architecture/)).toBeInTheDocument()
-    expect(screen.getAllByText('Inferred').length).toBeGreaterThanOrEqual(2)
-    expect(screen.getByText(/Against naming convention/)).toBeInTheDocument()
-    expect(await screen.findByText('Intent')).toBeInTheDocument()
-    expect(screen.getByText('Conformance: not satisfied')).toBeInTheDocument()
-    expect(screen.getByText(/UNRESOLVED_IMPORTS/)).toBeInTheDocument()
-  })
+it('lists the files of the map for the keyboard', async () => {
+  show(`${NODE}&tab=map`)
+  const list = await screen.findByRole('list', { name: 'Files on the map' })
+  const target = within(list).getByRole('button', { name: 'app/orders/models.py' })
+  target.focus()
+  await userEvent.keyboard('{Enter}')
+  expect(address()).toContain('node=module%3Aapp%2Forders%2Fmodels.py')
+})
 
-  it('shows tables merged by name with their absence diagnostics', async () => {
-    mocked.mockImplementation(async (path: string) => route(path))
-    show('/architecture?project=p1&snapshot=s1&view=database')
-    expect(await screen.findByText(/No database is contacted/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'users' })).toBeInTheDocument()
-    expect(screen.getByText('NO_OBSERVED_MIGRATION')).toBeInTheDocument()
-    expect(screen.getByText(/Not covered: raw SQL/)).toBeInTheDocument()
-  })
+it('reads findings of the chosen kind from the server, not from the first page', async () => {
+  const { server } = show('?view=diagnostics', { [`GET ${base}/diagnostics`]: archFindings })
+  await screen.findByText('An import matches no file', { selector: 'p' })
+  fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'IMPORT_CYCLE' } })
+  await waitFor(() => expect(server.called('GET', /diagnostics$/).at(-1)?.query.get('code')).toBe('IMPORT_CYCLE'))
+})
 
-  it('fails closed with an explanation instead of partial content', async () => {
-    mocked.mockImplementation(async (path: string) => {
-      if (path.includes('/architecture/overview')) throw new ApiError(409, 'ARCHITECTURE_EVIDENCE_INVALID', 'x')
-      if (path.includes('/architecture/tree')) throw new ApiError(409, 'ARCHITECTURE_INTEGRITY_FAILED', 'x')
-      return route(path)
-    })
-    show('/architecture?project=p1&snapshot=s1')
-    expect(await screen.findByText(/no partial answer is shown/)).toBeInTheDocument()
-    expect(await screen.findByText(/failed integrity verification/)).toBeInTheDocument()
-  })
+it('presents API matches as candidates with their assumptions', async () => {
+  show('?view=api')
+  expect(await screen.findByText(/not that it is ever sent/)).toBeInTheDocument()
+  expect(screen.getByText('Fits one endpoint')).toBeInTheDocument()
+  expect(screen.getByText(/fallback written in the code/)).toBeInTheDocument()
+  expect(screen.getByText('Unknown clients').nextSibling).toHaveTextContent('not measured')
+})
 
-  it('explains stale models without rendering views', async () => {
-    mocked.mockImplementation(async (path: string) => path.endsWith('/architecture')
-      ? { ...fresh, freshness: 'stale', freshness_reasons: ['CATALOG_AUTHORITY_CHANGED'] } : route(path))
-    show('/architecture?project=p1&snapshot=s1')
-    expect(await screen.findByText(/stale \(CATALOG_AUTHORITY_CHANGED\)/)).toBeInTheDocument()
-    expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
-  })
+it('says that a missing migration cannot be determined when files are unread', async () => {
+  show('?view=database')
+  expect(await screen.findByText('Cannot be determined: no migration creates this table')).toBeInTheDocument()
+})
+
+it('never shows one part’s relations under another', async () => {
+  let release: (value: unknown) => void = () => undefined
+  show(NODE, { [`GET ${base}/node`]: ({ query }: { query: URLSearchParams }) => query.get('key') === 'module:app/orders/service.py' ? archDetail : new Promise(resolve => { release = resolve }) })
+  await screen.findByText('shared.money')
+  fireEvent.click(screen.getByRole('button', { name: 'app/orders/models.py' }))
+  await waitFor(() => expect(screen.getByText('Loading this part…')).toBeInTheDocument())
+  expect(screen.queryByText('shared.money')).not.toBeInTheDocument()
+  release({ ...archDetail, outgoing: [] })
+  await screen.findByText('Nothing recorded.')
+})
+
+it('shows nothing from an unverified or outdated model', async () => {
+  const failed = show('?view=cycles', { [`GET ${base}/cycles`]: refuse(409, 'ARCHITECTURE_INTEGRITY_FAILED', { message: 'Architecture verification failed.' }) })
+  expect(await screen.findByText('Architecture verification failed.')).toBeInTheDocument()
+  failed.unmount()
+  show('', { [`GET ${base}`]: { ...architectureStatus, freshness: 'stale', freshness_reasons: ['CATALOG_AUTHORITY_CHANGED'] }, [`GET ${base}/rule-results`]: archRules })
+  expect(await screen.findByText('The architecture model is out of date.')).toBeInTheDocument()
+  expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
 })

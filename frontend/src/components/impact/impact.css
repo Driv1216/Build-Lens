@@ -1,0 +1,12 @@
+@layer page {
+  .impact-fields { display: grid; gap: var(--s3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); align-items: end; }
+  .impact-find, .impact-other { max-width: 40rem; }
+  .impact-matches { max-width: 40rem; max-height: 18rem; overflow: auto; border-block: 1px solid var(--line); }
+  .impact-change { display: grid; gap: var(--s2); padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
+  .impact-change > * { min-width: 0; }
+  .impact-sides { display: grid; gap: var(--s3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); }
+  .impact-sides > div { min-width: 0; padding-left: var(--s3); border-left: 2px solid var(--line); }
+  .impact-record { max-height: 20rem; overflow: auto; padding: var(--s2); background: var(--sunken); font: var(--type-code); white-space: pre; }
+  .impact-path { display: grid; gap: var(--s2); padding-left: 1.25rem; }
+  .impact-frontier { padding-left: 1.125rem; }
+}

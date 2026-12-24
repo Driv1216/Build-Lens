@@ -1,4 +1,4 @@
-import { request } from './client'
+import { http, segment } from './http'
 import type { ContextDecision, ContextEvidence, ContextResponse, RankingPolicy, RetrievalMode, SemanticSearchFilters } from './embeddings'
 
 export type GenerationStatus = {
@@ -52,12 +52,10 @@ export type AskResponse = {
 }
 
 export const getGeneration = (signal?: AbortSignal) =>
-  request<GenerationStatus>('/generation', { signal })
+  http.get<GenerationStatus>('/generation', { signal })
 
 export const askBuildLens = (
   projectId: string, snapshotId: string, question: string,
   retrievalMode: RetrievalMode, rankingPolicy: RankingPolicy,
   filters: SemanticSearchFilters, signal?: AbortSignal,
-) => request<AskResponse>(`/projects/${projectId}/snapshots/${snapshotId}/ask`, {
-  method: 'POST', body: JSON.stringify({ question, retrieval_mode: retrievalMode, ranking_policy: rankingPolicy, filters }), signal,
-})
+) => http.post<AskResponse>(`/projects/${segment(projectId)}/snapshots/${segment(snapshotId)}/ask`, { question, retrieval_mode: retrievalMode, ranking_policy: rankingPolicy, filters }, { signal })

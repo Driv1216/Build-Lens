@@ -1,158 +1,178 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Outlet, Route, Routes } from 'react-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { request } from '../../api/client'
-import type { LabResult, LabStatus } from '../../api/lab'
-import { ExperimentBuilder } from './ExperimentBuilder'
-import { LabOverview } from './LabOverview'
-import { LoaderLab } from './LoaderLab'
-import { ProbeWorkbench } from './ProbeWorkbench'
-import { RunsBrowser } from './RunsBrowser'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { expect, it } from 'vitest'
+import type { ProbeResponse } from '../../api/lab'
+import { labManifest, labProbe, labScores, PROJECT, snapshot } from '../../test/data'
+import { address, renderApp } from '../../test/render'
+import { refuse, type StubRoutes } from '../../test/server'
 
-vi.mock('../../api/client', async (original) => ({ ...(await original<typeof import('../../api/client')>()), request: vi.fn() }))
-const mocked = vi.mocked(request)
+const show = (path = '', routes: StubRoutes = {}) => renderApp(`/p/${PROJECT}/lab${path}`, routes)
+const PROBE = 'POST /projects/:project/snapshots/:snapshot/lab/probe'
+const table = (name: string) => screen.findByRole('region', { name })
+const row = (region: HTMLElement, name: string | RegExp) => within(region).getByRole('row', { name })
 
-const status: LabStatus = {
-  contract: 'stage12.lab.v1',
-  python: '3.14.6',
-  extras: { 'lab-langchain': { 'langchain-core': '1.7.0' } },
-  extras_installed: { 'lab-langchain': true },
-  isolated_environments: { 'langchain-postgres': false },
-  lab_database_configured: false,
-  generation: { enabled: false, state: 'offline-only (no external provider calls)' },
-  models: {},
-  pipelines: [
-    { id: 'langchain.vector', family: 'langchain', label: 'LangChain vector', outcome: 'LC-B', corpus_modes: ['native_chunks'], native_chunk_identity: true, available: true, reasons: [], params: { k: { kind: 'int', default: 32, minimum: 1, maximum: 100, choices: [], help: '' } } },
-    { id: 'langchain.pg_custom', family: 'langchain', label: 'Custom pg store', outcome: 'LS-1', corpus_modes: ['native_chunks'], native_chunk_identity: true, available: false, reasons: ['BUILDLENS_LAB_DATABASE_URL is not configured'], params: {} },
-  ],
-}
-
-function item(ref: string, rank: number) {
-  return { ref, rank, text_sha256: `h${ref}`, text_bytes: 10, locator: 'a.py', artifact_fingerprint: 'f', span: { start_offset: 0, end_offset: 10 }, anchored: true, chunk_id: ref, score: 0.5, score_kind: 'cosine', detail: { anchor_method: 'native' } }
-}
-
-function result(pipeline: string, question: string): LabResult {
-  return {
-    pipeline,
-    config_digest: pipeline,
-    question,
-    retrieved: [item('c1', 1), item('c2', 2)],
-    ranked: [item('c1', 1), item('c2', 2)],
-    context: [item('c1', 1)],
-    packing: {},
-    steps: [{ seq: 1, kind: 'retrieve', name: 'retriever', framework_event: 'on_retriever_end', duration_ms: 2, attributes: {}, item_refs: [], parent: null }],
-    answer: { model: 'offline', buildlens_validation: { valid: true, problems: [] } },
-    info: {},
-    timings: { total_ms: 5, worker_ms: 3, bridge_ms: 1 },
-    texts: { hc1: 'def load_user(): pass' },
-    verification: { rebound_chunks: 2 },
-  }
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((r) => (resolve = r))
-  return { promise, resolve }
-}
-
-function withScope(element: React.ReactNode) {
-  return render(
-    <MemoryRouter>
-      <Routes>
-        <Route element={<Outlet context={{ projectId: 'p', snapshotId: 's' }} />}>
-          <Route path="/" element={element} />
-        </Route>
-      </Routes>
-    </MemoryRouter>,
-  )
-}
-
-beforeEach(() => {
-  mocked.mockReset()
+it('says which pipelines cannot run and why', async () => {
+  show()
+  expect(await screen.findByRole('heading', { name: '2 of 3 pipelines can run here' })).toBeInTheDocument()
+  expect(screen.getByText('BUILDLENS_LAB_DATABASE_URL is not configured')).toBeInTheDocument()
+  expect(screen.getByText(/^No model writes them/)).toBeInTheDocument()
 })
 
-describe('Stage 12 laboratory UI', () => {
-  it('lists pipelines and explains why unavailable ones cannot run', async () => {
-    mocked.mockImplementation(async () => status as never)
-    withScope(<LabOverview />)
-    expect(await screen.findByText('BUILDLENS_LAB_DATABASE_URL is not configured')).toBeInTheDocument()
-    expect(screen.getByText(/offline-only/)).toBeInTheDocument()
-  })
+it.each([
+  ['', 'GET /lab/status', 'The state of the lab could not be read.'],
+  ['/experiments', 'GET /lab/status', 'The pipelines could not be read.'],
+  ['/probe', 'GET /lab/experiments', 'The saved experiments could not be read.'],
+  ['/indexes', 'GET /lab/indexes', 'The indexes could not be read.'],
+  ['/indexes?index=abc', 'GET /lab/indexes/:index', 'The index could not be read.'],
+  ['/runs', 'GET /lab/runs', 'The runs could not be read.'],
+  ['/runs?run=bench-1', 'GET /lab/runs/:run/files/:file', 'The record could not be read.'],
+  ['/runs?run=bench-1&case=identifier-01.native', 'GET /lab/runs/:run/cases/:case', 'The record of this question could not be read.'],
+])('shows a failed read at %s from %s, and tries again', async (path, route, title) => {
+  let down = true
+  const { server } = show(path, { [route]: () => down ? refuse(503, 'LAB_WORKER_CRASHED') : refuse(404, 'LAB_RUN_NOT_FOUND') })
+  const notice = (await screen.findByText(title)).closest<HTMLElement>('[role="alert"]')!
+  down = false
+  const before = server.calls.length
+  fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }))
+  await waitFor(() => expect(server.calls.length).toBeGreaterThan(before))
+})
 
-  it('disables unavailable pipelines and validates configs on the server', async () => {
-    mocked.mockImplementation(async (path: string) => {
-      if (path === '/lab/status') return status as never
-      if (path === '/lab/validate') return { name: 'my-experiment', digest: 'abc123' } as never
-      throw new Error(path)
-    })
-    withScope(<ExperimentBuilder />)
-    const option = await screen.findByRole('option', { name: /LS-1 · langchain.pg_custom/ })
-    expect(option).toBeDisabled()
-    fireEvent.click(screen.getByRole('button', { name: 'Validate' }))
-    expect(await screen.findByText(/abc123/)).toBeInTheDocument()
-    const [, init] = mocked.mock.calls.find(([path]) => path === '/lab/validate')!
-    expect(JSON.parse(String(init?.body)).config.pipeline).toBe('langchain.vector')
-  })
+it('says that there is no snapshot instead of loading forever', async () => {
+  show('/probe', { 'GET /projects/:project/snapshots/latest': refuse(404, 'SNAPSHOT_NOT_FOUND') })
+  expect(await screen.findByText('This project has no snapshot yet.')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Compare' })).toBeDisabled()
+})
 
-  it('renders probe traces side by side and ignores stale responses', async () => {
-    const late = deferred<unknown>()
-    let calls = 0
-    mocked.mockImplementation(async (path: string) => {
-      if (path === '/lab/experiments') return { experiments: [{ name: 'one', pipeline: 'native.context', valid: true, digest: 'd1' }, { name: 'two', pipeline: 'langchain.vector', valid: true, digest: 'd2' }] } as never
-      if (path.endsWith('/probe')) {
-        calls += 1
-        if (calls === 1) return late.promise as never
-        return { question: 'q2', results: [{ ok: true, result: result('native.context', 'q2') }, { ok: true, result: result('langchain.vector', 'q2') }], overlap: { '0-1': { '1': 1 } } } as never
-      }
-      throw new Error(path)
-    })
-    withScope(<ProbeWorkbench />)
-    fireEvent.click(await screen.findByLabelText('one'))
-    fireEvent.click(screen.getByLabelText('two'))
-    fireEvent.change(screen.getByLabelText('Probe question'), { target: { value: 'q1' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Probe' }))
-    fireEvent.change(screen.getByLabelText('Probe question'), { target: { value: 'q2' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Probe' }))
-    expect(await screen.findByRole('heading', { name: 'langchain.vector' })).toBeInTheDocument()
-    const probeCall = mocked.mock.calls.filter(([path]) => String(path).endsWith('/probe')).at(-1)!
-    const sent = JSON.parse(String(probeCall[1]?.body)).configs as Record<string, unknown>[]
-    expect(sent.every((config) => !('valid' in config) && !('digest' in config))).toBe(true)
-    expect(screen.getAllByRole('img', { name: 'Pipeline step waterfall' })).toHaveLength(2)
-    expect(screen.getByRole('img', { name: 'Rank alignment' })).toBeInTheDocument()
-    await act(async () => late.resolve({ question: 'q1', results: [{ ok: false, pipeline: 'x', error: { code: 'STALE', message: '' } }], overlap: {} }))
-    expect(screen.queryByText(/STALE/)).not.toBeInTheDocument()
-  })
+it('says that a missing measure was not measured, and draws nothing for it', async () => {
+  show('/runs?run=bench-1')
+  const measures = await table('Required evidence delivered, by experiment')
+  const missing = row(measures, /^lc-ingest/)
+  expect(within(missing).getAllByText('not measured').length).toBeGreaterThan(1)
+  expect(missing.querySelector('.lab-bar')).toBeNull()
+  expect(missing).not.toHaveTextContent(/\b0\b/)
+  expect(row(measures, /^native/).querySelector('.lab-bar')).not.toBeNull()
+  expect(row(measures, /^lc-window/)).toHaveTextContent('90 msnot measured')
+})
 
-  it('labels scoring tiers and shows the matched subset', async () => {
-    mocked.mockImplementation(async (path: string) => {
-      if (path === '/lab/runs') return { runs: [{ run_id: 'r1', files: ['manifest.json', 'scores.json'] }] } as never
-      if (path === '/lab/runs/r1/files/scores.json')
-        return {
-          version: 'stage12.lab-scores.v1', run_id: 'r1', corpus_digest: 'c', dataset: { id: 'd', version: '4', review_status: 'approved' },
-          tiers: { approved: 'a', span: 's', derived: 'd' },
-          summary: { means: { native: { 'span:context_coverage': { mean: 0.5, n: 24 } } }, latency: { native: { n: 1, p50_ms: 10, p95_ms: 10, mean_ms: 10 } }, matched: { cases: ['x'], means: { native: { 'span:context_coverage': { mean: 0.25, n: 19 } } } } },
-          comparisons: [], builds: {}, counts: { success: 1 }, status: 'completed',
-        } as never
-      if (path === '/lab/runs/r1/cases') return { cases: [] } as never
-      throw new Error(path)
-    })
-    withScope(<RunsBrowser />)
-    await screen.findByRole('option', { name: 'r1' })
-    fireEvent.change(screen.getByLabelText('Run'), { target: { value: 'r1' } })
-    expect(await screen.findByText('Derived · not human-approved')).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByText('0.2500')).toBeInTheDocument())
-    fireEvent.click(screen.getByLabelText('Matched subset'))
-    expect(await screen.findByText('0.5000')).toBeInTheDocument()
-  })
+it('sorts measures from the keyboard, says so, and keeps missing values last', async () => {
+  show('/runs?run=bench-1')
+  const measures = await table('Required evidence delivered, by experiment')
+  const header = within(measures).getByRole('columnheader', { name: 'Required evidence delivered' })
+  expect(header).toHaveAttribute('aria-sort', 'none')
+  const names = () => within(measures).getAllByRole('row').slice(1).map(item => item.firstElementChild?.textContent)
+  fireEvent.click(within(header).getByRole('button'))
+  expect(header).toHaveAttribute('aria-sort', 'ascending')
+  expect(names()).toEqual(['native', 'lc-window', 'lc-ingest'])
+  fireEvent.click(within(header).getByRole('button'))
+  expect(header).toHaveAttribute('aria-sort', 'descending')
+  expect(names()).toEqual(['lc-window', 'native', 'lc-ingest'])
+})
 
-  it('surfaces loader safety findings', async () => {
-    mocked.mockImplementation(async () => ({
-      summary: { 'llamaindex.reader_default': { files_loaded: 3, symlink_escape_followed: true, secret_bait_files_loaded: ['notes/token.md'], loaded_but_buildlens_excluded_or_rejected: ['.env'], absolute_paths_exposed: true, errors: [] } },
-      rows: [{ path: 'linked/escape.txt', buildlens: { outcome: 'excluded', reasons: ['symlink_not_followed'] }, 'llamaindex.reader_default': { loaded: true, contains_canary: true } }],
-    }) as never)
-    withScope(<LoaderLab />)
-    fireEvent.click(screen.getByRole('button', { name: /Generate sandbox/ }))
-    expect(await screen.findByText('symlink escape followed: true')).toBeInTheDocument()
-    expect(screen.getByText('loaded · CANARY')).toBeInTheDocument()
-  })
+it('separates shared questions from all of them, and says what a measure rests on', async () => {
+  show('/runs?run=bench-1')
+  expect(await screen.findByText('0.2500')).toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('Questions'), { target: { value: 'all' } })
+  expect(await screen.findByText('0.5000')).toBeInTheDocument()
+  expect(address()).toContain('cases=all')
+  expect(screen.getByRole('heading', { name: 'Compared with native' })).toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('Measure'), { target: { value: 'derived:derived_recall@5' } })
+  expect(await screen.findByText('Derived, not approved by people.')).toBeInTheDocument()
+})
+
+it('does not offer shared questions when the run did not record them', async () => {
+  show('/runs?run=bench-1', { 'GET /lab/runs/:run/files/:file': { ...labScores, status: 'authority_changed', summary: { ...labScores.summary, matched: undefined } } })
+  expect(await screen.findByLabelText('Questions')).toBeDisabled()
+  expect(screen.getByText('0.5000')).toBeInTheDocument()
+  expect(screen.getByText('The code changed during the run')).toBeInTheDocument()
+})
+
+it('does not show a part that was never timed as taking no time', async () => {
+  show('/runs?run=bench-1&case=identifier-01.native')
+  expect((await screen.findByText('Stage 8 hybrid')).closest('li')).toHaveTextContent('not timed')
+  expect(screen.getByText('ContextService.build total').closest('li')).toHaveTextContent('41.2 ms')
+  expect(screen.getByText(/1 of 2 delivered/)).toBeInTheDocument()
+})
+
+it('sends only the settings of the contract, and keeps the filters it does not show', async () => {
+  const { server } = show('/experiments?experiment=lc-vector', { 'POST /lab/validate': { name: 'lc-vector', pipeline: 'langchain.vector', digest: 'd'.repeat(64) } })
+  const depth = await screen.findByLabelText('K')
+  expect(depth).toHaveValue('16')
+  fireEvent.change(depth, { target: { value: '200' } })
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter a whole number from 1 to 100.')
+  expect(screen.getByRole('button', { name: 'Check it' })).toBeDisabled()
+  fireEvent.change(depth, { target: { value: '8' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Check it' }))
+  expect(await screen.findByText('The server accepts this configuration.')).toBeInTheDocument()
+  const { config } = server.called('POST', /validate$/)[0].body as { config: Record<string, unknown> }
+  expect(config).toEqual({ name: 'lc-vector', pipeline: 'langchain.vector', corpus: { mode: 'native_chunks', include_unsupported: false, filters: { locator_prefix: 'app/', language: null, kind: null } }, embedding: { source: 'reuse-stored' }, params: { k: 8, synthesis: false } })
+  expect(screen.getByRole('button', { name: 'Save over lc-vector' })).toBeInTheDocument()
+})
+
+it('offers only pipelines that can run, and opens the index it built', async () => {
+  const { server } = show('/experiments', { 'POST /projects/:project/snapshots/:snapshot/lab/indexes': labManifest })
+  expect(await screen.findByRole('option', { name: /Custom LangChain VectorStore.*cannot run here/ })).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('Pipeline'), { target: { value: 'langchain.vector' } })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Build its index' })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: 'Build its index' }))
+  fireEvent.click(await screen.findByRole('link', { name: 'Look inside it' }))
+  expect(await screen.findByRole('heading', { name: 'One index' })).toBeInTheDocument()
+  expect(server.called('POST', /lab\/indexes$/)[0].path).toContain(snapshot.id)
+})
+
+async function ask(question: string) {
+  fireEvent.change(await screen.findByLabelText('Question'), { target: { value: question } })
+  for (const name of ['native', 'lc-vector']) { const box = await screen.findByLabelText(name); if (!(box as HTMLInputElement).checked) fireEvent.click(box) }
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Compare' })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: 'Compare' }))
+}
+
+it('compares experiments side by side and never shows the answer to an earlier question', async () => {
+  let finish: (value: unknown) => void = () => undefined
+  let calls = 0
+  const { server } = show('/probe', { [PROBE]: () => { calls += 1; return calls === 1 ? new Promise(resolve => { finish = resolve }) : labProbe } })
+  await ask('first')
+  await waitFor(() => expect(calls).toBe(1))
+  await ask('second')
+  const agree = await table('Rank in each experiment')
+  expect(row(agree, /models\.py/)).toHaveTextContent('app/orders/models.py21')
+  expect(row(agree, /service\.py/)).toHaveTextContent('not in it')
+  expect(screen.getByText(/1 result could not be found in the snapshot and is not compared/)).toBeInTheDocument()
+  const stale: ProbeResponse = { question: 'first', overlap: {}, results: [{ ok: false, pipeline: 'x', error: { code: 'LAB_WORKER_TIMEOUT', message: 'STALE' } }] }
+  await act(async () => finish(stale))
+  expect(screen.queryByText('STALE')).not.toBeInTheDocument()
+  const sent = server.called('POST', /probe$/)[1].body as { question: string; configs: Record<string, unknown>[] }
+  expect(sent.question).toBe('second')
+  expect(sent.configs.every(config => !('valid' in config) && !('digest' in config))).toBe(true)
+})
+
+it('opens the text of a result, and says when it is not in the snapshot', async () => {
+  show('/probe')
+  await ask('orders')
+  fireEvent.click(await screen.findByRole('button', { name: /routes\.py/ }))
+  expect(address()).toContain('evidence=1.x9')
+  const rail = (await screen.findByRole('heading', { name: 'Result 2 of lc-vector' })).closest<HTMLElement>('.rail-body')!
+  expect(rail).toHaveTextContent('BuildLens could not find this text in the snapshot.')
+  expect(within(rail).getByRole('region', { name: 'Text of the result' })).toHaveTextContent('def create_order')
+})
+
+it('lists every piece of a file, opens one with its real lines, and counts what is lost', async () => {
+  show(`/indexes?index=${labManifest.index_id}&file=app%2Forders%2Fservice.py`)
+  const pieces = await table('Pieces of the file, in order')
+  expect(within(pieces).getAllByRole('row')).toHaveLength(5)
+  expect(screen.getByText(/1 framework piece could not be placed/)).toBeInTheDocument()
+  expect(screen.getByText('44 sources were left out, so this index cannot find them.')).toBeInTheDocument()
+  fireEvent.click(within(pieces).getByRole('button', { name: '27–40' }))
+  const rail = (await screen.findByRole('heading', { name: 'Piece by the framework' })).closest<HTMLElement>('.rail-body')!
+  expect(rail).toHaveTextContent('line 4')
+  expect(within(rail).getByText('return 1', { exact: false })).toBeInTheDocument()
+})
+
+it('reports what loaders let through, and claims nothing for a loader that crashed', async () => {
+  show('/loaders')
+  fireEvent.click(await screen.findByRole('button', { name: 'Make the folder and compare' }))
+  const findings = await table('Findings for each loader')
+  expect(row(findings, /^LlamaIndex reader/)).toHaveTextContent('notes/token.md')
+  const crashed = row(findings, /^LangChain folder loader/)
+  expect(within(crashed).getAllByText('not measured')).toHaveLength(5)
+  expect(within(crashed).queryByText('No')).not.toBeInTheDocument()
+  expect(screen.getByText('Read from outside the folder')).toBeInTheDocument()
 })

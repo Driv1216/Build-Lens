@@ -1,4 +1,4 @@
-import { request } from './client'
+import { http, segment } from './http'
 
 export type Tier = 'observed' | 'derived' | 'inferred' | 'unknown'
 export type ClassSet = 'S0' | 'S1' | 'S2' | 'S3' | 'S4'
@@ -183,7 +183,7 @@ export type ConformanceResult = {
 }
 export type RuleResults = { run_id: string; freshness_reasons: string[]; verification: string; rule_set_version: number; rule_set_digest: string; result_key: string; results: ConformanceResult[] }
 
-const base = (projectId: string, snapshotId: string) => `/projects/${projectId}/snapshots/${snapshotId}/architecture`
+const base = (projectId: string, snapshotId: string) => `/projects/${segment(projectId)}/snapshots/${segment(snapshotId)}/architecture`
 const query = (values: Record<string, string | number | undefined | null>) => {
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(values)) if (value !== undefined && value !== null && value !== '') params.set(key, String(value))
@@ -191,32 +191,32 @@ const query = (values: Record<string, string | number | undefined | null>) => {
   return text ? `?${text}` : ''
 }
 
-export const getArchitecture = (p: string, s: string, signal?: AbortSignal) => request<ArchitectureStatus>(base(p, s), { signal })
+export const getArchitecture = (p: string, s: string, signal?: AbortSignal) => http.get<ArchitectureStatus>(base(p, s), { signal })
 export const buildArchitecture = (p: string, s: string, signal?: AbortSignal) =>
-  request<ArchitectureStatus>(base(p, s), { method: 'POST', body: '{}', signal })
-export const getOverview = (p: string, s: string, signal?: AbortSignal) => request<Overview>(`${base(p, s)}/overview`, { signal })
+  http.post<ArchitectureStatus>(base(p, s), {}, { signal })
+export const getOverview = (p: string, s: string, signal?: AbortSignal) => http.get<Overview>(`${base(p, s)}/overview`, { signal })
 export const getTree = (p: string, s: string, parent: string | null, signal?: AbortSignal) =>
-  request<Tree>(`${base(p, s)}/tree${query({ parent })}`, { signal })
+  http.get<Tree>(`${base(p, s)}/tree${query({ parent })}`, { signal })
 export const getNode = (p: string, s: string, key: string, signal?: AbortSignal) =>
-  request<NodeDetail>(`${base(p, s)}/node${query({ key })}`, { signal })
+  http.get<NodeDetail>(`${base(p, s)}/node${query({ key })}`, { signal })
 export const getDependencies = (p: string, s: string, node: string, direction: 'out' | 'in', classSet: ClassSet, signal?: AbortSignal) =>
-  request<Dependencies>(`${base(p, s)}/dependencies${query({ node, direction, class_set: classSet })}`, { signal })
+  http.get<Dependencies>(`${base(p, s)}/dependencies${query({ node, direction, class_set: classSet })}`, { signal })
 export const getPath = (p: string, s: string, source: string, target: string, classSet: ClassSet, signal?: AbortSignal) =>
-  request<PathResult>(`${base(p, s)}/path${query({ source, target, class_set: classSet })}`, { signal })
-export const getCycles = (p: string, s: string, signal?: AbortSignal) => request<Cycles>(`${base(p, s)}/cycles${query({ limit: 500 })}`, { signal })
+  http.get<PathResult>(`${base(p, s)}/path${query({ source, target, class_set: classSet })}`, { signal })
+export const getCycles = (p: string, s: string, signal?: AbortSignal) => http.get<Cycles>(`${base(p, s)}/cycles${query({ limit: 500 })}`, { signal })
 export const getMatrix = (p: string, s: string, parent: string, classSet: ClassSet, signal?: AbortSignal) =>
-  request<Matrix>(`${base(p, s)}/matrix${query({ parent, class_set: classSet })}`, { signal })
+  http.get<Matrix>(`${base(p, s)}/matrix${query({ parent, class_set: classSet })}`, { signal })
 export const getNeighbourhood = (p: string, s: string, node: string, classSet: ClassSet, radius: number, signal?: AbortSignal) =>
-  request<Neighbourhood>(`${base(p, s)}/neighbourhood${query({ node, class_set: classSet, radius })}`, { signal })
-export const getDiagnostics = (p: string, s: string, offset: number, signal?: AbortSignal) =>
-  request<DiagnosticPage>(`${base(p, s)}/diagnostics${query({ limit: 200, offset })}`, { signal })
+  http.get<Neighbourhood>(`${base(p, s)}/neighbourhood${query({ node, class_set: classSet, radius })}`, { signal })
+export const getDiagnostics = (p: string, s: string, code: string, offset: number, signal?: AbortSignal) =>
+  http.get<DiagnosticPage>(`${base(p, s)}/diagnostics${query({ code, limit: 200, offset })}`, { signal })
 export const getEvidence = (p: string, s: string, digest: string, signal?: AbortSignal) =>
-  request<Evidence>(`${base(p, s)}/evidence/${encodeURIComponent(digest)}`, { signal })
+  http.get<Evidence>(`${base(p, s)}/evidence/${encodeURIComponent(digest)}`, { signal })
 export const getApiView = (p: string, s: string, outcome: string, offset: number, signal?: AbortSignal) =>
-  request<ApiView>(`${base(p, s)}/api${query({ outcome, offset, limit: 100 })}`, { signal })
+  http.get<ApiView>(`${base(p, s)}/api${query({ outcome, offset, limit: 100 })}`, { signal })
 export const getView = (p: string, s: string, name: ViewName, signal?: AbortSignal) =>
-  request<ViewResult>(`${base(p, s)}/views/${name}`, { signal })
+  http.get<ViewResult>(`${base(p, s)}/views/${name}`, { signal })
 export const getRuleResults = (p: string, s: string, signal?: AbortSignal) =>
-  request<RuleResults>(`${base(p, s)}/rule-results`, { signal })
+  http.get<RuleResults>(`${base(p, s)}/rule-results`, { signal })
 export const declareRules = (p: string, rules: unknown[], signal?: AbortSignal) =>
-  request<IntentRuleSet>(`/projects/${p}/architecture-rules`, { method: 'POST', body: JSON.stringify({ rules }), signal })
+  http.post<IntentRuleSet>(`/projects/${segment(p)}/architecture-rules`, { rules }, { signal })

@@ -6,6 +6,7 @@ const KINDS: Record<string, string> = {
   'snapshot.create': 'Snapshot', 'structure.analyze': 'Structure', 'content.process': 'Content',
   'embeddings.prepare': 'Embeddings', 'catalog.build': 'Catalog', 'architecture.build': 'Architecture',
   'flow.evidence': 'Flow evidence', 'flow.build': 'Flow',
+  'verification.shard': 'Verification check', 'verification.combine': 'Verification result',
 }
 export const jobName = (job: Pick<Job, 'kind'>) => KINDS[job.kind] ?? job.kind
 

@@ -1,4 +1,4 @@
-import { request } from './client'
+import { http, segment } from './http'
 import type { Tier } from './architecture'
 
 // ---- Stage 15: flow evidence (A), the flow model (B) and FlowTraces (C). Read-only except
@@ -142,33 +142,33 @@ export type PinnedTrace = {
   query: Record<string, unknown>
 }
 
-const base = (projectId: string, snapshotId: string) => `/projects/${projectId}/snapshots/${snapshotId}/flow`
+const base = (projectId: string, snapshotId: string) => `/projects/${segment(projectId)}/snapshots/${segment(snapshotId)}/flow`
 
 export const getFlowEvidence = (projectId: string, snapshotId: string, signal?: AbortSignal) =>
-  request<FlowEvidenceStatus>(`${base(projectId, snapshotId)}/evidence`, { signal })
+  http.get<FlowEvidenceStatus>(`${base(projectId, snapshotId)}/evidence`, { signal })
 export const buildFlowEvidence = (projectId: string, snapshotId: string, signal?: AbortSignal) =>
-  request<FlowEvidenceStatus>(`${base(projectId, snapshotId)}/evidence`, { method: 'POST', body: '{}', signal })
+  http.post<FlowEvidenceStatus>(`${base(projectId, snapshotId)}/evidence`, {}, { signal })
 export const getFlow = (projectId: string, snapshotId: string, signal?: AbortSignal) =>
-  request<FlowStatus>(base(projectId, snapshotId), { signal })
+  http.get<FlowStatus>(base(projectId, snapshotId), { signal })
 export const buildFlow = (projectId: string, snapshotId: string, signal?: AbortSignal) =>
-  request<FlowStatus>(base(projectId, snapshotId), { method: 'POST', body: '{}', signal })
+  http.post<FlowStatus>(base(projectId, snapshotId), {}, { signal })
 
 export function listEntries(projectId: string, snapshotId: string, options: { kind?: string; q?: string; mode?: string }, signal?: AbortSignal) {
   const query = new URLSearchParams({ limit: '200' })
   if (options.kind) query.set('kind', options.kind)
   if (options.q) { query.set('q', options.q); query.set('mode', options.mode ?? 'lexical') }
-  return request<EntryPage>(`${base(projectId, snapshotId)}/entries?${query}`, { signal })
+  return http.get<EntryPage>(`${base(projectId, snapshotId)}/entries?${query}`, { signal })
 }
 
 export function getTrace(projectId: string, snapshotId: string, entry: string, direction: 'forward' | 'backward', maxDepth: number, signal?: AbortSignal) {
   const query = new URLSearchParams({ entry, direction, max_depth: String(maxDepth) })
-  return request<FlowTrace>(`${base(projectId, snapshotId)}/trace?${query}`, { signal })
+  return http.get<FlowTrace>(`${base(projectId, snapshotId)}/trace?${query}`, { signal })
 }
 
 export const pinTrace = (projectId: string, snapshotId: string, entry: string, direction: 'forward' | 'backward', maxDepth: number, signal?: AbortSignal) =>
-  request<FlowTrace>(`${base(projectId, snapshotId)}/traces`, { method: 'POST', body: JSON.stringify({ entry, direction, max_depth: maxDepth }), signal })
+  http.post<FlowTrace>(`${base(projectId, snapshotId)}/traces`, { entry, direction, max_depth: maxDepth }, { signal })
 export const getPinned = (projectId: string, snapshotId: string, digest: string, signal?: AbortSignal) =>
-  request<PinnedTrace>(`${base(projectId, snapshotId)}/traces/${digest}`, { signal })
+  http.get<PinnedTrace>(`${base(projectId, snapshotId)}/traces/${digest}`, { signal })
 
 // ---- Milestone E: plan-gated explanations (never evidence; validated against the pinned trace).
 export type ExplanationConfig = {
@@ -211,10 +211,10 @@ export type ExplanationRun = {
 }
 
 export const getExplanationConfig = (projectId: string, snapshotId: string, signal?: AbortSignal) =>
-  request<ExplanationConfig>(`${base(projectId, snapshotId)}/explanations/config`, { signal })
+  http.get<ExplanationConfig>(`${base(projectId, snapshotId)}/explanations/config`, { signal })
 export const planExplanation = (projectId: string, snapshotId: string, traceDigest: string, signal?: AbortSignal) =>
-  request<ExplanationPlan>(`${base(projectId, snapshotId)}/explanations/plan`, { method: 'POST', body: JSON.stringify({ trace_digest: traceDigest }), signal })
+  http.post<ExplanationPlan>(`${base(projectId, snapshotId)}/explanations/plan`, { trace_digest: traceDigest }, { signal })
 export const runExplanation = (projectId: string, snapshotId: string, plan: ExplanationPlan, signal?: AbortSignal) =>
-  request<ExplanationRun>(`${base(projectId, snapshotId)}/explanations`, { method: 'POST', body: JSON.stringify({ plan_id: plan.plan_id, plan_digest: plan.plan_digest, confirm: true }), signal })
+  http.post<ExplanationRun>(`${base(projectId, snapshotId)}/explanations`, { plan_id: plan.plan_id, plan_digest: plan.plan_digest, confirm: true }, { signal })
 export const listExplanations = (projectId: string, snapshotId: string, traceDigest: string, signal?: AbortSignal) =>
-  request<{ items: ExplanationRun[]; total: number }>(`${base(projectId, snapshotId)}/explanations?trace_digest=${traceDigest}`, { signal })
+  http.get<{ items: ExplanationRun[]; total: number }>(`${base(projectId, snapshotId)}/explanations?trace_digest=${traceDigest}`, { signal })

@@ -1,6 +1,0 @@
-@layer legacy {
-  .investigation-workspace { display: grid; gap: var(--s4); min-width: 0; }
-  .investigation-workspace > * { min-width: 0; }
-  .investigation-workspace pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 32rem; }
-  .investigation-hypothesis { border-top: 1px solid var(--line); padding: var(--s4) 0; }
-}

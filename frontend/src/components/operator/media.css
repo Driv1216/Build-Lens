@@ -1,0 +1,15 @@
+@layer page {
+  .media img { display: block; width: 100%; height: auto; }
+  .media details { padding: var(--s3) 0; border-top: 1px solid var(--line); }
+  .media-page { position: relative; }
+  .media-page svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .media-page rect { stroke: var(--data-2); stroke-width: 3; fill: color-mix(in srgb, var(--data-2) 15%, transparent); vector-effect: non-scaling-stroke; }
+  .media-ref { border-top: 1px solid var(--line); padding: var(--s3) 0; }
+  .media-regions { max-height: 19rem; overflow: auto; }
+  .media-regions button { width: 100%; justify-content: start; text-align: left; border-color: transparent; border-bottom-color: var(--line); border-radius: 0; }
+  .media-pair { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: start; gap: var(--s3); }
+  .media-props { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: var(--s3); }
+  .media-props div { padding-top: var(--s2); border-top: 1px solid var(--line); color: var(--muted); }
+  .media-props strong { display: block; color: var(--text); }
+  @media (max-width: 799px) { .media-pair { grid-auto-flow: row; } }
+}

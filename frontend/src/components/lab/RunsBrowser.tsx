@@ -1,174 +1,52 @@
-import { createColumnHelper, flexRender, getCoreRowModel, getSortedRowModel, useReactTable, type SortingState } from '@tanstack/react-table'
-import { useEffect, useMemo, useState } from 'react'
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { getRunCase, getRunFile, listRunCases, listRuns, type LabStep, type RunListing, type Scores } from '../../api/lab'
-import { TierBadge, Waterfall } from './visuals'
+import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router'
+import { getRunFile, listRuns, type LoaderReport, type RunListing, type Scores } from '../../api/lab'
+import { AsyncView, DataTable, Panel, SelectField } from '../../ui'
+import { useAddress } from '../evidence/useExhibit'
+import { visible } from '../evidence/visible'
+import { labKey } from './labKeys'
+import { LoaderFindings } from './LoaderFindings'
+import { ScoresView } from './ScoresView'
+import { useLabLink } from './useLabLink'
 
-type Row = { pipeline: string; [metric: string]: number | string | null }
-const helper = createColumnHelper<Row>()
+const SHOWN = 20_000
+const FILES: Record<string, string> = {
+  'scores.json': 'Scores', 'summary.md': 'Written summary', 'manifest.json': 'Settings of the run', 'parity.json': 'Comparison with earlier results',
+  'loader-diff.json': 'Loader safety', 'engineering.json': 'Packages and start-up time', 'ld2.json': 'Loader comparison', 'stores.json': 'Vector store comparison',
+}
+const PREFERRED = ['scores.json', 'loader-diff.json']
 
 export function RunsBrowser() {
-  const [runs, setRuns] = useState<RunListing[]>([])
-  const [runId, setRunId] = useState('')
-  const [scores, setScores] = useState<Scores | null>(null)
-  const [other, setOther] = useState<Record<string, unknown> | null>(null)
-  const [subset, setSubset] = useState<'matched' | 'all'>('matched')
-  const [metric, setMetric] = useState('span:context_coverage')
-  const [sorting, setSorting] = useState<SortingState>([])
-  const [cases, setCases] = useState<string[]>([])
-  const [caseName, setCaseName] = useState('')
-  const [record, setRecord] = useState<Record<string, unknown> | null>(null)
+  const [params] = useAddress()
+  const link = useLabLink()
+  const id = params.get('run') ?? ''
+  const list = useQuery({ queryKey: labKey('runs'), queryFn: ({ signal }) => listRuns(signal) })
+  const run = list.data?.runs.find(item => item.run_id === id)
+  return <>
+    {id && list.data ? <Panel title={id} className="lab-record-panel" actions={<Link to={link('runs')}>All runs</Link>}>{run ? <Run key={id} run={run} /> : <p>This run is not stored on this machine.</p>}</Panel> : null}
+    <Panel title="Stored runs"><p className="muted">Benchmarks are run from a terminal. This page only reads what they stored.</p>
+      <AsyncView query={list} loading="Loading the runs…" errorTitle="The runs could not be read.">{({ runs }) => <DataTable caption="Stored benchmark runs" empty="No benchmark has been run on this machine." rows={runs} rowKey={item => item.run_id} selectedKey={id || undefined} columns={[
+        { id: 'run', header: 'Run', cell: item => <Link to={link('runs', { run: item.run_id })}>{item.run_id}</Link>, sortValue: item => item.run_id },
+        { id: 'files', header: 'What it stored', cell: item => item.files.map(name => FILES[name] ?? name).join(', ') || 'Nothing that can be shown' },
+      ]} />}</AsyncView></Panel>
+  </>
+}
 
-  useEffect(() => {
-    const controller = new AbortController()
-    listRuns(controller.signal).then((value) => !controller.signal.aborted && setRuns(value.runs)).catch(() => undefined)
-    return () => controller.abort()
-  }, [])
+function Run({ run }: { run: RunListing }) {
+  const [params, change] = useAddress()
+  const wanted = params.get('file')
+  const file = wanted && run.files.includes(wanted) ? wanted : PREFERRED.find(name => run.files.includes(name)) ?? run.files[0]
+  const content = useQuery({ queryKey: labKey('runs', run.run_id, file ?? ''), queryFn: ({ signal }) => getRunFile(run.run_id, file!, signal), enabled: Boolean(file) })
+  if (!file) return <p>The run stored nothing that can be shown here.</p>
+  return <>
+    {run.files.length > 1 ? <SelectField label="Show" className="lab-picker" value={file} onChange={event => change({ file: event.target.value })}>{run.files.map(name => <option key={name} value={name}>{FILES[name] ?? name}</option>)}</SelectField> : null}
+    <AsyncView query={content} loading="Loading the record…" errorTitle="The record could not be read.">{value => file === 'scores.json' ? <ScoresView run={run.run_id} scores={value as Scores} />
+      : file === 'loader-diff.json' ? <LoaderFindings report={value as LoaderReport} /> : <Record name={file} value={value} />}</AsyncView>
+  </>
+}
 
-  useEffect(() => {
-    if (!runId) return
-    const controller = new AbortController()
-    const run = runs.find((r) => r.run_id === runId)
-    setScores(null)
-    setOther(null)
-    setRecord(null)
-    if (run?.files.includes('scores.json')) {
-      getRunFile<Scores>(runId, 'scores.json', controller.signal).then((v) => !controller.signal.aborted && setScores(v)).catch(() => undefined)
-      listRunCases(runId, controller.signal).then((v) => !controller.signal.aborted && setCases(v.cases)).catch(() => undefined)
-    } else if (run?.files[0]) {
-      getRunFile<Record<string, unknown>>(runId, run.files[0], controller.signal).then((v) => !controller.signal.aborted && setOther(v)).catch(() => undefined)
-    }
-    return () => controller.abort()
-  }, [runId, runs])
-
-  useEffect(() => {
-    if (!runId || !caseName) return
-    const controller = new AbortController()
-    getRunCase(runId, caseName, controller.signal).then((v) => !controller.signal.aborted && setRecord(v)).catch(() => undefined)
-    return () => controller.abort()
-  }, [runId, caseName])
-
-  const means = useMemo(() => {
-    if (!scores) return {}
-    const matched = (scores.summary as Scores['summary'] & { matched?: { means: Scores['summary']['means'] } }).matched
-    return subset === 'matched' ? matched?.means ?? {} : scores.summary.means
-  }, [scores, subset])
-  const shown = useMemo(() => {
-    const keys = new Set<string>()
-    Object.values(means).forEach((m) => Object.keys(m).forEach((k) => keys.add(k)))
-    return [...keys].sort().filter((m) => /MRR@32|recall@5|precision@5|evidence_coverage@5|context_coverage$|context_kib|coverage_per_kib|derived_recall@5/.test(m))
-  }, [means])
-  // Stable references: react-table resets internal state when data/columns change identity.
-  const rows: Row[] = useMemo(
-    () =>
-      Object.entries(means).map(([pipeline, values]) => ({
-        pipeline,
-        ...Object.fromEntries(shown.map((m) => [m, values[m]?.mean ?? null])),
-        p50: scores?.summary.latency[pipeline]?.p50_ms ?? null,
-      })),
-    [means, shown, scores],
-  )
-  const columns = useMemo(
-    () => [
-      helper.accessor('pipeline', { header: 'Pipeline' }),
-      ...shown.map((m) => helper.accessor((row) => row[m], { id: m, header: m, cell: (info) => (typeof info.getValue() === 'number' ? (info.getValue() as number).toFixed(4) : '—') })),
-      helper.accessor((row) => row.p50, { id: 'p50', header: 'p50 ms', cell: (info) => String(info.getValue() ?? '—') }),
-    ],
-    [shown],
-  )
-  const table = useReactTable({ data: rows, columns, state: { sorting }, onSortingChange: setSorting, getCoreRowModel: getCoreRowModel(), getSortedRowModel: getSortedRowModel() })
-  const chart = rows.map((row) => ({ pipeline: row.pipeline, value: typeof row[metric] === 'number' ? row[metric] : 0 }))
-
-  return (
-    <section className="card lab-section">
-      <h2>Benchmark runs</h2>
-      <label>
-        Run
-        <select aria-label="Run" value={runId} onChange={(event) => setRunId(event.target.value)}>
-          <option value="">Select a run</option>
-          {runs.map((run) => <option key={run.run_id} value={run.run_id}>{run.run_id}</option>)}
-        </select>
-      </label>
-      {other && <pre aria-label="Run artifact">{JSON.stringify(other, null, 2).slice(0, 20000)}</pre>}
-      {scores && (
-        <>
-          <p className="note">
-            Dataset <code>{scores.dataset.id}</code> ({scores.dataset.review_status}) · status {scores.status} · {JSON.stringify(scores.counts)}
-          </p>
-          <div className="tier-legend">
-            {Object.entries(scores.tiers).map(([tier, note]) => (
-              <span key={tier} title={note}><TierBadge tier={tier} /></span>
-            ))}
-          </div>
-          <label className="inline">
-            <input type="checkbox" aria-label="Matched subset" checked={subset === 'matched'} onChange={(event) => setSubset(event.target.checked ? 'matched' : 'all')} />
-            Matched subset (cases every pipeline could fully see)
-          </label>
-          <div className="inventory-scroll">
-            <table>
-              <thead>
-                {table.getHeaderGroups().map((group) => (
-                  <tr key={group.id}>
-                    {group.headers.map((header) => (
-                      <th key={header.id} onClick={header.column.getToggleSortingHandler()} className="sortable">
-                        {flexRender(header.column.columnDef.header, header.getContext())}
-                      </th>
-                    ))}
-                  </tr>
-                ))}
-              </thead>
-              <tbody>
-                {table.getRowModel().rows.map((row) => (
-                  <tr key={row.id}>{row.getVisibleCells().map((cell) => <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}</tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <label>
-            Chart metric
-            <select aria-label="Chart metric" value={metric} onChange={(event) => setMetric(event.target.value)}>
-              {shown.map((m) => <option key={m} value={m}>{m}</option>)}
-            </select>
-          </label>
-          <div className="chart">
-            <ResponsiveContainer width="100%" height={Math.max(220, rows.length * 22)}>
-              <BarChart data={chart} layout="vertical" margin={{ left: 160 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--line)" />
-                <XAxis type="number" stroke="var(--muted)" />
-                <YAxis type="category" dataKey="pipeline" stroke="var(--muted)" width={200} />
-                <Tooltip />
-                <Bar dataKey="value" fill="var(--data-1)" />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-          {scores.comparisons.length > 0 && (
-            <details>
-              <summary>Paired comparisons vs baseline (descriptive)</summary>
-              <table>
-                <thead><tr><th>Candidate</th><th>Metric</th><th>n</th><th>mean Δ</th><th>W/L/T</th><th>bootstrap 95%</th></tr></thead>
-                <tbody>
-                  {scores.comparisons.map((c) => (
-                    <tr key={c.candidate + c.metric}><td>{c.candidate}</td><td>{c.metric}</td><td>{c.n}</td><td>{c.mean_delta.toFixed(4)}</td><td>{c.wins}/{c.losses}/{c.ties}</td><td>{c.bootstrap_95.join(' … ')}</td></tr>
-                  ))}
-                </tbody>
-              </table>
-            </details>
-          )}
-          <label>
-            Case drill-down
-            <select aria-label="Case record" value={caseName} onChange={(event) => setCaseName(event.target.value)}>
-              <option value="">Select a case</option>
-              {cases.map((name) => <option key={name} value={name}>{name}</option>)}
-            </select>
-          </label>
-          {record && (
-            <div>
-              <Waterfall steps={(record.steps as LabStep[]) ?? []} />
-              <pre>{JSON.stringify({ tiers: record.tiers, verification: record.verification, embedding: record.embedding, timings_ms: record.timings_ms, targets_available: record.targets_available }, null, 2)}</pre>
-            </div>
-          )}
-        </>
-      )}
-    </section>
-  )
+function Record({ name, value }: { name: string; value: unknown }) {
+  const text = typeof value === 'object' && value !== null && 'markdown' in value ? String(value.markdown) : JSON.stringify(value, null, 2)
+  return <><p className="muted">Shown as it was stored{text.length > SHOWN ? `. These are the first ${SHOWN.toLocaleString()} of ${text.length.toLocaleString()} characters` : ''}.</p>
+    <pre className="lab-record lab-tall" tabIndex={0} role="region" aria-label={FILES[name] ?? name}>{visible(text.slice(0, SHOWN))}</pre></>
 }

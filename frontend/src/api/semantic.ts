@@ -1,4 +1,4 @@
-import { request } from './client'
+import { http, segment } from './http'
 
 export type CatalogRun = {
   run_id: string
@@ -100,20 +100,18 @@ export type EntityFilters = {
   q?: string
 }
 
-const base = (projectId: string, snapshotId: string) => `/projects/${projectId}/snapshots/${snapshotId}/semantic`
+const base = (projectId: string, snapshotId: string) => `/projects/${segment(projectId)}/snapshots/${segment(snapshotId)}/semantic`
 
 export const getCatalog = (projectId: string, snapshotId: string, signal?: AbortSignal) =>
-  request<CatalogStatus>(`${base(projectId, snapshotId)}/catalog`, { signal })
+  http.get<CatalogStatus>(`${base(projectId, snapshotId)}/catalog`, { signal })
 export const buildCatalog = (projectId: string, snapshotId: string, signal?: AbortSignal) =>
-  request<CatalogStatus>(`${base(projectId, snapshotId)}/catalog`, { method: 'POST', body: '{}', signal })
+  http.post<CatalogStatus>(`${base(projectId, snapshotId)}/catalog`, {}, { signal })
 
 export function listEntities(projectId: string, snapshotId: string, filters: EntityFilters, offset: number, signal?: AbortSignal) {
-  const query = new URLSearchParams({ limit: '200', offset: String(offset) })
-  for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value)
-  return request<EntityPage>(`${base(projectId, snapshotId)}/entities?${query}`, { signal })
+  return http.get<EntityPage>(`${base(projectId, snapshotId)}/entities`, { signal, query: { limit: 200, offset, ...filters } })
 }
 export const getEntity = (projectId: string, snapshotId: string, key: string, signal?: AbortSignal) =>
-  request<EntityDetail>(`${base(projectId, snapshotId)}/entities/${encodeURIComponent(key)}`, { signal })
+  http.get<EntityDetail>(`${base(projectId, snapshotId)}/entities/${segment(key)}`, { signal })
 
 // ---- Stage 13 Milestone C: plan-authorised generation (no request is sent without a plan).
 export type GenerationConfig = {
@@ -217,20 +215,12 @@ export type Entry = {
 }
 
 export const getGenerationConfig = (signal?: AbortSignal) =>
-  request<GenerationConfig>('/semantic-generation', { signal })
+  http.get<GenerationConfig>('/semantic-generation', { signal })
 export const getEntry = (projectId: string, snapshotId: string, key: string, signal?: AbortSignal) =>
-  request<Entry>(`${base(projectId, snapshotId)}/entities/${encodeURIComponent(key)}/interpretation`, { signal })
+  http.get<Entry>(`${base(projectId, snapshotId)}/entities/${segment(key)}/interpretation`, { signal })
 export const getEntryHistory = (projectId: string, snapshotId: string, key: string, signal?: AbortSignal) =>
-  request<{ entity_key: string; items: Entry[] }>(`${base(projectId, snapshotId)}/entities/${encodeURIComponent(key)}/history`, { signal })
+  http.get<{ entity_key: string; items: Entry[] }>(`${base(projectId, snapshotId)}/entities/${segment(key)}/history`, { signal })
 export const createPlan = (projectId: string, snapshotId: string, entityKeys: string[], signal?: AbortSignal) =>
-  request<GenerationPlan>(`${base(projectId, snapshotId)}/generation/plan`, {
-    method: 'POST',
-    body: JSON.stringify({ entity_keys: entityKeys }),
-    signal,
-  })
+  http.post<GenerationPlan>(`${base(projectId, snapshotId)}/generation/plan`, { entity_keys: entityKeys }, { signal })
 export const executePlan = (projectId: string, snapshotId: string, plan: GenerationPlan, signal?: AbortSignal) =>
-  request<GenerationRun>(`${base(projectId, snapshotId)}/generation`, {
-    method: 'POST',
-    body: JSON.stringify({ plan_id: plan.plan_id, plan_digest: plan.plan_digest, confirm: true }),
-    signal,
-  })
+  http.post<GenerationRun>(`${base(projectId, snapshotId)}/generation`, { plan_id: plan.plan_id, plan_digest: plan.plan_digest, confirm: true }, { signal })

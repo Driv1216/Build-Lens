@@ -84,7 +84,7 @@ describe('readiness', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Take a snapshot' }))
     await userEvent.click(await screen.findByRole('link', { name: 'Open flows' }))
     expect(await heading('Flows')).toBeInTheDocument()
-    await userEvent.click(await screen.findByRole('button', { name: 'POST /api/orders' }))
+    await userEvent.click(await screen.findByRole('button', { name: /POST \/api\/orders/ }))
     await waitFor(() => expect(server.called('GET', /flow\/trace$/)[0].query.get('entry')).toBe(ENTRY))
     expect(new URL(address(), 'http://x').searchParams.get('entry')).toBe(ENTRY)
   })

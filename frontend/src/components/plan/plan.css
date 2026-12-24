@@ -1,0 +1,19 @@
+@layer page {
+  .plan-intent { max-width: 56rem; }
+  .plan-intent legend { font: var(--type-section); }
+  .plan-pair { display: grid; gap: var(--s3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+  .plan-requirement { display: grid; gap: var(--s2) var(--s3); grid-template-columns: minmax(0, 1fr) 9rem auto auto; align-items: end; }
+  @media (max-width: 799px) { .plan-requirement { grid-template-columns: minmax(0, 1fr) auto; padding-bottom: var(--s3); border-bottom: 1px solid var(--line); } .plan-requirement > .field:first-child { grid-column: 1 / -1; } }
+  .plan-row { display: grid; gap: var(--s1); padding: var(--s3) 0; border-bottom: 1px solid var(--line); min-width: 0; }
+  .plan-row > * { min-width: 0; }
+  .plan-strategy { display: grid; gap: var(--s3); padding: var(--s3) 0; min-width: 0; }
+  .plan-strategy > * { min-width: 0; }
+  .plan-strategy + .plan-strategy { border-top: 1px solid var(--line); }
+  .plan-strategy h3 { font: var(--type-section); }
+  .plan-strategy h4 { font: var(--type-meta); color: var(--muted); }
+  .plan-strategy > p { max-width: 80ch; }
+  .plan-tasks { display: grid; gap: var(--s3); padding-left: 1.5rem; }
+  .plan-tasks > li > * + * { margin-top: var(--s1); }
+  .plan-tools { padding-left: 1.5rem; }
+  .plan-record { max-height: 24rem; overflow: auto; padding: var(--s2); background: var(--sunken); font: var(--type-code); white-space: pre; }
+}

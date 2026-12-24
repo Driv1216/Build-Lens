@@ -131,6 +131,6 @@ export const integrations = {
   reconcile: (s: OperatorSession, id: string, revision: number) =>
     operatorRequest<Attempt>(s, 'external/attempts/' + segment(id) + '/reconcile', {
       body: { request_id: requestId(), expected_revision: revision } }),
-  audit: (s: OperatorSession, cursor?: string | null) =>
-    operatorRequest<Page<AuditEvent>>(s, 'external/audit', { query: pageQuery(cursor) }),
+  audit: (s: OperatorSession, cursor?: string | null, signal?: AbortSignal) =>
+    operatorRequest<Page<AuditEvent>>(s, 'external/audit', { signal, query: pageQuery(cursor) }),
 }

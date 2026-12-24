@@ -20,6 +20,9 @@ export const keys = {
   plans: (project: Id) => ['project', project, 'plans'] as const,
   entities: (project: Id, snapshot: Id, filters: Record<string, string | undefined>) =>
     ['project', project, 'entities', snapshot, filters] as const,
+  /** Results read from analysis runs. Below `entities`, so every finished stage refreshes them. */
+  analysis: (project: Id, snapshot: Id, ...rest: readonly unknown[]) =>
+    ['project', project, 'entities', snapshot, 'analysis', ...rest] as const,
   jobs: (project: Id) => ['project', project, 'jobs'] as const,
   workers: ['workers'] as const,
   /** Mutations: `useMutationState` finds a running stage after navigation. */

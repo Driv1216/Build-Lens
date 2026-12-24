@@ -1,8 +1,10 @@
-import { useCallback, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import type { OperatorSession } from '../../api/build'
 import {
   integrations, PROVIDERS, type Attempt, type Catalog, type Connection, type Preview, type Provider,
 } from '../../api/integrations'
+import { ApprovalSheet } from '../../ui'
+import { Raw } from '../operator/parts'
 import type { Json } from '../../api/operator'
 import { AuditLog, Badge, OperatorError, OperatorWorkspace } from '../operator/OperatorWorkspace'
 import { shortDigest, useAction, useOperatorLoad } from '../operator/hooks'
@@ -11,14 +13,16 @@ import { shortDigest, useAction, useOperatorLoad } from '../operator/hooks'
 export default function IntegrationsPage() {
   return <OperatorWorkspace title="Integrations"
     intro={<>Governed, project-scoped connections to GitHub, GitHub Actions, Jira, Confluence, Grafana Cloud (read-only) and Google Cloud (read-only). Grants, catalog trust and CI approvals are terminal-only; this browser can preview and approve exact digests only.</>}>
-    {(session, expire) => <Workspace session={session} onExpired={expire} />}
+    {session => <Workspace session={session} />}
   </OperatorWorkspace>
 }
 
-function Workspace({ session, onExpired }: { session: OperatorSession; onExpired: () => void }) {
-  const status = useOperatorLoad(useCallback((signal: AbortSignal) => integrations.status(session, signal), [session]), onExpired)
-  const [selected, setSelected] = useState<Connection | null>(null)
-  const auditLoad = useCallback((cursor: string | null) => integrations.audit(session, cursor), [session])
+function Workspace({ session }: { session: OperatorSession }) {
+  const status = useOperatorLoad(['integrations', 'status'], (signal: AbortSignal) => integrations.status(session, signal))
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const list = useConnections(session, Boolean(status.data?.connections_enabled))
+  const selected = list.data?.items.find(item => item.id === selectedId) ?? null
+  const auditLoad = (cursor: string | null, signal: AbortSignal) => integrations.audit(session, cursor, signal)
   if (status.loading) return <p role="status">Loading integration status…</p>
   if (status.error) return <OperatorError error={status.error} />
   const s = status.data
@@ -36,21 +40,24 @@ function Workspace({ session, onExpired }: { session: OperatorSession; onExpired
       <p className="note">Permits minted {s.permits.minted} · redeemed {s.permits.redeemed} · refused {s.permits.refused}. Operator trust: <code>{s.operator_trust}</code>.</p>
     </section>
     {s.connections_enabled ? <>
-      <Connections session={session} onExpired={onExpired} selected={selected} onSelect={setSelected} />
-      {selected ? <CatalogPanel key={selected.id} session={session} connection={selected} onExpired={onExpired} /> : null}
-      <PreviewPanel session={session} onExpired={onExpired} connection={selected} />
-      <Attempts session={session} onExpired={onExpired} />
-      <CIProfiles session={session} onExpired={onExpired} />
-    </> : <p role="status" className="g-callout g-muted">External connections are disabled (<code>external_connections_enabled</code> is off). Recovery reads are available from the terminal.</p>}
-    <AuditLog onExpired={onExpired} load={auditLoad} />
+      <Connections session={session} list={list} selected={selected} onSelect={item => setSelectedId(item?.id ?? null)} />
+      {selected ? <CatalogPanel key={selected.id} session={session} connection={selected} /> : null}
+      <PreviewPanel key={selected?.id + String(selected?.revision)} session={session} connection={selected} />
+      <Attempts session={session} />
+      <CIProfiles session={session} />
+    </> : <p role="status" className="g-callout g-muted">External connections are disabled (<code>BUILDLENS_EXTERNAL_CONNECTIONS_ENABLED</code> is off). Recovery reads are available from the terminal.</p>}
+    <AuditLog area="integrations" load={auditLoad} />
   </>
 }
 
-function Connections({ session, onExpired, selected, onSelect }: {
-  session: OperatorSession; onExpired: () => void; selected: Connection | null; onSelect: (c: Connection | null) => void
+function useConnections(session: OperatorSession, enabled: boolean) {
+  return useOperatorLoad(['integrations', 'connections'], signal => integrations.connections(session, null, signal), enabled)
+}
+
+function Connections({ session, list, selected, onSelect }: {
+  session: OperatorSession; list: ReturnType<typeof useConnections>; selected: Connection | null; onSelect: (c: Connection | null) => void
 }) {
-  const list = useOperatorLoad(useCallback((signal: AbortSignal) => integrations.connections(session, null, signal), [session]), onExpired)
-  const action = useAction(onExpired)
+  const action = useAction('integrations')
   const [provider, setProvider] = useState<Provider>('github')
   const [origin, setOrigin] = useState('')
   const [resource, setResource] = useState('')
@@ -65,17 +72,17 @@ function Connections({ session, onExpired, selected, onSelect }: {
       provider, origin: origin.trim(), resource: resource.trim(), tenant: tenant.trim(),
       scopes: scopes.split(/[\s,]+/).filter(Boolean),
     }))
-    if (done) { setResult('Connection created.'); list.reload() }
+    if (done) { setResult('Connection created.') }
   }
 
   async function revoke(item: Connection) {
     const done = await action.run(() => integrations.revoke(session, item.id, item.revision))
-    if (done) { setResult(`Connection ${item.id} revoked (remote revocation: ${done.remote_revocation}).`); list.reload(); if (selected?.id === item.id) onSelect(null) }
+    if (done) { setResult(`Connection ${item.id} revoked (remote revocation: ${done.remote_revocation}).`); if (selected?.id === item.id) onSelect(null) }
   }
 
   async function discover(item: Connection) {
     const done = await action.run(() => integrations.discover(session, item.id, item.revision))
-    if (done) { setResult('Catalog discovery recorded. New or changed entries are quarantined until a terminal review.'); onSelect({ ...item }) }
+    if (done) { setResult('Catalog discovery recorded. New or changed entries are quarantined until a terminal review.'); onSelect(item) }
   }
 
   const items = list.data?.items ?? []
@@ -110,16 +117,16 @@ function Connections({ session, onExpired, selected, onSelect }: {
         <label>Resource<input value={resource} onChange={event => setResource(event.target.value)} required maxLength={200} /></label>
         <label>Tenant<input value={tenant} onChange={event => setTenant(event.target.value)} required maxLength={200} /></label>
         <label>Scopes<input value={scopes} onChange={event => setScopes(event.target.value)} placeholder="space or comma separated" /></label>
-        <button disabled={action.busy}>Request connection</button>
+        <button disabled={action.busy}>Show terminal command</button>
       </form>
       <p className="note">Credentials are never entered in the browser. Store them with <code>buildlens integrations store-secret</code> and connect from the terminal.</p>
     </details>
   </section>
 }
 
-function CatalogPanel({ session, connection, onExpired }: { session: OperatorSession; connection: Connection; onExpired: () => void }) {
-  const catalog = useOperatorLoad<Catalog>(useCallback(() => integrations.catalog(session, connection.id), [session, connection.id]), onExpired)
-  const action = useAction(onExpired)
+function CatalogPanel({ session, connection }: { session: OperatorSession; connection: Connection }) {
+  const catalog = useOperatorLoad<Catalog>(['integrations', 'catalog', connection.id], () => integrations.catalog(session, connection.id))
+  const action = useAction('integrations')
   const entries = catalog.data?.entries ?? []
 
   async function decide(decision: 'approved' | 'rejected') {
@@ -142,19 +149,20 @@ function CatalogPanel({ session, connection, onExpired }: { session: OperatorSes
         <td><code title={item.entry_digest}>{shortDigest(item.entry_digest)}</code></td></tr>)}</tbody>
     </table></div> : null}
     {entries.some(item => item.review_status === 'quarantined') ? <div className="g-actions">
-      <button type="button" disabled={action.busy} onClick={() => void decide('approved')}>Request approval of quarantined entries</button>
-      <button type="button" disabled={action.busy} onClick={() => void decide('rejected')}>Request rejection</button>
+      <button type="button" disabled={action.busy} onClick={() => void decide('approved')}>Show terminal command for approval</button>
+      <button type="button" disabled={action.busy} onClick={() => void decide('rejected')}>Show terminal command for rejection</button>
     </div> : null}
     <OperatorError error={action.error} cli={`buildlens integrations review-catalog ${session.project} ${connection.id} request.json --confirm-digest {digest}`} />
   </section>
 }
 
-function PreviewPanel({ session, onExpired, connection }: { session: OperatorSession; onExpired: () => void; connection: Connection | null }) {
-  const profiles = useOperatorLoad(useCallback((signal: AbortSignal) => integrations.profiles(session, signal), [session]), onExpired)
-  const action = useAction(onExpired)
+function PreviewPanel({ session, connection }: { session: OperatorSession; connection: Connection | null }) {
+  const profiles = useOperatorLoad(['integrations', 'profiles'], (signal: AbortSignal) => integrations.profiles(session, signal))
+  const action = useAction('integrations')
   const [operation, setOperation] = useState('')
   const [args, setArgs] = useState('{}')
   const [preview, setPreview] = useState<Preview | null>(null)
+  const [reviewing, setReviewing] = useState(false)
   const [approval, setApproval] = useState<Json | null>(null)
   const [parseError, setParseError] = useState('')
   const operations = profiles.data?.find(item => item.provider === connection?.provider)?.operations ?? []
@@ -179,12 +187,15 @@ function PreviewPanel({ session, onExpired, connection }: { session: OperatorSes
   async function approve() {
     if (!preview) return
     const result = await action.run(() => integrations.approve(session, preview.id, preview.digest))
+    setReviewing(false)
+    setPreview(null)
     if (result) setApproval(result as Json)
   }
 
   return <section className="card" aria-labelledby="int-preview">
     <h2 id="int-preview">Previews and approvals</h2>
-    {!connection ? <p>Select a connection to preview an operation.</p> : <form className="g-form" onSubmit={create}>
+    <OperatorError error={profiles.error} />
+    {!connection ? <p>Select a connection to preview an operation.</p> : <form className="g-form" onChange={() => setPreview(null)} onSubmit={create}>
       <label>Operation<select value={operation} required onChange={event => setOperation(event.target.value)}>
         <option value="">Choose…</option>
         {operations.map(item => <option key={item.name} value={item.name}>{item.name} ({item.effect})</option>)}</select></label>
@@ -199,8 +210,14 @@ function PreviewPanel({ session, onExpired, connection }: { session: OperatorSes
       <p>Preview digest <code className="g-digest">{preview.digest}</code> · expires {new Date(preview.expires_at).toLocaleString()}</p>
       {preview.side_effects.length ? <p>Side effects: {preview.side_effects.join(', ')}</p> : null}
       <details><summary>Exact payload and disclosure</summary><pre className="g-pre">{JSON.stringify({ payload: preview.payload, disclosure: preview.disclosure }, null, 2)}</pre></details>
-      {preview.state === 'open' ? <button type="button" disabled={action.busy} onClick={() => void approve()}>Approve this exact digest</button> : null}
+      {preview.state === 'open' ? <button type="button" disabled={action.busy} onClick={() => setReviewing(true)}>Review this operation</button> : null}
     </div> : null}
+    <ApprovalSheet request={reviewing && preview ? {
+      title: 'Approve this operation', digest: preview.digest, effect: <p>Allows one {preview.operation} request to {preview.provider}.</p>,
+      scope: [{ label: 'Target', value: preview.target }, { label: 'Maximum effect', value: preview.max_effect },
+        { label: 'Request', value: <Raw label="Payload and disclosure" value={preview} /> }],
+      notProven: ['That delivery will succeed. Reconcile uncertain attempts before trying again.'],
+    } : null} busy={action.busy} onClose={() => setReviewing(false)} onApprove={() => void approve()} />
     {approval ? <div role="status" className="g-detail"><p>Approval recorded.</p><AttemptSummary value={approval} /></div> : null}
   </section>
 }
@@ -216,14 +233,14 @@ function AttemptState({ state }: { state: string }) {
   return <Badge tone={state === 'succeeded' ? 'ok' : ['admitted', 'dispatching'].includes(state) ? 'warn' : 'muted'}>{state}</Badge>
 }
 
-function Attempts({ session, onExpired }: { session: OperatorSession; onExpired: () => void }) {
-  const list = useOperatorLoad(useCallback(() => integrations.attempts(session), [session]), onExpired)
-  const action = useAction(onExpired)
+function Attempts({ session }: { session: OperatorSession }) {
+  const list = useOperatorLoad(['integrations', 'attempts'], () => integrations.attempts(session))
+  const action = useAction('integrations')
   const [message, setMessage] = useState('')
 
   async function reconcile(item: Attempt) {
     const result = await action.run(() => integrations.reconcile(session, item.id, item.revision))
-    if (result) { setMessage(`Attempt ${result.id}: ${result.state}, reconciliation ${result.reconciliation}.`); list.reload() }
+    if (result) { setMessage(`Attempt ${result.id}: ${result.state}, reconciliation ${result.reconciliation}.`) }
   }
 
   const items = list.data?.items ?? []
@@ -247,9 +264,9 @@ function Attempts({ session, onExpired }: { session: OperatorSession; onExpired:
   </section>
 }
 
-function CIProfiles({ session, onExpired }: { session: OperatorSession; onExpired: () => void }) {
-  const list = useOperatorLoad(useCallback(() => integrations.ciProfiles(session), [session]), onExpired)
-  const action = useAction(onExpired)
+function CIProfiles({ session }: { session: OperatorSession }) {
+  const list = useOperatorLoad(['integrations', 'ciProfiles'], () => integrations.ciProfiles(session))
+  const action = useAction('integrations')
   const [cli, setCli] = useState('')
   const items = list.data?.items ?? []
   return <section className="card" aria-labelledby="int-ci">
@@ -267,7 +284,7 @@ function CIProfiles({ session, onExpired }: { session: OperatorSession; onExpire
         <Badge tone={item.downstream_reviewed ? 'ok' : 'warn'}>downstream {item.downstream_reviewed ? 'reviewed' : 'unreviewed'}</Badge>
       </div>
       {item.review_status === 'proposed' ? <button type="button" disabled={action.busy}
-        onClick={() => { setCli(`buildlens integrations ci-approve ${session.project} ${item.id} ${item.digest} ${item.revision} --request-id {request}`); void action.run(() => integrations.approveCiProfile(session, item.id, item.digest, item.revision)) }}>Request approval</button> : null}
+        onClick={() => { setCli(`buildlens integrations ci-approve ${session.project} ${item.id} ${item.digest} ${item.revision} --request-id {request}`); void action.run(() => integrations.approveCiProfile(session, item.id, item.digest, item.revision)) }}>Show terminal command for approval</button> : null}
     </li>)}</ul> : null}
     <OperatorError error={action.error} cli={cli} />
   </section>

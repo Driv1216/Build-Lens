@@ -1,188 +1,90 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
-import { getFlow, getPinned, getTrace, listEntries, pinTrace, type EntryPage, type FlowStatus, type PinnedTrace } from '../../api/flow'
-import { latestSnapshot } from '../../api/snapshots'
-import { usePageParams } from '../../project/context'
-import { pageHref } from '../../routes'
+import { getFlow, listEntries, type EntryKind, type FlowEntry } from '../../api/flow'
+import { keys } from '../../api/keys'
+import { useProject } from '../../project/context'
 import { Page } from '../../shell/Page'
-import '../../legacy/flows.css'
-import { TierBadge } from '../architecture/parts'
-import { useLatestRequest, useRequest } from '../architecture/useRequest'
-import { describeFlow, explained, shown, STATUS_TEXT } from './format'
-import { ExplanationPanel } from './ExplanationPanel'
-import { StepInspector } from './StepInspector'
-import { BranchPanel, LaneDiagram, ResponsePanel, TraceOutline } from './TraceViews'
+import { AsyncView, Button, EmptyState, SelectField, TextField, TierMark } from '../../ui'
+import { CodeList, Disclosure } from '../evidence/Codes'
+import { plural } from '../evidence/format'
+import { NeedsBuild, ReadView } from '../evidence/ReadView'
+import { useAddress } from '../evidence/useExhibit'
+import { useLink } from '../evidence/useLink'
+import { visible } from '../evidence/visible'
+import '../evidence/evidence.css'
+import { ENTRY_KINDS } from './format'
+import './flows.css'
+import { TraceView } from './TraceView'
 
-const VIEWS = ['outline', 'lanes', 'responses', 'branches', 'explanation'] as const
-type View = (typeof VIEWS)[number]
-const KINDS = ['http_endpoint', 'dom_event', 'effect', 'cli_command', 'asyncio_run', 'module'] as const
-type Scope = { projectId: string; snapshotId: string; revision: string }
-
-/** Stage 15 flow traces: verified, bounded and evidence-linked; structure is never execution. */
+/** Bounded walks over the verified flow model. A step is structure in the code, never an execution. */
 export function FlowsPage() {
-  const [params, setParams] = usePageParams()
-  const projectId = params.get('project') ?? ''
-  const snapshotParam = params.get('snapshot') ?? ''
+  const { projectId, snapshotId } = useProject()
+  const [params, change] = useAddress()
+  const link = useLink()
   const entry = params.get('entry') ?? ''
-  const direction = params.get('direction') === 'backward' ? 'backward' : 'forward'
-  const depth = Math.min(64, Math.max(1, Number(params.get('depth') ?? '24') || 24))
-  const view = (VIEWS as readonly string[]).includes(params.get('view') ?? '') ? (params.get('view') as View) : 'outline'
-  const step = params.get('step') ?? ''
-  const hideRefuted = params.get('refuted') === 'hide'
-  const [snapshotId, setSnapshotId] = useState(snapshotParam)
-  const [status, setStatus] = useState<FlowStatus | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const status = useQuery({ queryKey: keys.stage(projectId, snapshotId, 'flow'), queryFn: ({ signal }) => getFlow(projectId, snapshotId, signal) })
+  const select = (key: string | null) => change({ entry: key, evidence: null, step: null })
 
-  function update(next: Record<string, string>) {
-    const value = new URLSearchParams(params)
-    for (const [key, item] of Object.entries(next)) {
-      if (item) value.set(key, item)
-      else value.delete(key)
-    }
-    setParams(value)
-  }
-
-  useEffect(() => {
-    if (!projectId) return
-    if (snapshotParam) { setSnapshotId(snapshotParam); return }
-    const controller = new AbortController()
-    setSnapshotId('')
-    void latestSnapshot(projectId, controller.signal)
-      .then(value => { if (!controller.signal.aborted) setSnapshotId(value.id) })
-      .catch(() => { if (!controller.signal.aborted) setSnapshotId('') })
-    return () => controller.abort()
-  }, [projectId, snapshotParam])
-
-  useEffect(() => {
-    setStatus(null); setError(null)
-    if (!projectId || !snapshotId) return
-    const controller = new AbortController()
-    void getFlow(projectId, snapshotId, controller.signal)
-      .then(value => { if (!controller.signal.aborted) setStatus(value) })
-      .catch((reason: unknown) => { if (!controller.signal.aborted) setError(describeFlow(reason)) })
-    return () => controller.abort()
-  }, [projectId, snapshotId])
-
-  const revision = status?.active_run?.run_id ?? ''
-  const ready = status?.freshness === 'fresh'
-  const scope: Scope = { projectId, snapshotId, revision }
-
-  return <Page title="Flows" description="Bounded walks over the flow model. Each step keeps four verdicts apart: how the call resolves, whether it can be reached, its path condition, and whether that condition can hold. None of them is an execution."
-    actions={<><Link to={pageHref(projectId, 'impact', { snapshot: snapshotParam, entity: entry })}>Impact</Link><Link to={pageHref(projectId, 'claims', { snapshot: snapshotParam })}>Check a claim</Link></>}>
-    {error && <p className="error" role="alert">{error}</p>}
-    {status && !ready && <p className="error" role="alert">{status.freshness === 'none'
-      ? `No flow model for this snapshot. ${status.inputs_ready ? 'Build it from Readiness.' : 'Extract flow evidence and build the semantic catalog and architecture model first.'}`
-      : `The flow model is stale (${status.freshness_reasons.join(', ')}). Rebuild it from Readiness.`}</p>}
-    {ready && <div className="explore-grid">
-      <EntryPanel key={`${projectId}/${snapshotId}/${revision}`} {...scope} selected={entry} onSelect={key => update({ entry: key, step: '' })} />
-      <section className="explore-column arch-main" aria-label="Trace">
-        {!entry && <p className="note">Choose an entry point. Search proposes candidates; nothing is selected for you.</p>}
-        {entry && <TraceArea {...scope} entry={entry} direction={direction} depth={depth} view={view} step={step} hideRefuted={hideRefuted} update={update} />}
-      </section>
-    </div>}
+  return <Page className="case" title="Flows" description="Follow an entry point through the code. Each step says how it is known. Nothing here is a recorded run."
+    actions={<>{entry ? <Link to={link('impact', { entity: entry })}>Analyse impact</Link> : null}<Link to={link('claims')}>Check a claim</Link></>}>
+    <ReadView query={status} loading="Checking the flow model…" errorTitle="The flow model could not be read.">{value => {
+      if (value.freshness !== 'fresh') {
+        const stale = value.freshness === 'stale'
+        return <NeedsBuild stale={stale} title={stale ? 'The flow model is out of date.' : 'No flow model exists for this snapshot.'}>
+          {stale ? <CodeList codes={value.freshness_reasons} /> : <p>{value.inputs_ready ? 'Everything it needs is ready.' : 'The catalog, the architecture model and the flow evidence come first.'}</p>}
+        </NeedsBuild>
+      }
+      const revision = value.active_run?.run_id ?? ''
+      return <div className="split"><div className={`split-grid${entry ? ' split-open' : ''}`}>
+        <Entries revision={revision} selected={entry} onSelect={select} />
+        <section className="split-detail" aria-label="Trace">
+          {entry ? <><Button className="split-back" variant="quiet" onClick={() => select(null)}>All entry points</Button>
+            <TraceView key={entry} entry={entry} revision={revision} /></>
+            : <EmptyState title="Choose an entry point."><p>You see the calls it can lead to, and where the trail ends.</p></EmptyState>}
+        </section>
+      </div></div>
+    }}</ReadView>
   </Page>
 }
 
-function EntryPanel({ projectId, snapshotId, revision, selected, onSelect }: Scope & { selected: string; onSelect: (key: string) => void }) {
-  const [kind, setKind] = useState<string>('http_endpoint')
-  const [text, setText] = useState('')
-  const [mode, setMode] = useState('lexical')
-  const [explicit, setExplicit] = useState('')
-  const [found, setFound] = useState<EntryPage | null>(null)
-  const [searchError, setSearchError] = useState<string | null>(null)
-  const search = useLatestRequest()
-  const listed = useRequest(signal => explained(listEntries(projectId, snapshotId, { kind }, signal)), [projectId, snapshotId, revision, kind])
-  function submit(event: FormEvent) {
-    event.preventDefault()
-    if (!text.trim()) return
-    setFound(null); setSearchError(null)
-    void search.run(signal => listEntries(projectId, snapshotId, { q: text.trim(), mode }, signal), setFound, reason => setSearchError(describeFlow(reason)))
-  }
-  return <aside className="explore-column" aria-label="Entry points">
-    <h2>Entry points</h2>
-    <form onSubmit={submit} className="entry-search">
-      <label>Describe a flow <input value={text} onChange={event => setText(event.target.value)} placeholder="what happens after login" maxLength={500} /></label>
-      <label>Search mode <select value={mode} onChange={event => setMode(event.target.value)}><option value="lexical">lexical</option><option value="hybrid">hybrid (needs embeddings)</option></select></label>
-      <button type="submit">Find candidates</button>
+function Entries({ revision, selected, onSelect }: { revision: string; selected: string; onSelect: (key: string) => void }) {
+  const { projectId, snapshotId } = useProject()
+  const [params, change] = useAddress()
+  const q = params.get('q') ?? ''
+  const mode = params.get('mode') === 'hybrid' ? 'hybrid' : 'lexical'
+  const kind = (params.get('kind') ?? 'http_endpoint') as EntryKind
+  const [text, setText] = useState(q)
+  const [node, setNode] = useState('')
+  const options = q ? { q, mode } : { kind }
+  const entries = useQuery({
+    queryKey: keys.analysis(projectId, snapshotId, 'flow-entries', revision, options),
+    queryFn: ({ signal }) => listEntries(projectId, snapshotId, options, signal),
+  })
+  return <aside className="split-list" aria-label="Entry points">
+    <form className="filters" onSubmit={event => { event.preventDefault(); change({ q: text.trim() || null, mode: mode === 'hybrid' && text.trim() ? mode : null }) }}>
+      <div className="search-line"><TextField label="Describe a flow" value={text} maxLength={500} onChange={event => setText(event.target.value)} /><Button type="submit">Find</Button></div>
+      {q ? <div className="controls"><SelectField label="Search by" value={mode} onChange={event => change({ mode: event.target.value === 'hybrid' ? 'hybrid' : null }, { replace: true })}>
+        <option value="lexical">Words</option><option value="hybrid">Words and meaning</option></SelectField>
+        <Button variant="quiet" onClick={() => { setText(''); change({ q: null, mode: null }) }}>Clear the search</Button></div>
+        : <SelectField label="Kind" value={kind} onChange={event => change({ kind: event.target.value === 'http_endpoint' ? null : event.target.value }, { replace: true })}>
+          {Object.entries(ENTRY_KINDS).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</SelectField>}
     </form>
-    {searchError && <p className="error" role="alert">{searchError}</p>}
-    {found && <div className="entry-candidates">
-      <p className="note">Mode used: <strong>{found.mode}</strong> · {found.total} candidate{found.total === 1 ? '' : 's'} · you choose; nothing is selected automatically.</p>
-      <ol>{found.items.map(item => <li key={item.key}>
-        <button className="link-button" onClick={() => onSelect(item.key)}>{shown(item.label)}</button> <span className="kind">{item.kind}</span>
-        {item.reason && <span className="note"> · search hit #{item.reason.hit_rank} in <code>{shown(item.reason.chunk_locator)}</code>, {item.reason.distance} hop{item.reason.distance === 1 ? '' : 's'} from the entry</span>}
-      </li>)}</ol>
-    </div>}
-    <label>Kind <select aria-label="Entry kind" value={kind} onChange={event => setKind(event.target.value)}>{KINDS.map(item => <option key={item} value={item}>{item.replace('_', ' ')}</option>)}</select></label>
-    {listed.error && <p className="error" role="alert">{listed.error}</p>}
-    {listed.value && <ul className="entry-list">{listed.value.items.map(item => <li key={item.key} className={selected === item.key ? 'selected' : ''}>
-      <button className="link-button" onClick={() => onSelect(item.key)}>{shown(item.label)}</button>
-      {item.tier && <> <TierBadge tier={item.tier} /></>} <span className="note">{shown(item.locator)}</span>
-    </li>)}</ul>}
-    <form onSubmit={event => { event.preventDefault(); if (explicit.trim()) onSelect(explicit.trim()) }}>
-      <label>Or a node key <input value={explicit} onChange={event => setExplicit(event.target.value)} placeholder="scope:app/api.py#m.2" /></label>
-      <button type="submit">Trace from key</button>
-    </form>
+    <AsyncView query={entries} loading="Loading entry points…" errorTitle="The entry points could not be read.">{value => <>
+      <p className="muted">{q ? `${plural(value.total, 'candidate')} for “${q}”.${value.mode && value.mode !== mode ? ' Only words were searched.' : ''}` : plural(value.total, 'entry point')}{value.items.length < value.total ? ` The first ${value.items.length} are listed.` : ''}</p>
+      {value.items.length ? <ul className="pick-list split-scroll">{value.items.map(item => <li key={item.key}>
+        <button type="button" className="pick" aria-current={item.key === selected ? 'true' : undefined} onClick={() => onSelect(item.key)}>
+          <span>{visible(item.label)}</span><EntryNote item={item} searched={Boolean(q)} />
+        </button></li>)}</ul>
+        : <p>{q ? 'No entry point leads to a match. Try other words.' : 'None of this kind were found. Files that were not read for flow evidence may contain more.'}</p>}
+    </>}</AsyncView>
+    <Disclosure label="Trace from a node key"><form className="search-line" onSubmit={event => { event.preventDefault(); if (node.trim()) onSelect(node.trim()) }}>
+      <TextField label="Node key" evidence value={node} onChange={event => setNode(event.target.value)} /><Button type="submit" disabled={!node.trim()}>Trace</Button></form></Disclosure>
   </aside>
 }
 
-function TraceArea({ projectId, snapshotId, revision, entry, direction, depth, view, step, hideRefuted, update }: Scope & {
-  entry: string; direction: 'forward' | 'backward'; depth: number; view: View; step: string; hideRefuted: boolean
-  update: (next: Record<string, string>) => void
-}) {
-  const trace = useRequest(signal => explained(getTrace(projectId, snapshotId, entry, direction, depth, signal)), [projectId, snapshotId, revision, entry, direction, depth])
-  const value = trace.value
-  return <>
-    <div className="trace-controls">
-      <label>Direction <select aria-label="Trace direction" value={direction} onChange={event => update({ direction: event.target.value, step: '' })}><option value="forward">forward</option><option value="backward">backward</option></select></label>
-      <label>Depth bound <input type="number" min={1} max={64} value={depth} onChange={event => update({ depth: event.target.value, step: '' })} /></label>
-      <label><input type="checkbox" checked={hideRefuted} onChange={event => update({ refuted: event.target.checked ? 'hide' : '' })} /> Hide refuted steps</label>
-    </div>
-    {trace.error && <p className="error" role="alert">{trace.error}</p>}
-    {!value && !trace.error && <p className="note" role="status">Computing and verifying the trace…</p>}
-    {value && <>
-      <div className="trace-summary">
-        <p><strong>{STATUS_TEXT[value.status] ?? value.status}</strong> · {value.hops.length} hops · {value.steps.length} steps · weakest tier <TierBadge tier={value.path_tier} /> · {value.verification}</p>
-        {value.caveats.map(caveat => <p key={caveat} className="badge warn">{caveat === 'HTTP_LINK_INDEPENDENT_EVALUATION_PENDING' ? 'Every HTTP hop is inferred: the Stage 14 API matching has not been independently evaluated.' : shown(caveat)}</p>)}
-        {value.gaps.length > 0 && <details className="gaps"><summary>Why this is not a complete claim ({value.gaps.length})</summary>
-          <ul>{value.gaps.slice(0, 200).map((gap, index) => <li key={index}>{gap.kind ?? 'gap'}{gap.reasons?.length ? `: ${gap.reasons.map(shown).join(', ')}` : ''}{gap.step && <> · <button className="link-button" onClick={() => update({ step: gap.step ?? '' })}>{gap.step}</button></>}</li>)}</ul>
-        </details>}
-        {value.absence.map(claim => <p key={claim.hop} className="note">Callers of {claim.hop}: {claim.verdict === 'no_callers_in_model' ? 'none in the model (coverage complete, no dynamic callsites)' : `not determinable (${claim.reasons.join(', ')})`}</p>)}
-        <PinControl projectId={projectId} snapshotId={snapshotId} entry={entry} direction={direction} depth={depth} digest={value.trace_digest} />
-      </div>
-      <nav className="tabs" role="tablist">{VIEWS.map(item => <button key={item} role="tab" aria-selected={view === item} className={view === item ? 'active' : ''} onClick={() => update({ view: item })}>{item}</button>)}</nav>
-      <div className="trace-body">
-        <div>
-          {view === 'outline' && <TraceOutline trace={value} selected={step} onSelect={id => update({ step: id })} hideRefuted={hideRefuted} />}
-          {view === 'lanes' && <LaneDiagram trace={value} selected={step} onSelect={id => update({ step: id })} />}
-          {view === 'responses' && <ResponsePanel trace={value} selected={step} onSelect={id => update({ step: id })} />}
-          {view === 'branches' && <BranchPanel trace={value} selected={step} onSelect={id => update({ step: id })} />}
-          {view === 'explanation' && <PinnedExplanation projectId={projectId} snapshotId={snapshotId} digest={value.trace_digest} onSelect={id => update({ step: id })} />}
-        </div>
-        <StepInspector key={`${value.trace_digest}/${step}`} projectId={projectId} snapshotId={snapshotId} trace={value} step={step} />
-      </div>
-    </>}
-  </>
-}
-
-function PinnedExplanation({ projectId, snapshotId, digest, onSelect }: { projectId: string; snapshotId: string; digest: string; onSelect: (step: string) => void }) {
-  const pinned = useRequest(signal => getPinned(projectId, snapshotId, digest, signal).then(value => value.status === 'current').catch(() => false), [projectId, snapshotId, digest])
-  if (pinned.value === null) return <p className="note" role="status">Checking whether this trace is pinned…</p>
-  return <ExplanationPanel projectId={projectId} snapshotId={snapshotId} digest={digest} pinned={pinned.value} onSelect={onSelect} />
-}
-
-function PinControl({ projectId, snapshotId, entry, direction, depth, digest }: { projectId: string; snapshotId: string; entry: string; direction: 'forward' | 'backward'; depth: number; digest: string }) {
-  const [pinned, setPinned] = useState<{ digest: string; check: PinnedTrace | null } | null>(null)
-  const [pinError, setPinError] = useState<string | null>(null)
-  const latest = useLatestRequest()
-  const { cancel } = latest
-  useEffect(() => { cancel(); setPinned(null); setPinError(null) }, [digest, cancel])
-  const current = pinned?.digest === digest ? pinned : null
-  return <p className="note pin-control">
-    Trace digest <code>{digest.slice(0, 16)}…</code>{' '}
-    {!current && <button onClick={() => { setPinError(null); void latest.run(signal => pinTrace(projectId, snapshotId, entry, direction, depth, signal), value => setPinned({ digest: value.trace_digest, check: null }), reason => setPinError(describeFlow(reason))) }}>Pin trace</button>}
-    {current && <> · pinned <button onClick={() => void latest.run(signal => getPinned(projectId, snapshotId, digest, signal), check => setPinned({ digest, check }), reason => setPinError(describeFlow(reason)))}>Re-verify</button></>}
-    {current?.check && <span className={`badge${current.check.status === 'current' ? '' : ' warn'}`}> {current.check.status}{current.check.freshness_reasons.length ? ` (${current.check.freshness_reasons.join(', ')})` : ''}</span>}
-    {pinError && <span className="error" role="alert"> {pinError}</span>}
-  </p>
+function EntryNote({ item, searched }: { item: FlowEntry; searched: boolean }) {
+  return <><span className="pick-kind">{item.locator ? visible(item.locator) : ENTRY_KINDS[item.kind] ?? item.kind}</span>
+    {item.tier && item.tier !== 'observed' && item.tier !== 'derived' ? <TierMark tier={item.tier} /> : null}
+    {searched && item.reason ? <span className="pick-kind">Match {item.reason.hit_rank}{item.reason.chunk_locator ? ` in ${visible(item.reason.chunk_locator)}` : ''}, {item.reason.distance === 0 ? 'at the entry itself' : `${plural(item.reason.distance, 'call')} away`}</span> : null}</>
 }

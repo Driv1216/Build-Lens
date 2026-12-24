@@ -1,4 +1,5 @@
-import { request } from './client'
+import type { Tier } from './architecture'
+import { http, segment } from './http'
 
 export type ImpactSelection = { snapshot_id: string; flow_run_id?: string }
 export type ImpactOperation = {
@@ -17,18 +18,42 @@ export type ImpactInput =
   | { mode: 'snapshots'; before: ImpactSelection; after: ImpactSelection; locators: string[]; architecture_rule_version?: number }
   | { mode: 'hypothesis'; before: ImpactSelection; locators: string[]; operations: ImpactOperation[]; confirm: true }
   | { mode: 'patch'; before: ImpactSelection; patch: string }
+export type ImpactChange = {
+  id: string; entity?: string; field?: string; locator: string; property: string; comparison?: string
+  before: unknown; after: unknown; old_line?: number | null; new_line?: number | null
+}
+export type ImpactStep = {
+  key: string; source: string; target: string; relation: string; tier: Tier
+  reached_label?: string | null; locator?: string | null; conditions?: string[]
+}
+/** One path from the change to the finding, or one place in a file. */
+export type ImpactWitness = {
+  side?: string; conditions?: string[]; steps?: ImpactStep[]
+  line?: number | null; old_line?: number | null; new_line?: number | null; read_line?: number | null
+  local?: { line?: number | null; locator?: string | null; [key: string]: unknown }
+  [key: string]: unknown
+}
+export type ImpactFinding = {
+  origin: string; entity: string; label?: string | null; locator?: string | null; mechanism: string; consequence: string
+  distance: string; relationship_tier: Tier; side?: string; property?: string
+  witnesses?: ImpactWitness[]; witness?: ImpactWitness; uncertainty?: string[]
+  priority?: { level: string; reasons: string[] }
+}
 export type ImpactReport = {
   contract: string
+  mode?: string
+  authority?: { old: { snapshot_id: string } | null; new: { snapshot_id: string } | null }
   status: string
   result_digest: string
   architecture_rules?: { version: number; digest: string; old_graph: string; new_graph: string }
   gaps: string[]
-  changes: { id: string; entity?: string; field?: string; locator: string; property: string; comparison: string; before: unknown; after: unknown }[]
-  findings: { origin: string; entity: string; label?: string; locator?: string; mechanism: string; consequence: string; distance: string; witnesses?: unknown[]; witness?: unknown; relationship_tier: string; side?: string; priority?: { level: string; reasons: string[] } }[]
+  changes: ImpactChange[]
+  findings: ImpactFinding[]
   tests: { origin: string; test: string; locator: string; property_assertions: unknown[]; matching_input?: number; condition_specific_execution: string }[]
   verification_gaps: { origin: string; property: string; locator: string; reason: string }[]
   frontier: unknown[]
 }
+export type SavedImpact = { result_digest: string; created_at: string; mode: string; status: string }
 export type Interpretation = {
   candidate: ImpactOperation | null
   targets: { key: string; locator: string; line: number | null }[]
@@ -55,25 +80,22 @@ export type ImpactVerification = {
   analysis_completeness: string
 }
 
-const base = (project: string) => `/projects/${encodeURIComponent(project)}/impact`
-const post = <T>(url: string, data: unknown, signal: AbortSignal) =>
-  request<T>(url, { method: 'POST', body: JSON.stringify(data), signal })
+const base = (project: string) => `/projects/${segment(project)}/impact`
 
-export const analyzeImpact = (project: string, input: ImpactInput, save: boolean, signal: AbortSignal) =>
-  post<ImpactReport>(`${base(project)}/analyses`, { ...input, save }, signal)
-export const prepareImpact = (project: string, selection: ImpactSelection, locators: string[], sealFlow: boolean, signal: AbortSignal) =>
-  post<Preparation>(`${base(project)}/preparations`, { selection, locators, seal_flow: sealFlow }, signal)
-export const interpretImpact = (project: string, selection: ImpactSelection, proposal: string, signal: AbortSignal) =>
-  post<Interpretation>(`${base(project)}/proposals/interpret`, { selection, text: proposal }, signal)
-export const loadImpact = (project: string, id: string, signal: AbortSignal) =>
-  request<ImpactReport>(`${base(project)}/analyses/${encodeURIComponent(id)}`, { signal })
-export const verifyImpact = (project: string, id: string, signal: AbortSignal) =>
-  request<ImpactVerification>(`${base(project)}/analyses/${encodeURIComponent(id)}?verify=true`, { signal })
-
-export function impactCoverage(project: string, selection: ImpactSelection, locator: string | undefined, after: string, signal: AbortSignal): Promise<Coverage> {
-  const query = new URLSearchParams()
-  if (locator) query.set('locator', locator)
-  if (after) query.set('after_snapshot_id', after)
-  if (selection.flow_run_id) query.set('flow_run_id', selection.flow_run_id)
-  return request<Coverage>(`${base(project)}/preparations/${encodeURIComponent(selection.snapshot_id)}?${query}`, { signal })
-}
+export const analyzeImpact = (project: string, input: ImpactInput, save: boolean, signal?: AbortSignal) =>
+  http.post<ImpactReport>(`${base(project)}/analyses`, { ...input, save }, { signal })
+export const prepareImpact = (project: string, selection: ImpactSelection, locators: string[], sealFlow: boolean, signal?: AbortSignal) =>
+  http.post<Preparation>(`${base(project)}/preparations`, { selection, locators, seal_flow: sealFlow }, { signal })
+/** A fixed grammar reads the sentence. No model is asked. */
+export const interpretImpact = (project: string, selection: ImpactSelection, proposal: string, signal?: AbortSignal) =>
+  http.post<Interpretation>(`${base(project)}/proposals/interpret`, { selection, text: proposal }, { signal })
+/** The newest fifty saved reports of the project. */
+export const listImpacts = (project: string, signal?: AbortSignal) =>
+  http.get<{ items: SavedImpact[] }>(`${base(project)}/analyses`, { signal })
+export const loadImpact = (project: string, id: string, signal?: AbortSignal) =>
+  http.get<ImpactReport>(`${base(project)}/analyses/${segment(id)}`, { signal })
+export const verifyImpact = (project: string, id: string, signal?: AbortSignal) =>
+  http.get<ImpactVerification>(`${base(project)}/analyses/${segment(id)}`, { signal, query: { verify: true } })
+export const impactCoverage = (project: string, selection: ImpactSelection, locator: string | undefined, after: string, signal?: AbortSignal) =>
+  http.get<Coverage>(`${base(project)}/preparations/${segment(selection.snapshot_id)}`,
+    { signal, query: { locator, after_snapshot_id: after || undefined, flow_run_id: selection.flow_run_id } })

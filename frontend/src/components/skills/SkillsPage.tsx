@@ -1,4 +1,5 @@
-import { useCallback, useState, type FormEvent } from 'react'
+import { useProject } from '../../project/context'
+import { useState, type FormEvent } from 'react'
 import type { OperatorSession } from '../../api/build'
 import type { Json } from '../../api/operator'
 import { skills, type ImportSession, type SkillDetail, type SkillRun, type SkillVersion } from '../../api/skills'
@@ -9,14 +10,14 @@ import { shortDigest, useAction, useOperatorLoad } from '../operator/hooks'
 export default function SkillsPage() {
   return <OperatorWorkspace title="Skills"
     intro={<>Typed, versioned engineering procedures. Imported packages stay quarantined until a terminal trust decision over the exact closure digest; scripts inside packages are inert and never run.</>}>
-    {(session, expire) => <Workspace session={session} onExpired={expire} />}
+    {session => <Workspace session={session} />}
   </OperatorWorkspace>
 }
 
-function Workspace({ session, onExpired }: { session: OperatorSession; onExpired: () => void }) {
-  const inventory = useOperatorLoad(useCallback((signal: AbortSignal) => skills.inventory(session, null, signal), [session]), onExpired)
+function Workspace({ session }: { session: OperatorSession }) {
+  const inventory = useOperatorLoad(['skills', 'inventory'], (signal: AbortSignal) => skills.inventory(session, null, signal))
   const [selected, setSelected] = useState<string | null>(null)
-  const auditLoad = useCallback((cursor: string | null) => skills.audit(session, cursor), [session])
+  const auditLoad = (cursor: string | null, signal: AbortSignal) => skills.audit(session, cursor, signal)
   if (inventory.error) return <OperatorError error={inventory.error} />
   const items = inventory.data?.items ?? []
   return <>
@@ -36,10 +37,10 @@ function Workspace({ session, onExpired }: { session: OperatorSession; onExpired
           <td><button type="button" onClick={() => setSelected(item.id)}>Inspect</button></td></tr>)}</tbody>
       </table></div> : null}
     </section>
-    {selected ? <VersionPanel key={selected} session={session} id={selected} onExpired={onExpired} onChanged={inventory.reload} /> : null}
-    <Imports session={session} onExpired={onExpired} onImported={inventory.reload} />
-    <Runs session={session} onExpired={onExpired} versions={items} />
-    <AuditLog onExpired={onExpired} load={auditLoad} />
+    {selected ? <VersionPanel key={selected} session={session} id={selected} onChanged={inventory.reload} /> : null}
+    <Imports session={session} onImported={inventory.reload} />
+    <Runs session={session} versions={items} />
+    <AuditLog area="skills" load={auditLoad} />
   </>
 }
 
@@ -62,9 +63,9 @@ function VersionNotes({ item }: { item: SkillVersion }) {
   </div>
 }
 
-function VersionPanel({ session, id, onExpired, onChanged }: { session: OperatorSession; id: string; onExpired: () => void; onChanged: () => void }) {
-  const detail = useOperatorLoad<SkillDetail>(useCallback(() => skills.version(session, id), [session, id]), onExpired)
-  const action = useAction(onExpired)
+function VersionPanel({ session, id, onChanged }: { session: OperatorSession; id: string; onChanged: () => void }) {
+  const detail = useOperatorLoad<SkillDetail>(['skills', 'version', id], () => skills.version(session, id))
+  const action = useAction('skills')
   const [file, setFile] = useState<SkillDetail['file'] | null>(null)
   const [cli, setCli] = useState('')
   const v = detail.data
@@ -91,7 +92,7 @@ function VersionPanel({ session, id, onExpired, onChanged }: { session: Operator
     <div className="g-badges"><SourceBadge source={v.source} /><TrustBadge status={v.trust_status} />{v.executable ? <Badge tone="ok">executable</Badge> : <Badge tone="muted">not executable</Badge>}</div>
     <p>{v.description || <span className="note">No description.</span>}</p>
     {v.untrusted_text ? <p className="note">Name, title, description and file contents are untrusted, quoted data until this version is approved.</p> : null}
-    <dl className="snapshot-details">
+    <dl className="record">
       <dt>Closure digest</dt><dd><code className="g-digest">{v.closure_digest}</code></dd>
       <dt>Content digest</dt><dd><code>{shortDigest(v.content_digest)}</code></dd>
       <dt>Provenance</dt><dd>{v.provenance.origin} · origin {v.provenance.verified_origin ? 'verified' : 'unverified'} · signer {v.provenance.signer_verification}{v.provenance.publisher_claim ? ` · publisher claim “${v.provenance.publisher_claim}” (unverified claim)` : ''}</dd>
@@ -110,10 +111,10 @@ function VersionPanel({ session, id, onExpired, onChanged }: { session: Operator
     <p>A decision applies to closure digest <code className="g-digest">{v.closure_digest}</code> at revision {v.revision}. Approval is terminal-only.</p>
     <div className="g-actions">
       {v.trust_status !== 'approved' ? <>
-        <button type="button" disabled={action.busy} onClick={() => void decide('approved')}>Request approval</button>
-        <button type="button" disabled={action.busy} onClick={() => void decide('guidance_only')}>Request guidance-only</button>
-        <button type="button" disabled={action.busy} onClick={() => void decide('rejected')}>Request rejection</button>
-      </> : <button type="button" disabled={action.busy} onClick={() => void decide('revoke')}>Request revocation</button>}
+        <button type="button" disabled={action.busy} onClick={() => void decide('approved')}>Show terminal command for approval</button>
+        <button type="button" disabled={action.busy} onClick={() => void decide('guidance_only')}>Show terminal command for guidance only</button>
+        <button type="button" disabled={action.busy} onClick={() => void decide('rejected')}>Show terminal command for rejection</button>
+      </> : <button type="button" disabled={action.busy} onClick={() => void decide('revoke')}>Show terminal command for revocation</button>}
     </div>
     <OperatorError error={action.error} cli={cli} />
     {v.trust_events.length ? <details><summary>Trust history ({v.trust_events.length})</summary><pre className="g-pre">{JSON.stringify(v.trust_events, null, 2)}</pre></details> : null}
@@ -131,13 +132,13 @@ async function sha256(bytes: ArrayBuffer): Promise<string> {
   return Array.from(hash, value => value.toString(16).padStart(2, '0')).join('')
 }
 
-function Imports({ session, onExpired, onImported }: { session: OperatorSession; onExpired: () => void; onImported: () => void }) {
-  const action = useAction(onExpired)
+function Imports({ session, onImported }: { session: OperatorSession; onImported: () => void }) {
+  const action = useAction('skills')
   const [upload, setUpload] = useState<ImportSession | null>(null)
   const [result, setResult] = useState<Json | null>(null)
   const [root, setRoot] = useState('')
   const [attempts, setAttempts] = useState('')
-  const [snapshot, setSnapshot] = useState('')
+  const { snapshotId: snapshot } = useProject()
   const [directory, setDirectory] = useState('')
 
   async function uploadZip(file: File) {
@@ -187,9 +188,9 @@ function Imports({ session, onExpired, onImported }: { session: OperatorSession;
         <button disabled={action.busy}>Import from attempts</button>
       </form>
       <form onSubmit={project}><h3>Project import</h3>
-        <label>Snapshot<input value={snapshot} onChange={event => setSnapshot(event.target.value)} required maxLength={36} /></label>
+        {!snapshot ? <p>Choose a snapshot first.</p> : null}
         <label>Directory<input value={directory} onChange={event => setDirectory(event.target.value)} placeholder=".agents/skills/" maxLength={512} /></label>
-        <button disabled={action.busy}>Discover project skills</button>
+        <button disabled={action.busy || !snapshot}>Discover project skills</button>
       </form>
     </div>
     <OperatorError error={action.error} />
@@ -197,11 +198,11 @@ function Imports({ session, onExpired, onImported }: { session: OperatorSession;
   </section>
 }
 
-function Runs({ session, onExpired, versions }: { session: OperatorSession; onExpired: () => void; versions: SkillVersion[] }) {
-  const list = useOperatorLoad(useCallback(() => skills.runs(session), [session]), onExpired)
-  const action = useAction(onExpired)
+function Runs({ session, versions }: { session: OperatorSession; versions: SkillVersion[] }) {
+  const list = useOperatorLoad(['skills', 'runs'], () => skills.runs(session))
+  const action = useAction('skills')
   const [version, setVersion] = useState('')
-  const [snapshot, setSnapshot] = useState('')
+  const { snapshotId: snapshot } = useProject()
   const [inputs, setInputs] = useState('{}')
   const [run, setRun] = useState<SkillRun | null>(null)
   const [handoffs, setHandoffs] = useState<Json | null>(null)
@@ -237,9 +238,9 @@ function Runs({ session, onExpired, versions }: { session: OperatorSession; onEx
     <form className="g-form" onSubmit={create}>
       <label>Approved version<select value={version} onChange={event => setVersion(event.target.value)} required>
         <option value="">Choose…</option>{runnable.map(item => <option key={item.id} value={item.id}>{item.qualified_name} {item.version}</option>)}</select></label>
-      <label>Snapshot<input value={snapshot} onChange={event => setSnapshot(event.target.value)} required maxLength={36} /></label>
+      {!snapshot ? <p>Choose a snapshot first.</p> : null}
       <label className="g-wide">Inputs (JSON)<textarea rows={3} value={inputs} onChange={event => setInputs(event.target.value)} spellCheck={false} /></label>
-      <button disabled={action.busy || !runnable.length}>Start run</button>
+      <button disabled={action.busy || !snapshot || !runnable.length}>Start run</button>
     </form>
     {!runnable.length ? <p className="note">No executable (approved, non-guidance) version is available.</p> : null}
     {parseError ? <p role="alert" className="error">{parseError}</p> : null}

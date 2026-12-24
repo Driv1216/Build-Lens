@@ -1,110 +1,62 @@
-import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
-import { getArchitecture, type ArchitectureStatus, type ClassSet } from '../../api/architecture'
-import { latestSnapshot } from '../../api/snapshots'
-import { usePageParams } from '../../project/context'
-import { pageHref } from '../../routes'
+import { getArchitecture } from '../../api/architecture'
+import { keys } from '../../api/keys'
+import { useProject } from '../../project/context'
 import { Page } from '../../shell/Page'
-import '../../legacy/architecture.css'
-import { HierarchyTree } from './HierarchyTree'
-import { Inspector } from './Inspector'
+import { Button, Tabs } from '../../ui'
+import { CodeList } from '../evidence/Codes'
+import { structureCoverage } from '../evidence/coverage'
+import { NeedsBuild, ReadView } from '../evidence/ReadView'
+import { StructureGaps } from '../evidence/StructureGaps'
+import { useAddress } from '../evidence/useExhibit'
+import { useLink } from '../evidence/useLink'
+import '../evidence/evidence.css'
 import { ApiView } from './ApiView'
-import { DatabaseView, FrontendView, IntegrationsView, SubsystemsView } from './StructureViews'
-import { CyclesView, DiagnosticsView, MatrixView, NeighbourhoodView, OverviewView } from './Views'
-import { describe, label } from './format'
+import './architecture.css'
+import { CyclesView, FindingsView, OverviewView } from './GraphViews'
+import { MatrixView } from './Matrix'
+import { NodeView } from './NodeView'
+import { RulesView } from './Rules'
+import { DatabaseView, GroupsView, PackagesView, RoutesView } from './StructureViews'
+import { Tree } from './Tree'
+import { useSelection } from './useScope'
 
-const VIEWS = ['overview', 'modules', 'api', 'integrations', 'database', 'frontend', 'subsystems', 'cycles', 'diagnostics'] as const
-type View = (typeof VIEWS)[number]
-const CLASS_SETS: { value: ClassSet; text: string }[] = [
-  { value: 'S0', text: 'S0 · unconditional only' },
-  { value: 'S1', text: 'S1 · + presumed unconditional' },
-  { value: 'S2', text: 'S2 · + conditional and elidable (default)' },
-  { value: 'S3', text: 'S3 · + type level' },
-  { value: 'S4', text: 'S4 · + deferred' },
+const VIEWS = [
+  { id: 'overview', label: 'Overview', View: OverviewView }, { id: 'modules', label: 'Modules', View: MatrixView },
+  { id: 'api', label: 'API', View: ApiView }, { id: 'integrations', label: 'Packages', View: PackagesView },
+  { id: 'database', label: 'Database', View: DatabaseView }, { id: 'frontend', label: 'Browser routes', View: RoutesView },
+  { id: 'subsystems', label: 'Groups', View: GroupsView }, { id: 'rules', label: 'Rules', View: RulesView },
+  { id: 'cycles', label: 'Cycles', View: CyclesView }, { id: 'diagnostics', label: 'Findings', View: FindingsView },
 ]
 
-/** Stage 14 architecture workspace: verified, evidence-backed, read-only. */
+/** The verified architecture model: what imports what, and what could not be determined. */
 export function ArchitecturePage() {
-  const [params, setParams] = usePageParams()
-  const projectId = params.get('project') ?? ''
-  const snapshotParam = params.get('snapshot') ?? ''
-  const view = (VIEWS as readonly string[]).includes(params.get('view') ?? '') ? (params.get('view') as View) : 'overview'
-  const node = params.get('node') ?? ''
-  const container = params.get('container') ?? 'workspace:.'
-  const classSet = (params.get('set') as ClassSet | null) ?? 'S2'
-  const [snapshotId, setSnapshotId] = useState(snapshotParam)
-  const [status, setStatus] = useState<ArchitectureStatus | null>(null)
-  const [error, setError] = useState<string | null>(null)
-
-  function update(next: Record<string, string>) {
-    const value = new URLSearchParams(params)
-    for (const [key, item] of Object.entries(next)) {
-      if (item) value.set(key, item)
-      else value.delete(key)
-    }
-    setParams(value)
-  }
-
-  useEffect(() => {
-    if (!projectId) return
-    if (snapshotParam) { setSnapshotId(snapshotParam); return }
-    const controller = new AbortController()
-    setSnapshotId('')
-    void latestSnapshot(projectId, controller.signal)
-      .then(value => { if (!controller.signal.aborted) setSnapshotId(value.id) })
-      .catch(() => { if (!controller.signal.aborted) setSnapshotId('') })
-    return () => controller.abort()
-  }, [projectId, snapshotParam])
-
-  useEffect(() => {
-    setStatus(null); setError(null)
-    if (!projectId || !snapshotId) return
-    const controller = new AbortController()
-    void getArchitecture(projectId, snapshotId, controller.signal)
-      .then(value => { if (!controller.signal.aborted) setStatus(value) })
-      .catch((reason: unknown) => { if (!controller.signal.aborted) setError(describe(reason)) })
-    return () => controller.abort()
-  }, [projectId, snapshotId])
-
-  const revision = status?.active_run?.run_id ?? ''
-  const ready = status?.freshness === 'fresh'
-  const scope = { projectId, snapshotId, revision }
-  const select = (key: string) => update({ node: key })
-
-  return <Page title="Architecture" description="Modules, dependencies and API connections projected from the catalog. Derived, inferred and unknown parts are labelled."
-    actions={<><Link to={pageHref(projectId, 'impact', { snapshot: snapshotParam })}>Impact</Link><Link to={pageHref(projectId, 'claims', { snapshot: snapshotParam })}>Check a claim</Link></>}>
-    <div className="lab-scope">
-      <label>Class set
-        <select aria-label="Import class set" value={classSet} onChange={event => update({ set: event.target.value })}>
-          {CLASS_SETS.map(item => <option key={item.value} value={item.value}>{item.text}</option>)}
-        </select>
-      </label>
-    </div>
-    {error && <p className="error" role="alert">{error}</p>}
-    {status && !ready && <p className="error" role="alert">{status.freshness === 'none'
-      ? `No architecture model for this snapshot. ${status.catalog_ready ? 'Build it from Readiness.' : 'Build the semantic catalog first, then the architecture model.'}`
-      : `The architecture model is stale (${status.freshness_reasons.join(', ')}). Rebuild it from Readiness.`}</p>}
-    {ready && <>
-      <nav className="tabs arch-views" role="tablist">{VIEWS.map(item => <button key={item} role="tab" aria-selected={view === item} className={view === item ? 'active' : ''} onClick={() => update({ view: item })}>{item}</button>)}</nav>
-      <div className="explore-grid">
-        <HierarchyTree {...scope} selected={node} onSelect={select} />
-        <section className="explore-column arch-main" aria-label={`${view} view`}>
-          {view === 'overview' && <OverviewView {...scope} />}
-          {view === 'modules' && <>
-            <p className="note breadcrumbs">Matrix of <code>{label(container) || '(repository root)'}</code> {container !== 'workspace:.' && <button className="link-button" onClick={() => update({ container: '' })}>back to root</button>}</p>
-            <MatrixView {...scope} parent={container} classSet={classSet} onSelect={select} onOpen={key => update({ container: key })} />
-            {node.startsWith('module:') && <NeighbourhoodView {...scope} node={node} classSet={classSet} onSelect={select} />}
-          </>}
-          {view === 'api' && <ApiView {...scope} onSelect={select} />}
-          {view === 'integrations' && <IntegrationsView {...scope} onSelect={select} />}
-          {view === 'database' && <DatabaseView {...scope} onSelect={select} />}
-          {view === 'frontend' && <FrontendView {...scope} onSelect={select} />}
-          {view === 'subsystems' && <SubsystemsView {...scope} onSelect={select} />}
-          {view === 'cycles' && <CyclesView {...scope} onSelect={select} />}
-          {view === 'diagnostics' && <DiagnosticsView {...scope} onSelect={select} />}
-        </section>
-        <Inspector {...scope} node={node} classSet={classSet} onSelect={select} />
+  const { projectId, snapshotId } = useProject()
+  const [params] = useAddress()
+  const { node, select } = useSelection()
+  const link = useLink()
+  const status = useQuery({ queryKey: keys.stage(projectId, snapshotId, 'architecture'), queryFn: ({ signal }) => getArchitecture(projectId, snapshotId, signal) })
+  const view = VIEWS.find(item => item.id === params.get('view')) ?? VIEWS[0]
+  return <Page className="case" title="Architecture" description="What depends on what in this snapshot, read from imports, routes and models. Unresolved parts stay visible."
+    actions={<><Link to={link('impact')}>Analyse impact</Link><Link to={link('claims')}>Check a claim</Link></>}>
+    <ReadView query={status} loading="Checking the architecture model…" errorTitle="The architecture model could not be read.">{value => {
+      if (value.freshness !== 'fresh') {
+        const stale = value.freshness === 'stale'
+        return <NeedsBuild stale={stale} title={stale ? 'The architecture model is out of date.' : 'No architecture model exists for this snapshot.'}>
+          {stale ? <CodeList codes={value.freshness_reasons} /> : <p>{value.catalog_ready ? 'The catalog it needs is ready.' : 'The catalog comes first.'}</p>}</NeedsBuild>
+      }
+      const revision = value.active_run?.run_id ?? ''
+      return <div className="stack">
+        <StructureGaps value={structureCoverage(value.active_run?.coverage)} effect="Their dependencies are unknown, not absent." />
+        {node ? <div className="split"><div className="split-grid split-open">
+          <Tree revision={revision} />
+          <section className="split-detail" aria-label="Selected part">
+            <Button className="arch-back" variant="quiet" onClick={() => select(null)}>Back to {view.label}</Button>
+            <NodeView key={node} node={node} revision={revision} />
+          </section></div></div>
+          : <Tabs label="Architecture" param="view" tabs={VIEWS.map(({ id, label, View }) => ({ id, label, content: () => <><h2 className="visually-hidden">{label}</h2><View revision={revision} /></> }))} />}
       </div>
-    </>}
+    }}</ReadView>
   </Page>
 }

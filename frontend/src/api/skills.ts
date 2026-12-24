@@ -68,8 +68,8 @@ export const skills = {
     operatorRequest<SkillDetail>(s, 'skills/versions/' + segment(id), { query: { file } }),
   diff: (s: OperatorSession, id: string, against?: string) =>
     operatorRequest<Json>(s, 'skills/versions/' + segment(id) + '/diff', { query: { against } }),
-  audit: (s: OperatorSession, cursor?: string | null) =>
-    operatorRequest<Page<SkillAuditEvent>>(s, 'skills/audit', { query: { cursor, limit: 25 } }),
+  audit: (s: OperatorSession, cursor?: string | null, signal?: AbortSignal) =>
+    operatorRequest<Page<SkillAuditEvent>>(s, 'skills/audit', { signal, query: { cursor, limit: 25 } }),
   openUpload: (s: OperatorSession, bytes: number, digest: string, publisherClaim?: string) =>
     operatorRequest<ImportSession>(s, 'skills/imports/sessions', { body: {
       request_id: requestId(), expected_total_bytes: bytes, expected_digest: digest,

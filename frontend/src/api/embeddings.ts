@@ -1,4 +1,4 @@
-import { request } from './client'
+import { http, segment } from './http'
 
 export type EmbeddingContract = {
   digest: string
@@ -59,7 +59,7 @@ export type SemanticSearchHit = {
   input_hash: string
   contract_digest: string
   window_count: number
-  execution_mode: 'generated' | 'reused'
+  execution_mode: 'generated' | 'reused' | 'cached'
   reuse_source_embedding_id: string | null
   project_id: string
   snapshot_id: string
@@ -79,11 +79,6 @@ export type SemanticSearchHit = {
   heading_path: string[]
   json_path: string | null
   content: string
-}
-export type SemanticSearchResponse = {
-  contract: EmbeddingContract
-  embedding_run: EmbeddingRun
-  hits: SemanticSearchHit[]
 }
 export type RetrievalMode = 'exact' | 'lexical' | 'semantic' | 'hybrid'
 export type RetrievalComponent = {
@@ -248,37 +243,19 @@ export type ContextResponse = {
 export type EmbeddingHistory = { items: EmbeddingRun[]; total: number; limit: number; offset: number }
 
 const base = (projectId: string, snapshotId: string) =>
-  `/projects/${projectId}/snapshots/${snapshotId}`
+  `/projects/${segment(projectId)}/snapshots/${segment(snapshotId)}`
 
 export const getEmbeddings = (projectId: string, snapshotId: string, signal?: AbortSignal) =>
-  request<EmbeddingStatus>(`${base(projectId, snapshotId)}/embeddings`, { signal })
+  http.get<EmbeddingStatus>(`${base(projectId, snapshotId)}/embeddings`, { signal })
 
 export const prepareEmbeddings = (projectId: string, snapshotId: string, signal?: AbortSignal) =>
-  request<EmbeddingStatus>(`${base(projectId, snapshotId)}/embeddings`, {
-    method: 'POST',
-    body: '{}',
-    signal,
-  })
+  http.post<EmbeddingStatus>(`${base(projectId, snapshotId)}/embeddings`, {}, { signal })
 
 export const getEmbeddingHistory = (
   projectId: string,
   snapshotId: string,
   signal?: AbortSignal,
-) => request<EmbeddingHistory>(`${base(projectId, snapshotId)}/embeddings/runs?limit=20&offset=0`, { signal })
-
-export const semanticSearch = (
-  projectId: string,
-  snapshotId: string,
-  query: string,
-  topK: number,
-  filters: SemanticSearchFilters,
-  signal?: AbortSignal,
-) =>
-  request<SemanticSearchResponse>(`${base(projectId, snapshotId)}/semantic-search`, {
-    method: 'POST',
-    body: JSON.stringify({ query, top_k: topK, filters }),
-    signal,
-  })
+) => http.get<EmbeddingHistory>(`${base(projectId, snapshotId)}/embeddings/runs?limit=20&offset=0`, { signal })
 
 export const retrievalSearch = (
   projectId: string,
@@ -289,14 +266,10 @@ export const retrievalSearch = (
   filters: SemanticSearchFilters,
   signal?: AbortSignal,
 ) =>
-  request<RetrievalResponse>(`${base(projectId, snapshotId)}/search`, {
-    method: 'POST',
-    body: JSON.stringify({ mode, query, top_k: topK, filters }),
-    signal,
-  })
+  http.post<RetrievalResponse>(`${base(projectId, snapshotId)}/search`, { mode, query, top_k: topK, filters }, { signal })
 
 export const getReranker = (signal?: AbortSignal) =>
-  request<RerankerStatus>('/reranker', { signal })
+  http.get<RerankerStatus>('/reranker', { signal })
 
 export const buildContext = (
   projectId: string,
@@ -307,13 +280,9 @@ export const buildContext = (
   filters: SemanticSearchFilters,
   signal?: AbortSignal,
 ) =>
-  request<ContextResponse>(`${base(projectId, snapshotId)}/context`, {
-    method: 'POST',
-    body: JSON.stringify({
+  http.post<ContextResponse>(`${base(projectId, snapshotId)}/context`, {
       query,
       retrieval_mode: retrievalMode,
       ranking_policy: rankingPolicy,
       filters,
-    }),
-    signal,
-  })
+    }, { signal })
