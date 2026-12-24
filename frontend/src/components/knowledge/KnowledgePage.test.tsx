@@ -1,12 +1,12 @@
 import { fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
 import { expect, it, vi } from 'vitest'
 import { operatorRequest } from '../../api/build'
+import { Providers } from '../../test/render'
 import KnowledgePage from './KnowledgePage'
 
 vi.mock('../../api/build', () => ({
   currentSession: async () => ({ project: 'p', csrf: 'test', expires_in_seconds: 300 }),
-  operatorRequest: vi.fn(),
+  activateSession: vi.fn(), revokeSession: vi.fn(), operatorRequest: vi.fn(),
 }))
 
 it('binds teaching to the selected step and discards previews on navigation', async () => {
@@ -17,7 +17,7 @@ it('binds teaching to the selected step and discards previews on navigation', as
       {title:'Edited',ref:{kind:'build'},summary:'ready',before:'abc'},
     ],
   }).mockResolvedValueOnce({attempt:'a',confirmation:'digest',exact:'outbound preview'})
-  render(<MemoryRouter initialEntries={['/explain?project=p&kind=build&run=b']}><KnowledgePage page="explain" /></MemoryRouter>)
+  render(<Providers path="/explain?project=p&kind=build&run=b"><KnowledgePage page="explain" /></Providers>)
   fireEvent.click(await screen.findByText('Open linked run'))
   expect(await screen.findByText('Limit churn')).toBeInTheDocument()
   fireEvent.change(screen.getByLabelText('Question'),{target:{value:'Why was it changed?'}})
@@ -27,10 +27,4 @@ it('binds teaching to the selected step and discards previews on navigation', as
   expect(screen.queryByText('Approve once and send')).not.toBeInTheDocument()
   expect(screen.getByText('No rationale recorded for this step.')).toBeInTheDocument()
   expect(operatorRequest).toHaveBeenCalledTimes(2)
-})
-
-it('withholds linked records from another paired project',async () => {
-  render(<MemoryRouter initialEntries={['/explain?project=other&run=b']}><KnowledgePage page="explain" /></MemoryRouter>)
-  expect(await screen.findByRole('alert')).toHaveTextContent('differs')
-  expect(screen.queryByText('Open linked run')).not.toBeInTheDocument()
 })

@@ -1,0 +1,18 @@
+@import './understand.css';
+@layer legacy {
+  .explore-filters { display: grid; gap: var(--s2); }
+  .entity-tree, .entity-tree ul { list-style: none; padding: 0; }
+  .entity-tree > li { padding: var(--s2) 0; border-top: 1px solid var(--line); }
+  .link-button.entity.selected { background: var(--selected); font-weight: 550; }
+  .source-chunks { display: grid; }
+  pre.source { max-height: none; white-space: pre; }
+  pre.source.omitted { color: var(--muted); }
+  .source-line { display: block; }
+  .source-line.cited { background: var(--mark); }
+  .line-number { display: inline-block; width: 3.5em; margin-right: var(--s3); color: var(--muted); text-align: right; user-select: none; }
+  .gap { font: var(--type-meta); color: var(--muted); margin: var(--s1) 0; }
+  .facts { display: grid; gap: var(--s3); }
+  .fact { border-top: 1px solid var(--line); padding-top: var(--s2); }
+  .fact p { margin: var(--s1) 0; overflow-wrap: anywhere; }
+  .relations { display: grid; gap: var(--s2); padding-left: var(--s4); }
+}

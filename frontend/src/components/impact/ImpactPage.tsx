@@ -1,10 +1,13 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useSearchParams } from 'react-router'
+import { Link } from 'react-router'
 import { analyzeImpact, impactCoverage, interpretImpact, loadImpact, prepareImpact, verifyImpact } from '../../api/impact'
 import type { Coverage, ImpactInput, ImpactOperation, ImpactReport, ImpactSelection, Interpretation, Preparation, ImpactVerification } from '../../api/impact'
 import { ApiError } from '../../api/client'
-import { listProjects } from '../../api/projects'
 import { latestSnapshot } from '../../api/snapshots'
+import { usePageParams } from '../../project/context'
+import { pageHref } from '../../routes'
+import { Page } from '../../shell/Page'
+import '../../legacy/impact.css'
 import { useLatestRequest, useRequest } from '../architecture/useRequest'
 
 type Mode = ImpactInput['mode'] | 'proposal'
@@ -32,38 +35,19 @@ const describe = (reason: unknown) => reason instanceof ApiError
   : 'The impact request could not be completed.'
 
 export function ImpactPage() {
-  const [params, setParams] = useSearchParams()
-  const projects = useRequest(signal => listProjects(signal), [])
-  const project = params.get('project') || projects.value?.[0]?.id || ''
+  const [params] = usePageParams()
+  const project = params.get('project') ?? ''
   const selected = params.get('snapshot') ?? ''
   const latest = useRequest(signal => project && !selected ? latestSnapshot(project, signal) : Promise.resolve(null),
     [project, selected])
   const snapshot = selected || latest.value?.id || ''
 
-  return <main className="shell">
-    <header>
-      <h1>Engineering impact</h1><p className="note">Predicted impact remains conditional on the proposed change. <Link to={`/claims?project=${project}&snapshot=${snapshot}`}>Check a claim</Link></p>
-      <nav className="app-nav"><Link to="/investigate">Investigate →</Link> <Link to="/">Projects</Link><Link to="/explore">Explore</Link><Link to="/flows">Flow traces</Link></nav>
-    </header>
-    <section className="card">
-      <label>Project<select value={project} onChange={event => setParams({ project: event.target.value })}>
-        <option value="">Choose a project</option>
-        {projects.value?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-      </select></label>
-      <label>Baseline snapshot
-        <input value={selected} placeholder={snapshot || 'Latest snapshot ID'} onChange={event => {
-          const next = new URLSearchParams(params)
-          next.set('project', project)
-          if (event.target.value) next.set('snapshot', event.target.value)
-          else next.delete('snapshot')
-          setParams(next, { replace: true })
-        }} />
-      </label>
-      {(projects.error || latest.error) && <p role="alert">{projects.error || latest.error}</p>}
-    </section>
+  return <Page title="Impact" description="What a proposed change could affect. Every result is conditional on the change you describe."
+    actions={<Link to={pageHref(project, 'claims', { snapshot: selected })}>Check a claim</Link>}>
+    {latest.error && <p role="alert" className="error">{latest.error}</p>}
     {project && snapshot && <Workbench key={`${project}/${snapshot}/${params.get('entity') || ''}`} project={project}
       snapshot={snapshot} initialEntity={params.get('entity') ?? ''} />}
-  </main>
+  </Page>
 }
 
 function Workbench({ project, snapshot, initialEntity }: { project: string; snapshot: string; initialEntity: string }) {

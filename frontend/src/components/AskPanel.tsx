@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { Link } from 'react-router'
+import { pageHref } from '../routes'
 import { askBuildLens, getGeneration, type AskResponse, type GenerationStatus } from '../api/ask'
 import { getEmbeddings, getReranker, type EmbeddingStatus, type RankingPolicy, type RerankerStatus, type RetrievalMode, type SemanticSearchFilters } from '../api/embeddings'
 
-type Props = { projectId: string; snapshotId: string; invalidation: number }
+type Props = { projectId: string; snapshotId: string; invalidation: string | number }
 
 export function AskPanel(props: Props) {
   return <AskScope key={`${props.projectId}/${props.snapshotId}`} {...props} />
@@ -104,7 +106,7 @@ function AskScope({ projectId, snapshotId, invalidation }: Props) {
   const ready = Boolean(generation?.configured) && (!semantic || Boolean(embedding?.search_available)) &&
     (ranking === 'retrieval_order' || Boolean(reranker?.available))
   return <section className="structural-panel ask-panel">
-    <h3>Ask BuildLens</h3><p className="note">Citations identify context. <a href={`/claims?project=${projectId}&snapshot=${snapshotId}`}>Assess the evidence or ask with project memory</a></p>
+    <p className="note">A citation shows which source was given to the model. It does not prove the statement. <Link to={pageHref(projectId, 'claims', { snapshot: snapshotId })}>Check a claim</Link></p>
     <p className="note">Your question and selected source evidence are sent to {generation ? `${generation.provider} (${generation.model_id})` : 'the selected provider'}. Answers are returned only with validated evidence IDs.</p>
     {!generation && !error && <p role="status">Checking Ask configuration…</p>}
     {generation && !generation.configured && <p className="note">{generation.guidance}</p>}

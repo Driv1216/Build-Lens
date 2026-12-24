@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Link, useSearchParams } from 'react-router'
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router'
 import { getArchitecture, type ArchitectureStatus, type ClassSet } from '../../api/architecture'
-import { listProjects, type Project } from '../../api/projects'
 import { latestSnapshot } from '../../api/snapshots'
+import { usePageParams } from '../../project/context'
+import { pageHref } from '../../routes'
+import { Page } from '../../shell/Page'
+import '../../legacy/architecture.css'
 import { HierarchyTree } from './HierarchyTree'
 import { Inspector } from './Inspector'
 import { ApiView } from './ApiView'
@@ -22,14 +25,13 @@ const CLASS_SETS: { value: ClassSet; text: string }[] = [
 
 /** Stage 14 architecture workspace: verified, evidence-backed, read-only. */
 export function ArchitecturePage() {
-  const [params, setParams] = useSearchParams()
+  const [params, setParams] = usePageParams()
   const projectId = params.get('project') ?? ''
   const snapshotParam = params.get('snapshot') ?? ''
   const view = (VIEWS as readonly string[]).includes(params.get('view') ?? '') ? (params.get('view') as View) : 'overview'
   const node = params.get('node') ?? ''
   const container = params.get('container') ?? 'workspace:.'
   const classSet = (params.get('set') as ClassSet | null) ?? 'S2'
-  const [projects, setProjects] = useState<Project[]>([])
   const [snapshotId, setSnapshotId] = useState(snapshotParam)
   const [status, setStatus] = useState<ArchitectureStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -42,18 +44,6 @@ export function ArchitecturePage() {
     }
     setParams(value)
   }
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void listProjects().then(items => {
-      if (controller.signal.aborted) return
-      setProjects(items)
-      if (!projectId && items[0]) update({ project: items[0].id })
-    }).catch(() => { if (!controller.signal.aborted) setError('Projects are unavailable.') })
-    return () => controller.abort()
-    // Only once: later project changes come from the selector.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
 
   useEffect(() => {
     if (!projectId) return
@@ -78,31 +68,22 @@ export function ArchitecturePage() {
 
   const revision = status?.active_run?.run_id ?? ''
   const ready = status?.freshness === 'fresh'
-  const scopeLabel = useMemo(() => projects.find(item => item.id === projectId)?.name ?? '', [projects, projectId])
   const scope = { projectId, snapshotId, revision }
   const select = (key: string) => update({ node: key })
 
-  return <main className="explore-shell">
-    <p className="eyebrow">Phase 3 · Stage 14 · Architecture intelligence</p>
-    <h1 className="lab-title">Architecture</h1><p className="note">Encoded relationships describe the selected snapshot. <Link to={`/claims?project=${projectId}&snapshot=${snapshotId}`}>Check a claim</Link></p>
-    <p className="subtitle">The module dependency graph and API connections projected from the semantic catalog and sanitised literal evidence. Every element is evidence-linked and re-verified on each request; derived, inferred and unknown parts are labelled.</p>
-    <div className="lab-scope card">
-      <label>Project
-        <select aria-label="Architecture project" value={projectId} onChange={event => update({ project: event.target.value, snapshot: '', node: '', container: '' })}>
-          {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-      </label>
+  return <Page title="Architecture" description="Modules, dependencies and API connections projected from the catalog. Derived, inferred and unknown parts are labelled."
+    actions={<><Link to={pageHref(projectId, 'impact', { snapshot: snapshotParam })}>Impact</Link><Link to={pageHref(projectId, 'claims', { snapshot: snapshotParam })}>Check a claim</Link></>}>
+    <div className="lab-scope">
       <label>Class set
         <select aria-label="Import class set" value={classSet} onChange={event => update({ set: event.target.value })}>
           {CLASS_SETS.map(item => <option key={item.value} value={item.value}>{item.text}</option>)}
         </select>
       </label>
-      <p className="note">{scopeLabel} · snapshot <code>{snapshotId || 'none'}</code> · <Link to="/">Back to projects</Link> · <Link to={`/explore?project=${projectId}&snapshot=${snapshotId}`}>Explore</Link> · <Link to={`/impact?project=${projectId}&snapshot=${snapshotId}`}>Impact</Link></p>
     </div>
     {error && <p className="error" role="alert">{error}</p>}
     {status && !ready && <p className="error" role="alert">{status.freshness === 'none'
-      ? `No architecture model for this snapshot. ${status.catalog_ready ? 'Build it from the snapshot panel.' : 'Build the semantic catalog first, then the architecture model.'}`
-      : `The architecture model is stale (${status.freshness_reasons.join(', ')}). Rebuild it from the snapshot panel.`}</p>}
+      ? `No architecture model for this snapshot. ${status.catalog_ready ? 'Build it from Readiness.' : 'Build the semantic catalog first, then the architecture model.'}`
+      : `The architecture model is stale (${status.freshness_reasons.join(', ')}). Rebuild it from Readiness.`}</p>}
     {ready && <>
       <nav className="tabs arch-views" role="tablist">{VIEWS.map(item => <button key={item} role="tab" aria-selected={view === item} className={view === item ? 'active' : ''} onClick={() => update({ view: item })}>{item}</button>)}</nav>
       <div className="explore-grid">
@@ -125,5 +106,5 @@ export function ArchitecturePage() {
         <Inspector {...scope} node={node} classSet={classSet} onSelect={select} />
       </div>
     </>}
-  </main>
+  </Page>
 }

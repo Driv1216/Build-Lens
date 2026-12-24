@@ -8,7 +8,8 @@ export function SourceView({ detail, cited = new Set<number>() }: { detail: Enti
   const outline = entity.context_coverage === 'outline'
   const included = new Set(detail.package_chunks)
   const chunks = [...evidence].sort((a, b) => a.start_offset - b.start_offset)
-  return <section className="explore-column source-view" aria-label="Source">
+  // The column scrolls on its own, so it must be reachable by keyboard.
+  return <section className="explore-column source-view" aria-label="Source" tabIndex={0}>
     <h2>{entity.name}</h2>
     <p className="note"><code>{entity.locator}</code>{entity.start_line ? ` · lines ${entity.start_line}–${entity.end_line}` : ''} · stored source {entity.stored_coverage.replace('_', ' ')}{entity.coverage_reason ? ` (${entity.coverage_reason})` : ''}</p>
     {detail.integrity_errors.length > 0 && <p className="error" role="alert">Integrity errors: {detail.integrity_errors.join(', ')}</p>}

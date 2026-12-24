@@ -1,7 +1,11 @@
-import { useEffect, useState } from 'react'
-import { Link, useSearchParams } from 'react-router'
-import { activateSession, currentSession, operatorRequest, revokeSession, type OperatorSession } from '../../api/build'
-import './knowledge.css'
+import { useState } from 'react'
+import { Link } from 'react-router'
+import { operatorRequest, type OperatorSession } from '../../api/build'
+import { usePageParams } from '../../project/context'
+import { pageHref } from '../../routes'
+import { SessionGate } from '../../session/SessionGate'
+import { Page } from '../../shell/Page'
+import '../../legacy/knowledge.css'
 
 type Source = { kind: string; id: string; parent?: string | null; snapshot?: string; step?: number }
 type Atom = { subject: string; predicate: string; value: string; scope: string; negative: boolean }
@@ -17,7 +21,7 @@ type Root = Source & { at: string }
 type Preview = { attempt: string; confirmation: string; exact: string }
 type Lesson = { interpretation: { explanation: string; citations: number[]; relationship: string; caveat: string; comprehension_question: string } }
 type Props = { session: OperatorSession }
-const labels: Record<string,string> = { claims: 'Claim evidence', memory: 'Project memory', explain: 'Explain My AI' }
+const labels: Record<string,string> = { claims: 'Claims', memory: 'Memory', explain: 'Explain' }
 
 function useOperation() {
   const [busy,setBusy] = useState(false)
@@ -72,7 +76,7 @@ function Teacher({ session, target, title }: Props & { target: object; title: st
 }
 
 function Claims({session}:Props) {
-  const [params] = useSearchParams()
+  const [params] = usePageParams()
   const [snapshot,setSnapshot] = useState(params.get('snapshot') || '')
   const [query,setQuery] = useState('')
   const [retained,setRetained] = useState<{id:string;text:string;at:string}[]>([])
@@ -150,7 +154,7 @@ function Claims({session}:Props) {
           <label><input name="share" type="checkbox" /> Allow this text in project previews and approved model requests</label>
           <button disabled={busy}>Save for review</button>
         </form>}
-        {saved && <Link to="/memory">Open {saved.status} memory</Link>}
+        {saved && <Link to={pageHref(session.project, 'memory')}>Open {saved.status} memory</Link>}
       </article>}
     </section>}
     {result && <Teacher key={result.claim} session={session} target={{claim:result.claim}} title="Examine the wording" />}
@@ -194,7 +198,7 @@ function Memory({session}: Props) {
 }
 
 function Explain({session}: Props) {
-  const [params] = useSearchParams()
+  const [params] = usePageParams()
   const [runs,setRuns] = useState<Root[]>([])
   const [trace,setTrace] = useState<Trace>()
   const [focus,setFocus] = useState(0)
@@ -234,9 +238,9 @@ function Explain({session}: Props) {
       <p>{trace.qualification}</p>
       {trace.gaps.map((g,i) => <p className="status partial" key={i}>{g}</p>)}
       {snapshot && <nav className="app-nav" aria-label="Snapshot context">
-        <Link to={`/architecture?project=${session.project}&snapshot=${snapshot}`}>Architecture at this snapshot</Link>
-        <Link to={`/flows?project=${session.project}&snapshot=${snapshot}`}>Trace a flow</Link>
-        <Link to={`/claims?project=${session.project}&snapshot=${snapshot}`}>Check a premise</Link>
+        <Link to={pageHref(session.project, 'architecture', { snapshot })}>Architecture at this snapshot</Link>
+        <Link to={pageHref(session.project, 'flows', { snapshot })}>Trace a flow</Link>
+        <Link to={pageHref(session.project, 'claims', { snapshot })}>Check a premise</Link>
       </nav>}
       <label>Walkthrough depth<select value={mode} onChange={e => setMode(e.target.value)}>
         <option value="overview">Overview</option><option value="engineering">Engineering</option><option value="algorithm">Algorithm</option>
@@ -292,38 +296,14 @@ function Explain({session}: Props) {
   </>
 }
 
+const descriptions: Record<string, string> = {
+  claims: 'Check one statement against the evidence for it and against it.',
+  memory: 'Decisions and lessons kept for this project, each with its source and standing.',
+  explain: 'Follow what an investigation, plan or Build did, step by step.',
+}
+
 export default function KnowledgePage({page}:{page:string}) {
-  const [session,setSession] = useState<OperatorSession>()
-  const [params]=useSearchParams()
-  const [code,setCode] = useState('')
-  const {busy,perform,notice}=useOperation()
-  const project=params.get('project')
-  useEffect(() => {
-    const controller=new AbortController()
-    void currentSession(controller.signal).then(s => { if (!controller.signal.aborted) setSession(s) }).catch(() => undefined)
-    return () => controller.abort()
-  },[])
-  useEffect(() => {
-    if (!session) return
-    const timer=setTimeout(() => setSession(undefined),session.expires_in_seconds*1000)
-    return () => clearTimeout(timer)
-  },[session])
-  return <main className="shell knowledge">
-    <nav className="app-nav"><Link to="/">Projects</Link>{Object.entries(labels).map(([key,label]) => <Link key={key} to={'/'+key}>{label}</Link>)}</nav>
-    <p className="eyebrow">BuildLens · Engineering knowledge</p><h1>{labels[page]}</h1>
-    {notice}
-    {session && project && project!==session.project && <p role="alert">The paired project differs from this link.</p>}
-    {!session || (project && session.project!==project) ? <form className="card" onSubmit={e => {
-      e.preventDefault()
-      void perform(async () => { setSession(await activateSession(code.trim())); setCode('') })
-    }}>
-      <h2>Pair the local operator</h2>
-      <code>buildlens build pair {project || 'PROJECT_ID'}</code>
-      <label>Single-use pairing code<input type="password" required autoComplete="off" value={code} onChange={e => setCode(e.target.value)} /></label>
-      <button disabled={busy}>Pair project</button>
-    </form> : <>
-      <p>Project <code>{session.project}</code> <button className="disclosure" onClick={() => void perform(async () => { await revokeSession(session.csrf); setSession(undefined) })}>Disconnect</button></p>
-      {page==='claims' ? <Claims session={session}/> : page==='memory' ? <Memory session={session}/> : <Explain session={session}/>}
-    </>}
-  </main>
+  return <Page title={labels[page]} description={descriptions[page]} className="knowledge">
+    <SessionGate>{session => page==='claims' ? <Claims session={session}/> : page==='memory' ? <Memory session={session}/> : <Explain session={session}/>}</SessionGate>
+  </Page>
 }

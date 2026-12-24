@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { request } from '../api/client'
 import { AskPanel } from './AskPanel'
@@ -37,14 +38,14 @@ describe('Ask scope and evidence', () => {
   it('shows configuration guidance without sending Ask', async () => {
     setup()
     mocked.mockImplementation(path => Promise.resolve(path === '/generation' ? { ...generation, configured: false } : path === '/reranker' ? reranker : embedding))
-    render(<AskPanel projectId="p" snapshotId="s" invalidation={0} />)
+    render(<AskPanel projectId="p" snapshotId="s" invalidation={0} />, { wrapper: MemoryRouter })
     expect(await screen.findByText('Configure Ask.')).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Ask question'), { target: { value: 'Question' } })
     expect(screen.getByRole('button', { name: 'Ask' })).toBeDisabled()
   })
   it('renders statement citations and expandable escaped source', async () => {
     setup()
-    render(<AskPanel projectId="p" snapshotId="s" invalidation={0} />)
+    render(<AskPanel projectId="p" snapshotId="s" invalidation={0} />, { wrapper: MemoryRouter })
     expect(await screen.findByText(/sent to gemini \(gemini-3\.8-flash\)/)).toBeInTheDocument()
     await typeAndAsk()
     expect(await screen.findByText('Shown.')).toBeInTheDocument()
@@ -56,7 +57,7 @@ describe('Ask scope and evidence', () => {
     setup()
     const late = deferred<unknown>()
     mocked.mockImplementation(path => { if (!path) return Promise.resolve(embedding); return path.endsWith('/ask') ? late.promise : Promise.resolve(path === '/generation' ? generation : path === '/reranker' ? reranker : embedding) })
-    const view = render(<AskPanel projectId="p" snapshotId="s" invalidation={0} />)
+    const view = render(<AskPanel projectId="p" snapshotId="s" invalidation={0} />, { wrapper: MemoryRouter })
     await typeAndAsk()
     fireEvent.change(screen.getByLabelText('Ask question'), { target: { value: 'Edited question' } })
     view.rerender(<AskPanel projectId="p" snapshotId="s" invalidation={1} />)
@@ -70,7 +71,7 @@ describe('Ask scope and evidence', () => {
       if (path.endsWith('/ask')) return late.promise
       return Promise.resolve(path === '/generation' ? generation : path === '/reranker' ? reranker : embedding)
     })
-    render(<AskPanel projectId="p" snapshotId="s" invalidation={0} />)
+    render(<AskPanel projectId="p" snapshotId="s" invalidation={0} />, { wrapper: MemoryRouter })
     await typeAndAsk()
     fireEvent.change(screen.getByLabelText('Ranking'), { target: { value: 'retrieval_order' } })
     await act(async () => late.reject(new Error('stale provider error')))
@@ -86,7 +87,7 @@ describe('Ask scope and evidence', () => {
       })
       return Promise.resolve(path === '/generation' ? generation : path === '/reranker' ? reranker : embedding)
     })
-    render(<AskPanel projectId="p" snapshotId="s" invalidation={0} />)
+    render(<AskPanel projectId="p" snapshotId="s" invalidation={0} />, { wrapper: MemoryRouter })
     await typeAndAsk()
     expect(await screen.findByText('The supplied evidence does not support an answer.')).toBeInTheDocument()
   })
@@ -99,7 +100,7 @@ describe('Ask scope and evidence', () => {
       if (path.endsWith('/embeddings')) return Promise.resolve(++reads > 1 ? { ...embedding, active_processing_run_id: 'run2' } : embedding)
       return Promise.resolve(path === '/generation' ? generation : reranker)
     })
-    render(<AskPanel projectId="p" snapshotId="s" invalidation={0} />)
+    render(<AskPanel projectId="p" snapshotId="s" invalidation={0} />, { wrapper: MemoryRouter })
     await typeAndAsk()
     expect(await screen.findByText(/Evidence authority changed/)).toBeInTheDocument()
     expect(screen.queryByText('Shown.')).not.toBeInTheDocument()

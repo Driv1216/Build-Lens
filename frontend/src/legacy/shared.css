@@ -1,0 +1,26 @@
+/* Classes the unmigrated pages share. Only the integrator edits this file; it is deleted when the
+   last page uses the primitives. Do not use these classes in new code. */
+@layer legacy {
+  form { display: grid; gap: var(--s3); }
+  form > button { justify-self: start; }
+  .card { border-top: 1px solid var(--line); padding-top: var(--s3); display: grid; gap: var(--s3); align-content: start; min-width: 0; }
+  .card > * { min-width: 0; }
+  .card > button, .card > a, .page > button { justify-self: start; }
+  .card .card { padding-left: 0; }
+  .section-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s4); }
+  .section-heading span { font: var(--type-meta); color: var(--muted); }
+  .eyebrow { font: var(--type-meta); color: var(--muted); }
+  .note { color: var(--muted); }
+  .error { color: var(--fail); }
+  .inventory-scroll { max-width: 100%; overflow-x: auto; }
+  .pager { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
+  .structural-panel { display: grid; gap: var(--s3); min-width: 0; }
+  .structural-panel > button { justify-self: start; }
+  label.inline { display: inline-flex; align-items: center; gap: var(--s2); }
+  label:has(> input[type='checkbox']), label:has(> input[type='radio']) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); font: var(--type-body); }
+  [role='alert'] { color: var(--fail); }
+  .link-button { min-height: 1.5rem; padding: 0; border: 0; background: transparent; color: var(--accent); font-weight: 400; text-align: left; justify-content: start; overflow-wrap: anywhere; }
+  .link-button:hover:not(:disabled) { background: transparent; text-decoration: underline; }
+  .page > pre, .card pre { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 28rem; }
+  .page table { overflow-wrap: anywhere; }
+}

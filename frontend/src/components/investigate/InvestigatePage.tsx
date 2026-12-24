@@ -1,8 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router'
-import { listProjects } from '../../api/projects'
+import { Link, useNavigate } from 'react-router'
 import { advanceInvestigation, controlInvestigation, handoffInvestigation, replayInvestigationEvidence, inspectInvestigationReport, getInvestigation, investigationHistory, previewInvestigation, startInvestigation, type ExactPreview, type Investigation, type InvestigationIntent } from '../../api/investigations'
 import { WorkflowPanel } from '../runtime/WorkflowPanel'
+import { usePageParams } from '../../project/context'
+import { pageHref } from '../../routes'
+import { Page } from '../../shell/Page'
+import '../../legacy/investigate.css'
 import { useRequest } from '../architecture/useRequest'
 
 function Workspace({ project, id, onStatus }: { project: string; id: string; onStatus: (value: { id: string; status: string }) => void }) {
@@ -72,7 +75,7 @@ function Workspace({ project, id, onStatus }: { project: string; id: string; onS
         {!managed && state.status === 'running' && <><button disabled={busy} onClick={() => void act('pause')}>Pause</button><button onClick={() => setAutomatic(value => !value)}>{automatic ? 'Stop automatic slices' : 'Continue automatically'}</button></>}
         {!managed && state.status === 'paused' && <button disabled={busy} onClick={() => void act('resume')}>Resume</button>}
         {!managed && !['completed', 'cancelled', 'stale'].includes(state.status) && <button disabled={busy} onClick={() => void act('cancel')}>Cancel</button>}
-        <Link to={`/plan?project=${project}&snapshot=${state.intent.snapshot_id}`}>Open Plan workspace</Link> <Link to={`/explain?project=${project}&kind=investigation&run=${state.id}`}>Explain this investigation</Link>
+        <Link to={pageHref(project, 'plan', { snapshot: state.intent.snapshot_id })}>Open Plan workspace</Link> <Link to={pageHref(project, 'explain', { kind: 'investigation', run: state.id })}>Explain this investigation</Link>
       </div>
     </header>
     {!managed ? <button onClick={() => { setAutomatic(false); setManaged(true) }}>Use production workflow</button> :
@@ -105,12 +108,12 @@ function Workspace({ project, id, onStatus }: { project: string; id: string; onS
     <section className="card"><h3>Coverage limits</h3><ul>{state.limits.map(limit => <li key={limit}>{limit}</li>)}</ul></section>
     {state.report && <section className="card"><h3>Retained terminal report</h3><p>{state.report.stop_reason}</p><p>Digest <code>{state.report.integrity_digest}</code></p><p>{state.report.next_check}</p><ul>{state.report.surviving_alternatives.map(item => <li key={item}>{item}</li>)}</ul><p>Evidence replay and freshness are assessed separately from report integrity.</p>
       {reportInspection.value && <dl><dt>Report integrity</dt><dd>{reportInspection.value.integrity}</dd><dt>Evidence availability</dt><dd>{reportInspection.value.evidence_availability}</dd><dt>Evidence verification</dt><dd>{reportInspection.value.evidence_verification}</dd><dt>Authority freshness</dt><dd>{reportInspection.value.freshness}</dd><dt>Contract compatibility</dt><dd>{reportInspection.value.contract_compatibility}</dd></dl>}
-      {reportInspection.error && <p role="status">Report inspection unavailable: {reportInspection.error}</p>}<button disabled={busy || selected.length === 0} onClick={() => { setBusy(true); void handoffInvestigation(project, state, selected).then(plan => navigate(`/plan?project=${project}&plan=${plan.id}`)).catch(reason => setError(String(reason))).finally(() => setBusy(false)) }}>Hand selected findings to Plan</button></section>}
+      {reportInspection.error && <p role="status">Report inspection unavailable: {reportInspection.error}</p>}<button disabled={busy || selected.length === 0} onClick={() => { setBusy(true); void handoffInvestigation(project, state, selected).then(plan => navigate(pageHref(project, 'plan', { plan: plan.id }))).catch(reason => setError(String(reason))).finally(() => setBusy(false)) }}>Hand selected findings to Plan</button></section>}
   </section>
 }
 
 function ProjectWorkspace({ project }: { project: string }) {
-  const [params, setParams] = useSearchParams()
+  const [params, setParams] = usePageParams()
   const id = params.get('run') ?? ''
   const [currentStatus, setCurrentStatus] = useState<{ id: string; status: string } | null>(null)
   const [question, setQuestion] = useState('')
@@ -142,17 +145,15 @@ function ProjectWorkspace({ project }: { project: string }) {
       {profile !== 'local' && <label><input type="checkbox" checked={model} onChange={event => setModel(event.target.checked)} /> Allow exact model request previews; approve each send separately</label>}
       <button disabled={busy}>{busy ? 'Starting…' : 'Start and advance automatically'}</button>{error && <p role="alert">{error}</p>}
     </form>
-    <nav className="card" aria-label="Investigation history"><h2>Retained investigations</h2>{history.value?.map(item => <p key={item.id}><Link to={`/investigate?project=${project}&run=${item.id}`}>{item.question}</Link> · {currentStatus?.id === item.id ? currentStatus.status : item.status}</p>)}</nav>
+    <nav className="card" aria-label="Investigation history"><h2>Retained investigations</h2>{history.value?.map(item => <p key={item.id}><Link to={pageHref(project, 'investigate', { run: item.id })}>{item.question}</Link> · {currentStatus?.id === item.id ? currentStatus.status : item.status}</p>)}</nav>
     {id && <Workspace key={`${project}:${id}`} project={project} id={id} onStatus={setCurrentStatus} />}
   </>
 }
 
 export function InvestigatePage() {
-  const [params, setParams] = useSearchParams()
-  const projects = useRequest(signal => listProjects(signal), [])
+  const [params] = usePageParams()
   const project = params.get('project') ?? ''
-  return <main className="shell"><header><p className="eyebrow">Read-only Investigator</p><h1>Investigate with evidence</h1><nav className="app-nav"><Link to="/">Projects</Link><Link to="/explore">Explore</Link><Link to="/flows">Flows</Link><Link to="/impact">Impact</Link><Link to="/plan">Plan</Link></nav><p>Follow questions, conditional witnesses, counterevidence and meaningful coverage boundaries.</p></header>
-    <label>Project<select value={project} onChange={event => setParams({ project: event.target.value })}><option value="">Select a project</option>{projects.value?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+  return <Page title="Investigate" description="Follow a question or symptom through this snapshot. Every finding keeps its evidence, its counterevidence and its limits.">
     {project && <ProjectWorkspace key={project} project={project} />}
-  </main>
+  </Page>
 }

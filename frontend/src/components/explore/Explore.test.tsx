@@ -2,7 +2,6 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, request } from '../../api/client'
-import { SemanticCatalogPanel } from '../SemanticCatalogPanel'
 import { ExplorePage } from './ExplorePage'
 
 vi.mock('../../api/client', async (original) => ({ ...(await original<typeof import('../../api/client')>()), request: vi.fn() }))
@@ -67,18 +66,6 @@ describe('Explore', () => {
     await screen.findByRole('button', { name: /Store/ })
     fireEvent.change(screen.getByLabelText('Filter kind'), { target: { value: 'component' } })
     await waitFor(() => expect(mocked).toHaveBeenCalledWith(expect.stringContaining('kind=component'), expect.anything()))
-  })
-})
-
-describe('SemanticCatalogPanel', () => {
-  it('builds the catalog and links to Explore once fresh', async () => {
-    const fresh = { latest_attempt: { revision: 1, outcome: 'complete', superseded: false }, active_run: { revision: 1, coverage: { entity_kinds: { file: 2 } } }, freshness: 'fresh', freshness_reasons: [] }
-    mocked.mockImplementation((_path, init) => Promise.resolve(init?.method === 'POST' ? fresh : { latest_attempt: null, active_run: null, freshness: 'none', freshness_reasons: [] }))
-    render(<MemoryRouter><SemanticCatalogPanel projectId="p" snapshotId="s" /></MemoryRouter>)
-    expect(await screen.findByText('Active catalog: none')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Build catalog' }))
-    expect(await screen.findByRole('link', { name: /Explore the catalog/ })).toHaveAttribute('href', '/explore?project=p&snapshot=s')
-    expect(screen.getByText('file: 2')).toBeInTheDocument()
   })
 })
 

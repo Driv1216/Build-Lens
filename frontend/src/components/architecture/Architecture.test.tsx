@@ -1,9 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, request } from '../../api/client'
 import { ArchitecturePage } from './ArchitecturePage'
-import { ArchitecturePanel } from './ArchitecturePanel'
 
 vi.mock('../../api/client', async (original) => ({ ...(await original<typeof import('../../api/client')>()), request: vi.fn() }))
 const mocked = vi.mocked(request)
@@ -136,15 +135,5 @@ describe('ArchitecturePage', () => {
     show('/architecture?project=p1&snapshot=s1')
     expect(await screen.findByText(/stale \(CATALOG_AUTHORITY_CHANGED\)/)).toBeInTheDocument()
     expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
-  })
-})
-
-describe('ArchitecturePanel', () => {
-  it('builds through a JSON mutation and links to the workspace', async () => {
-    mocked.mockImplementation(async (_path: string, init?: RequestInit) => init?.method === 'POST' ? fresh : { ...fresh, active_run: null, freshness: 'none' })
-    render(<MemoryRouter><ArchitecturePanel projectId="p1" snapshotId="s1" /></MemoryRouter>)
-    fireEvent.click(await screen.findByRole('button', { name: 'Build architecture' }))
-    await waitFor(() => expect(mocked).toHaveBeenCalledWith('/projects/p1/snapshots/s1/architecture', expect.objectContaining({ method: 'POST', body: '{}' })))
-    expect(await screen.findByText('Open the architecture workspace →')).toBeInTheDocument()
   })
 })

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router'
-import { activateSession, currentSession, operatorRequest, revokeSession, type OperatorSession } from '../api/build'
-import './observatory.css'
-import './media.css'
+import { operatorRequest, type OperatorSession } from '../api/build'
+import { SessionGate } from '../session/SessionGate'
+import { Page } from '../shell/Page'
+import '../legacy/observatory.css'
+import '../legacy/media.css'
 
 type Session = OperatorSession
 type Row = { id: string; state: string; purpose: string; created: string; profile?: {width: number; height: number; state: string; policy: string}; scope?: {checkpoint: string} }
@@ -16,36 +17,10 @@ const api = <T,>(s: Session, path: string, body?: object, signal?: AbortSignal) 
 const base = (s: Session) => '/api/v1/projects/' + encodeURIComponent(s.project) + '/media'
 
 export default function MediaWorkspace({visual}: {visual: boolean}) {
-  const [session, setSession] = useState<Session>()
-  const [code, setCode] = useState('')
-  const [error, setError] = useState('')
-  useEffect(() => {
-    const controller = new AbortController()
-    currentSession(controller.signal).then(s => { if (!controller.signal.aborted) setSession(s) }).catch(() => undefined)
-    return () => controller.abort()
-  }, [])
-  useEffect(() => {
-    if (!session) return
-    const timer = window.setTimeout(() => setSession(undefined), session.expires_in_seconds * 1000)
-    return () => window.clearTimeout(timer)
-  }, [session])
-  return <main className="obs media">
-    <nav><Link to="/">BuildLens</Link><Link to="/artifacts">Artifacts</Link><Link to="/visual">Visual engineering</Link><Link to="/plan">Plans</Link><Link to="/build">Build</Link><Link to="/explain">Explain My AI</Link></nav>
-    <div className="eyebrow">Private project evidence</div>
-    <h1>{visual ? 'Visual engineering' : 'Artifact library'}</h1>
-    <p className="subtitle">{visual ? 'Compare protected observations and inspect candidate source.' : 'Inspect document structure and search supporting evidence.'}</p>
-    {!session ? <form className="card" onSubmit={async e => {
-      e.preventDefault()
-      try { setSession(await activateSession(code.trim())); setCode(''); setError('') } catch (err) { setError(message(err)) }
-    }}><label>Project pairing code<input type="password" required autoComplete="off" value={code} onChange={e => setCode(e.target.value)} /></label>
-      <button>Connect to project</button></form> : <>
-      <div className="obs-line"><code>{session.project}</code><button className="disclosure" onClick={async () => {
-        try { await revokeSession(session.csrf); setSession(undefined) } catch (err) { setError(message(err)) }
-      }}>End session</button></div>
-      <Library session={session} visual={visual} key={session.project+String(visual)} />
-    </>}
-    {error && <p role="alert">{error}</p>}
-  </main>
+  return <Page title={visual ? 'Visual' : 'Artifacts'} className="obs media"
+    description={visual ? 'Compare protected observations of the interface and inspect the source behind them.' : 'Private documents and images for this project: their structure, and the evidence found in them.'}>
+    <SessionGate>{session => <Library session={session} visual={visual} key={String(visual)} />}</SessionGate>
+  </Page>
 }
 
 function Library({session, visual}: {session: Session; visual: boolean}) {

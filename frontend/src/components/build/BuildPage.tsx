@@ -1,95 +1,46 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { Link, useSearchParams } from 'react-router'
-import { ApiError } from '../../api/client'
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router'
 import { BuildCompletion } from './BuildCompletion'
 import {
-  activateSession, currentSession, getObligations, getRun, revokeSession, transition,
+  getObligations, getRun, transition,
   type OperatorSession, type RunView, type ObligationView,
 } from '../../api/build'
+import { ApiError } from '../../api/http'
+import { usePageParams } from '../../project/context'
+import { pageHref } from '../../routes'
+import { SessionGate } from '../../session/SessionGate'
+import { Page } from '../../shell/Page'
+import '../../legacy/build.css'
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : 'Build request failed'
 }
 
 function expired(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 401 ||
-    ['BUILD_OPERATOR_SESSION_REQUIRED', 'BUILD_CSRF_REQUIRED'].includes(error.code))
+  return error instanceof ApiError && error.unpaired
 }
 
 const tiers = ['Claim', 'Execution observation', 'Controlled check', 'Independent probe']
 
 export function BuildPage() {
-  const [session, setSession] = useState<OperatorSession | null>(null)
-  const [checking, setChecking] = useState(true)
-  const [unavailable, setUnavailable] = useState(false)
-  const [code, setCode] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [params, setParams] = useSearchParams()
+  return <Page title="Build" description="One approved revision, applied to an isolated candidate and verified separately from the code that wrote it.">
+    <SessionGate>{(session, recheck) => <Runs session={session} onSessionExpired={recheck} />}</SessionGate>
+  </Page>
+}
+
+function Runs({ session, onSessionExpired }: { session: OperatorSession; onSessionExpired: () => void }) {
+  const [params, setParams] = usePageParams()
   const run = params.get('run') ?? ''
   const [inputRun, setInputRun] = useState(run)
-  const sessionExpired = useCallback(() => setSession(null), [])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    currentSession(controller.signal).then(setSession).catch((reason: unknown) => {
-      if (!controller.signal.aborted && !(reason instanceof ApiError && reason.status === 401)) {
-        if (reason instanceof ApiError && reason.code === 'BUILD_DISABLED') setUnavailable(true)
-        setError(message(reason))
-      }
-    }).finally(() => { if (!controller.signal.aborted) setChecking(false) })
-    return () => controller.abort()
-  }, [])
-
-  async function pair(event: FormEvent) {
-    event.preventDefault()
-    setBusy(true)
-    setError('')
-    try {
-      setSession(await activateSession(code.trim()))
-      setCode('')
-    } catch (reason) { setError(message(reason)) } finally { setBusy(false) }
-  }
-
-  async function unpair() {
-    if (!session) return
-    setBusy(true)
-    setError('')
-    try {
-      await revokeSession(session.csrf)
-      setSession(null)
-    } catch (reason) { setError(message(reason)) } finally { setBusy(false) }
-  }
-
-  return <main className="shell">
-    <header><nav className="app-nav"><Link to="/">Projects</Link> <Link to="/plan">Engineering plans</Link></nav>
-      <h1>Build</h1>
-    </header>
-    {error ? <p role="alert" className="error">{error}</p> : null}
-    {checking ? <p role="status">Checking operator session…</p> : null}
-    {!checking && !session && !unavailable ? <section className="card">
-      <h2>Pair this browser</h2>
-      <p>Issue a project pairing code with <code>buildlens build pair PROJECT</code> in your local terminal.</p>
-      <form onSubmit={pair}>
-        <label>Single-use pairing code<input type="password" value={code} required maxLength={128}
-          autoComplete="one-time-code" onChange={event => setCode(event.target.value)} /></label>
-        <button disabled={busy}>{busy ? 'Pairing…' : 'Pair browser'}</button>
-      </form>
-    </section> : null}
-    {session ? <>
-      <section className="card">
-        <div className="section-heading"><h2>Project <code>{session.project}</code></h2>
-          <button type="button" disabled={busy} onClick={() => void unpair()}>Disconnect browser</button></div>
-        <form onSubmit={event => { event.preventDefault(); setParams({ run: inputRun.trim() }) }}>
-          <label>Build run<input value={inputRun} required maxLength={36}
-            onChange={event => setInputRun(event.target.value)} /></label>
-          <button type="submit">Open run</button>
-        </form>
-      </section>
-      {run ? <RunPanel key={session.project + run} session={session} run={run}
-        onSessionExpired={sessionExpired} /> : null}
-    </> : null}
-  </main>
+  return <>
+    <form className="g-inline-form" onSubmit={event => { event.preventDefault(); setParams({ run: inputRun.trim() }) }}>
+      <label>Build run<input value={inputRun} required maxLength={36}
+        onChange={event => setInputRun(event.target.value)} /></label>
+      <button type="submit">Open run</button>
+    </form>
+    {run ? <RunPanel key={session.project + run} session={session} run={run}
+      onSessionExpired={onSessionExpired} /> : null}
+  </>
 }
 
 function RunPanel({ session, run, onSessionExpired }: {
@@ -148,7 +99,7 @@ function RunPanel({ session, run, onSessionExpired }: {
         <h2>{state.status.replaceAll('_', ' ')}</h2>
         <p>Run <code>{run}</code></p>
         <p>Candidate <code>{state.checkpoint}</code></p>
-        <Link to={`/explain?project=${state.grant.project}&kind=build&run=${state.grant.run}`}>Explain this Build</Link>
+        <Link to={pageHref(state.grant.project, 'explain', { kind: 'build', run: state.grant.run })}>Explain this Build</Link>
         <p>Strategy {state.grant.strategy} · {state.grant.approval ? 'Approval generation ' + state.grant.approval_generation : 'Legacy approval'} · Independent verification required</p>
         <p>Approved revision <code>{state.grant.revision_digest}</code></p>
         <p>Baseline <code>{state.grant.baseline}</code></p>

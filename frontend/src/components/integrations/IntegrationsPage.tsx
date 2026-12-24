@@ -9,7 +9,7 @@ import { shortDigest, useAction, useOperatorLoad } from '../operator/hooks'
 
 /** Stage 35 governed connections workspace (/integrations). */
 export default function IntegrationsPage() {
-  return <OperatorWorkspace eyebrow="Milestone G · Stage 35" title="Integrations"
+  return <OperatorWorkspace title="Integrations"
     intro={<>Governed, project-scoped connections to GitHub, GitHub Actions, Jira, Confluence, Grafana Cloud (read-only) and Google Cloud (read-only). Grants, catalog trust and CI approvals are terminal-only; this browser can preview and approve exact digests only.</>}>
     {(session, expire) => <Workspace session={session} onExpired={expire} />}
   </OperatorWorkspace>

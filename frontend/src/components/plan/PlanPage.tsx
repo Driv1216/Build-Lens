@@ -1,11 +1,14 @@
 import { StrategyReview } from '../knowledge/StrategyReview'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { Link, useSearchParams } from 'react-router'
-import { listProjects } from '../../api/projects'
+import { Link } from 'react-router'
 import { latestSnapshot } from '../../api/snapshots'
 import { createPlan, exportRevision, getPlan, getPlanHistory, getPlans, getRevision, planAction, verifyRevision } from '../../api/planning'
 import type { Family, Intent, PlanState, Preview, Requirement, Retained } from '../../api/planning'
+import { usePageParams } from '../../project/context'
+import { pageHref } from '../../routes'
+import { Page } from '../../shell/Page'
+import '../../legacy/plan.css'
 import { useLatestRequest, useRequest } from '../architecture/useRequest'
 import { PlanDocument } from './PlanDocument'
 import { PlanEvidence } from './PlanEvidence'
@@ -192,7 +195,7 @@ function Workspace({ project, id, snapshot, revision, change }: {
       </label>
       {retained && <>
         <StrategyReview key={revision} project={project} plan={id} retained={retained} />
-        <Link to={`/explain?project=${project}&kind=plan&parent=${id}&run=${revision}`}>Explain this revision</Link>
+        <Link to={pageHref(project, 'explain', { kind: 'plan', parent: id, run: revision })}>Explain this revision</Link>
         <button type="button" disabled={Boolean(working)} onClick={() => {
           setWorking('verify')
           setError('')
@@ -287,36 +290,24 @@ function Workspace({ project, id, snapshot, revision, change }: {
 }
 
 export function PlanPage() {
-  const [params, setParams] = useSearchParams()
-  const projects = useRequest(signal => listProjects(signal), [])
-  const project = params.get('project') || projects.value?.[0]?.id || ''
+  const [params, setParams] = usePageParams()
+  const project = params.get('project') ?? ''
   const plan = params.get('plan') ?? ''
   const revision = params.get('revision') ?? ''
   const latest = useRequest(signal => project ? latestSnapshot(project, signal) : Promise.resolve(null), [project])
   const plans = useRequest(signal => project ? getPlans(project, signal) : Promise.resolve([]), [project, plan])
   const snapshot = params.get('snapshot') || latest.value?.id || ''
   const scope = (values: Record<string, string>) => setParams(new URLSearchParams(values))
-  return <main className="shell plan-shell">
-    <header className="plan-hero">
-      <nav className="app-nav" aria-label="BuildLens"><Link to="/">BuildLens</Link> <Link to="/architecture">Architecture</Link>
-        <Link to="/flows">Flow traces</Link> <Link to="/impact">Engineering impact</Link></nav>
-      <h1>Engineering plans</h1>
-      <p className="subtitle">Plan a change against repository evidence, compatibility constraints, and verification obligations.</p>
-    </header>
-    <section className="card plan-toolbar" aria-label="Plan scope">
-      <label>Project<select value={project} onChange={event => scope({ project: event.target.value })}>
-        {projects.value?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-      </select></label>
+  return <Page title="Plan" description="Plan a change against repository evidence, compatibility constraints and verification obligations.">
+    <section className="plan-toolbar" aria-label="Plan scope">
       <label>Plan<select value={plan} onChange={event => scope({
         project, ...(event.target.value ? { plan: event.target.value } : {}), ...(snapshot ? { snapshot } : {}),
       })}>
         <option value="">New plan</option>
         {plans.value?.map(item => <option key={item.id} value={item.id}>{item.objective}</option>)}
       </select></label>
-      <label>Snapshot for new or revised plans<input value={snapshot}
-        onChange={event => scope({ project, plan, revision, snapshot: event.target.value })} /></label>
     </section>
-    {(projects.error || plans.error) && <p role="alert">{projects.error || plans.error}</p>}
+    {plans.error && <p role="alert" className="error">{plans.error}</p>}
     {!plan && project && snapshot && <NewPlan key={`${project}/${snapshot}`} project={project} snapshot={snapshot}
       save={async (intent, signal) => {
         const value = await createPlan(project, intent, signal)
@@ -326,5 +317,5 @@ export function PlanPage() {
     {!snapshot && !plan && <p className="note">Select a project with a published snapshot.</p>}
     {plan && <Workspace key={`${project}/${plan}/${revision}`} project={project} id={plan}
       snapshot={snapshot} revision={revision} change={next => scope({ project, snapshot, plan, revision: next })} />}
-  </main>
+  </Page>
 }

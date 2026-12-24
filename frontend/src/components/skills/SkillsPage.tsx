@@ -7,7 +7,7 @@ import { shortDigest, useAction, useOperatorLoad } from '../operator/hooks'
 
 /** Stage 36 skills workspace (/skills). */
 export default function SkillsPage() {
-  return <OperatorWorkspace eyebrow="Milestone G · Stage 36" title="Skills"
+  return <OperatorWorkspace title="Skills"
     intro={<>Typed, versioned engineering procedures. Imported packages stay quarantined until a terminal trust decision over the exact closure digest; scripts inside packages are inert and never run.</>}>
     {(session, expire) => <Workspace session={session} onExpired={expire} />}
   </OperatorWorkspace>

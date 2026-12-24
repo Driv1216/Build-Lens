@@ -133,11 +133,11 @@ export function RunsBrowser() {
           <div className="chart">
             <ResponsiveContainer width="100%" height={Math.max(220, rows.length * 22)}>
               <BarChart data={chart} layout="vertical" margin={{ left: 160 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#2b384e" />
-                <XAxis type="number" stroke="#9fb0ca" />
-                <YAxis type="category" dataKey="pipeline" stroke="#9fb0ca" width={200} />
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--line)" />
+                <XAxis type="number" stroke="var(--muted)" />
+                <YAxis type="category" dataKey="pipeline" stroke="var(--muted)" width={200} />
                 <Tooltip />
-                <Bar dataKey="value" fill="#7aa2ff" />
+                <Bar dataKey="value" fill="var(--data-1)" />
               </BarChart>
             </ResponsiveContainer>
           </div>

@@ -25,6 +25,7 @@ export type ArtifactChange = { state: 'ADDED' | 'UNCHANGED' | 'CHANGED' | 'REMOV
 export type ArtifactChangePage = { items: ArtifactChange[]; total: number; limit: number; offset: number }
 
 export function latestSnapshot(projectId: string, signal?: AbortSignal): Promise<Snapshot> { return request(`/projects/${projectId}/snapshots/latest`, { signal }) }
+export function getSnapshot(projectId: string, snapshotId: string, signal?: AbortSignal): Promise<Snapshot> { return request(`/projects/${projectId}/snapshots/${snapshotId}`, { signal }) }
 export function createSnapshot(projectId: string, signal?: AbortSignal): Promise<Snapshot> { return request(`/projects/${projectId}/snapshots`, { method: 'POST', body: '{}', signal }) }
 export function listArtifacts(projectId: string, snapshotId: string, offset = 0, signal?: AbortSignal): Promise<ArtifactPage> { return request(`/projects/${projectId}/snapshots/${snapshotId}/artifacts?limit=100&offset=${offset}`, { signal }) }
 export function listArtifactChanges(projectId: string, snapshotId: string, offset = 0, signal?: AbortSignal): Promise<ArtifactChangePage> { return request(`/projects/${projectId}/snapshots/${snapshotId}/changes?limit=100&offset=${offset}`, { signal }) }

@@ -1,4 +1,4 @@
-import { ApiError } from './client'
+import { send as response } from './http'
 
 export type OperatorSession = { project: string; csrf: string; expires_in_seconds: number }
 export type BuildTask = {
@@ -35,19 +35,6 @@ export type ObligationView = {
   generation: number; checkpoint: string; obligations: BuildObligation[]
 }
 export type RunView = { state: BuildRun; digest: string; grantDigest: string }
-
-async function response(path: string, init: RequestInit = {}): Promise<Response> {
-  const result = await fetch('/api/v1' + path, {
-    ...init, credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', ...init.headers },
-  })
-  if (!result.ok) {
-    const body = await result.json().catch(() => null)
-    const code = typeof body?.detail?.code === 'string' ? body.detail.code : 'BUILD_REQUEST_FAILED'
-    throw new ApiError(result.status, code, code.replaceAll('_', ' ').toLowerCase())
-  }
-  return result
-}
 
 export async function currentSession(signal?: AbortSignal): Promise<OperatorSession> {
   return (await response('/build-sessions/current', { signal })).json()

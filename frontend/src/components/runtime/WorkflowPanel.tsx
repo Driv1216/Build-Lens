@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
-import { activateSession, currentSession, type OperatorSession } from '../../api/build'
+import { useContext, useEffect, useState } from 'react'
+import type { OperatorSession } from '../../api/build'
 import { runtimeRequest, type Workflow } from '../../api/runtime'
+import { SessionContext } from '../../session/context'
 
 type Props = {
   project: string; nativeRun: string; revision: string
@@ -10,8 +11,8 @@ type Props = {
 
 export function WorkflowPanel({ project, nativeRun, revision, definition, verification,
   operator, confirmation, onAdvance, onManaged }: Props) {
-  const [session, setSession] = useState(operator ?? null)
-  const [code, setCode] = useState('')
+  const shared = useContext(SessionContext)
+  const session = operator ?? (shared?.state.status === 'paired' ? shared.state.session : null)
   const [history, setHistory] = useState<Workflow[]>([])
   const [workflow, setWorkflow] = useState<Workflow | null>(null)
   const [busy, setBusy] = useState(false)
@@ -34,14 +35,6 @@ export function WorkflowPanel({ project, nativeRun, revision, definition, verifi
     }
     return () => controller.abort()
   }, [project, workflow?.id, workflow?.generation, workflow?.pending_ref])
-  useEffect(() => {
-    if (operator) return
-    const controller = new AbortController()
-    void currentSession(controller.signal).then(value => {
-      if (!controller.signal.aborted) setSession(value)
-    }).catch(() => { /* Pairing is offered below. */ })
-    return () => controller.abort()
-  }, [operator])
   useEffect(() => {
     if (session?.project !== project) return
     const controller = new AbortController()
@@ -79,14 +72,9 @@ export function WorkflowPanel({ project, nativeRun, revision, definition, verifi
     <h3>Production workflow</h3>
     <p>Each advance runs a bounded native operation. Reopening reads retained progress.</p>
     {error ? <p role="alert">{error}</p> : null}
-    {session?.project !== project ? <form onSubmit={event => {
-      event.preventDefault(); void perform(async () => { setSession(await activateSession(code)); setCode('') })
-    }}>
-      <p>Issue a project pairing code with <code>buildlens build pair PROJECT</code>.</p>
-      <label>Operator pairing code<input type="password" required autoComplete="one-time-code"
-        value={code} onChange={event => setCode(event.target.value)} /></label>
-      <button disabled={busy}>Pair workflow controls</button>
-    </form> : <>
+    {session?.project !== project ? shared?.state.status === 'disabled'
+      ? <p className="note">Workflow controls need a paired browser, and pairing is turned off on this server.</p>
+      : <p>Workflow controls need this browser to be paired with the project. <button type="button" onClick={() => shared?.openPairing()}>Pair this browser</button></p> : <>
       {history.map(item => <button key={item.id} disabled={busy}
         onClick={() => void perform(() => refresh(item.id))}>Open workflow {item.id} · {item.status}</button>)}
       {!workflow && definition === 'verification_repair' ? <label><input type="checkbox"

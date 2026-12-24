@@ -1,0 +1,35 @@
+@layer page {
+  /* The one recommended step: the strongest rule on the page */
+  .next { display: grid; gap: var(--s2); justify-items: start; padding: var(--s4) 0; border-top: 2px solid var(--text); border-bottom: 1px solid var(--line); }
+  .next-title { font: var(--type-section); font-size: 1.125rem; }
+  .next-link { display: inline-flex; align-items: center; min-height: var(--control-height); padding: var(--s1) var(--s3); background: var(--text); color: var(--surface); border-radius: var(--radius); font-weight: 550; text-decoration: none; }
+  .next-link:hover { background: var(--muted); }
+
+  .ledger { list-style: none; padding: 0; border-top: 1px solid var(--line); }
+  .ledger-row { grid-template-columns: 6rem minmax(0, 1fr); padding: var(--s2) 0; align-items: center; }
+  .ledger-row > .margin { align-self: stretch; display: flex; align-items: center; padding: 0 0 0 var(--s3); border-left: 3px solid var(--line); }
+  .ledger-ok > .margin { border-left-color: var(--ok); }
+  .ledger-warn > .margin { border-left-color: var(--warn); }
+  .ledger-fail > .margin { border-left-color: var(--fail); }
+  .ledger-body { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s1) var(--s4); min-height: var(--control-height); }
+  .ledger-body > div:first-child { flex: 1 1 16rem; min-width: 0; }
+  .ledger-body strong { margin-right: var(--s2); }
+  .ledger-body > .row { margin-left: auto; }
+  @media (max-width: 480px) {
+    .ledger-row { grid-template-columns: 5.25rem minmax(0, 1fr); gap: var(--s2); }
+    .ledger-body > .row { margin-left: 0; }
+    .ledger-row > .margin { padding-left: var(--s2); }
+  }
+
+  .project-list { list-style: none; padding: 0; border-top: 1px solid var(--line); }
+  .project-list li { border-bottom: 1px solid var(--line); }
+  .project-list a { display: grid; gap: 0 var(--s4); grid-template-columns: minmax(8rem, 16rem) minmax(0, 1fr) auto; align-items: baseline; padding: var(--s3) var(--s2); color: var(--text); text-decoration: none; }
+  .project-list a:hover { background: var(--sunken); }
+  .project-list a strong { color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  .project-list code { color: var(--muted); }
+  .project-form { display: grid; gap: var(--s3) var(--s4); grid-template-columns: minmax(10rem, 1fr) minmax(14rem, 2fr) auto; align-items: end; max-width: 60rem; }
+  @media (max-width: 799px) { .project-form, .project-list a { grid-template-columns: minmax(0, 1fr); } }
+
+  .record-section { display: grid; gap: var(--s4); }
+  .pager { display: flex; align-items: center; gap: var(--s3); padding: var(--s2) 0; }
+}

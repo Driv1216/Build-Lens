@@ -224,7 +224,7 @@ export type ContextResponse = {
     lexical_count: number
     semantic_count: number
   }
-  reranker_state: 'completed' | 'not_requested' | 'not_needed'
+  reranker_state: 'completed' | 'not_requested' | 'not_needed' | 'skipped_query_limit'
   reranker_contract: RerankerStatus['contract'] | null
   item_count: number
   items: ContextEvidence[]

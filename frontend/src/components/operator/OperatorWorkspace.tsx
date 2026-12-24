@@ -1,124 +1,28 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { Link } from 'react-router'
-import { activateSession, currentSession, revokeSession, type OperatorSession } from '../../api/build'
-import { ApiError } from '../../api/client'
-import { OperatorApiError, type Page } from '../../api/operator'
+import { useCallback, useState, type ReactNode } from 'react'
+import type { OperatorSession } from '../../api/build'
+import { OperatorApiError, type Page as EventPage } from '../../api/operator'
+import { SessionGate } from '../../session/SessionGate'
+import { Page } from '../../shell/Page'
+import '../../legacy/operator.css'
 
 /**
- * Pairing shell shared by the Milestone G workspaces. The session cookie is HttpOnly; only its
- * CSRF token is held in memory. Children are keyed by project and pairing generation, so every
- * piece of workspace state is discarded on unpairing, expiry or a different project pairing.
+ * Frame of the integrations, skills and reviews workspaces. The gate keys its children by project
+ * and pairing, so workspace state is discarded on disconnect, expiry or another pairing.
  */
-export function OperatorWorkspace({ title, eyebrow, intro, children }: {
-  title: string; eyebrow: string; intro: ReactNode
+export function OperatorWorkspace({ title, intro, children }: {
+  title: string; intro: ReactNode
   children: (session: OperatorSession, onExpired: () => void) => ReactNode
 }) {
-  const [session, setSession] = useState<OperatorSession | null>(null)
-  const [generation, setGeneration] = useState(0)
-  const [checking, setChecking] = useState(true)
-  const [pairingUnavailable, setPairingUnavailable] = useState(false)
-  const [code, setCode] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-
-  const expire = useCallback(() => {
-    setSession(null)
-    setGeneration(value => value + 1)
-    setNotice('The browser pairing expired or was revoked. Workspace data was cleared.')
-  }, [])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    currentSession(controller.signal).then(setSession).catch((reason: unknown) => {
-      if (controller.signal.aborted) return
-      if (reason instanceof ApiError && reason.code === 'BUILD_DISABLED') setPairingUnavailable(true)
-      else if (!(reason instanceof ApiError && [401, 403].includes(reason.status))) {
-        setError(reason instanceof Error ? reason.message : 'Unable to reach the BuildLens API.')
-      }
-    }).finally(() => { if (!controller.signal.aborted) setChecking(false) })
-    return () => controller.abort()
-  }, [])
-
-  // Clear everything when the pairing lifetime ends, even without a failing request.
-  useEffect(() => {
-    if (!session) return
-    const timer = window.setTimeout(expire, Math.max(1, session.expires_in_seconds) * 1000)
-    return () => window.clearTimeout(timer)
-  }, [session, expire])
-
-  async function pair(event: FormEvent) {
-    event.preventDefault()
-    setBusy(true)
-    setError('')
-    setNotice('')
-    try {
-      const next = await activateSession(code.trim())
-      setGeneration(value => value + 1)
-      setSession(next)
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Pairing failed')
-    } finally {
-      setCode('')
-      setBusy(false)
-    }
-  }
-
-  async function unpair() {
-    if (!session) return
-    setBusy(true)
-    setError('')
-    try {
-      await revokeSession(session.csrf)
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Disconnect failed')
-    } finally {
-      // Clear locally even if the server call failed; the cookie expires independently.
-      setSession(null)
-      setGeneration(value => value + 1)
-      setBusy(false)
-    }
-  }
-
-  return <main className="shell g-shell">
-    <header>
-      <nav className="app-nav" aria-label="Workspaces"><Link to="/">Projects</Link> <Link to="/integrations">Integrations</Link> <Link to="/skills">Skills</Link> <Link to="/reviews">Reviews</Link></nav>
-      <p className="eyebrow">{eyebrow}</p>
-      <h1>{title}</h1>
-      <div className="subtitle">{intro}</div>
-    </header>
-    {error ? <p role="alert" className="error">{error}</p> : null}
-    {notice ? <p role="status" className="note">{notice}</p> : null}
-    {checking ? <p role="status">Checking operator pairing…</p> : null}
-    {!checking && pairingUnavailable ? <section className="card" aria-labelledby="pairing-off">
-      <h2 id="pairing-off">Pairing unavailable</h2>
-      <p>This server has no feature that permits browser pairing (all Milestone G flags are off and Build is disabled). Enable a flag in the backend settings and restart.</p>
-    </section> : null}
-    {!checking && !session && !pairingUnavailable ? <section className="card" aria-labelledby="pair-heading">
-      <h2 id="pair-heading">Pair this browser with one project</h2>
-      <p>Issue a single-use code in your local terminal with <code>buildlens build pair PROJECT</code>. The pairing covers exactly one project; pair again to switch.</p>
-      <form onSubmit={pair}>
-        <label>Single-use pairing code<input type="password" value={code} required maxLength={128}
-          autoComplete="one-time-code" onChange={event => setCode(event.target.value)} /></label>
-        <button disabled={busy}>{busy ? 'Pairing…' : 'Pair browser'}</button>
-      </form>
-    </section> : null}
-    {session ? <>
-      <section className="card g-pairing" aria-label="Project pairing">
-        <div className="section-heading">
-          <p>Paired project <code>{session.project}</code></p>
-          <button type="button" disabled={busy} onClick={() => void unpair()}>Disconnect browser</button>
-        </div>
-        <p className="note">Terminal-only decisions are never accepted from this browser. You will see the exact confirmation digest to confirm in a terminal instead.</p>
-      </section>
-      <div key={session.project + ':' + generation}>{children(session, expire)}</div>
-    </> : null}
-  </main>
+  return <Page title={title} description={intro} className="g-shell">
+    <SessionGate>{(session, recheck) => <>
+      <p className="note">Terminal-only decisions are never accepted from this browser. You will see the exact digest to confirm in a terminal instead.</p>
+      {children(session, recheck)}
+    </>}</SessionGate>
+  </Page>
 }
 
-/** Explicit rendering of a Milestone G error: unpaired, disabled, terminal-only or uncertain. */
 /**
- * Explicit rendering of a Milestone G error: unpaired, disabled, terminal-only or uncertain.
+ * Explicit rendering of a paired-workspace error: unpaired, disabled, terminal-only or uncertain.
  * ``cli`` is a terminal command template; ``{request}`` and ``{digest}`` are filled from the
  * refused request so the terminal confirms the identical request.
  */
@@ -138,7 +42,7 @@ export function OperatorError({ error, cli }: { error: unknown; cli?: string }) 
   }
   return <div role="alert" className="g-callout g-danger">
     <p><strong>{error.message}</strong></p>
-    <p className="note">Status {error.status} · code <code>{error.code}</code> · kind <code>{error.kind}</code>{error.retryAfterSeconds ? ` · retry after ${error.retryAfterSeconds}s` : ''}</p>
+    <p className="note">Status {error.status} · code <code>{error.code}</code>{error.serverKind ? <> · kind <code>{error.serverKind}</code></> : null}{error.retryAfterSeconds ? ` · retry after ${error.retryAfterSeconds}s` : ''}</p>
     {error.attempt ? <p>Delivery may already have happened. Attempt <code>{error.attempt}</code> must be reconciled; do not resubmit.</p> : null}
   </div>
 }
@@ -163,7 +67,7 @@ type Event = { id: string; at: string; actor: string; auth_channel: string; acti
 
 /** Paged, read-only audit viewer. */
 export function AuditLog({ load, onExpired }: {
-  load: (cursor: string | null) => Promise<Page<Event>>; onExpired: () => void
+  load: (cursor: string | null) => Promise<EventPage<Event>>; onExpired: () => void
 }) {
   const [items, setItems] = useState<Event[]>([])
   const [cursor, setCursor] = useState<string | null>(null)

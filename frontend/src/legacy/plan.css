@@ -1,0 +1,18 @@
+@layer legacy {
+  .plan-toolbar { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: end; }
+  .plan-toolbar label { flex: 0 1 28rem; min-width: min(12rem, 100%); }
+  .plan-columns { display: grid; grid-template-columns: minmax(0, 2.5fr) minmax(15rem, 1fr); gap: var(--s5); align-items: start; }
+  .plan-document, .plan-form { min-width: 0; }
+  .plan-tabs { display: flex; flex-wrap: wrap; gap: var(--s2); margin: var(--s4) 0; }
+  .plan-tabs button[aria-pressed='true'] { background: var(--selected); border-color: var(--accent); }
+  .plan-section { padding: var(--s3) 0; }
+  .plan-section + .plan-section { border-top: 1px solid var(--line); }
+  .plan-section li, .plan-obligations li { margin-bottom: var(--s2); }
+  .plan-reference { min-height: 1.5rem; margin: 2px var(--s1) 2px 0; padding: 0 var(--s2); text-align: left; overflow-wrap: anywhere; color: var(--accent); }
+  .plan-inspector { position: sticky; top: calc(var(--topbar) + var(--s2)); }
+  .plan-code { max-height: 24rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .plan-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s3); }
+  .plan-inline { display: flex; gap: var(--s2); align-items: center; }
+  .plan-wrap { overflow-wrap: anywhere; }
+  @media (max-width: 799px) { .plan-columns, .plan-form-grid { grid-template-columns: minmax(0, 1fr); } .plan-inspector { position: static; } }
+}

@@ -1,0 +1,42 @@
+@import './understand.css';
+@layer legacy {
+  .lab-scope { max-width: 24rem; }
+  .arch-tree { list-style: none; padding-left: var(--s3); }
+  .explore-column > .arch-tree { padding-left: 0; }
+  .arch-tree li { padding: 2px 0; }
+  .tree-toggle { min-height: 1.5rem; min-width: 1.5rem; padding: 0; border: 0; background: transparent; color: var(--muted); }
+  .arch-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); gap: 0 var(--s4); list-style: none; padding: 0; }
+  .arch-card { display: grid; gap: 2px; padding: var(--s2) 0; border-top: 1px solid var(--line); }
+  .edge-list { display: grid; gap: var(--s1); list-style: none; padding: 0; }
+  .edge-line { overflow-wrap: anywhere; }
+  .breadcrumbs button + button::before { content: '/'; color: var(--muted); padding: 0 var(--s1); }
+  .matrix-wrap, .neighbourhood { max-width: 100%; overflow: auto; }
+  table.dsm { width: auto; }
+  table.dsm th, table.dsm td { min-width: 1.75rem; padding: var(--s1); border: 1px solid var(--line); text-align: center; }
+  table.dsm th[scope='row'] { text-align: left; white-space: nowrap; }
+  table.dsm td.diagonal { background: var(--sunken); }
+  table.dsm td.filled { background: var(--selected); }
+  table.dsm td.cyclic { background: var(--warn-bg); }
+  .neighbourhood svg { color: var(--control); max-width: none; }
+  .arch-edge { stroke: var(--control); stroke-width: 1.2; }
+  .arch-edge.class-deferred, .arch-edge.class-type_level { stroke-dasharray: 4 3; }
+  .arch-node { cursor: pointer; }
+  .arch-node rect { fill: var(--surface); stroke: var(--control); }
+  .arch-node.origin rect { stroke: var(--accent); stroke-width: 2; }
+  .arch-node text { fill: var(--text); font-size: 12px; }
+  .witness { display: grid; gap: 2px; margin: var(--s1) 0; }
+  .path-form { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: end; }
+  .api-view .api-site { margin-bottom: var(--s3); }
+  .api-view .api-branch { list-style: none; margin: 2px 0 2px var(--s2); }
+  .api-view .conditions { display: flex; flex-wrap: wrap; gap: var(--s1); }
+  .api-view code { margin-right: .35rem; }
+  pre.attributes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 20rem; }
+  .views details { margin: var(--s2) 0; }
+  .views .tag-list { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); list-style: none; padding: 0; }
+  .views .layer-rank { display: flex; flex-wrap: wrap; gap: var(--s3); }
+  .views, .views-table { min-width: 0; }
+  .rules textarea { font: var(--type-code); }
+  .badge.conformance-not_satisfied { color: var(--fail); }
+  .badge.conformance-satisfied_in_observed_graph { color: var(--ok); }
+  .badge.conformance-not_determinable, .badge.conformance-selector_matches_nothing { color: var(--warn); }
+}

@@ -1,8 +1,8 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { ApiError } from '../../api/client'
 import * as api from '../../api/build'
+import { Providers } from '../../test/render'
 import { BuildPage } from './BuildPage'
 
 vi.mock('../../api/build', () => ({
@@ -15,8 +15,9 @@ beforeEach(() => vi.resetAllMocks())
 
 test('disabled controls do not offer browser pairing', async () => {
   vi.mocked(api.currentSession).mockRejectedValue(new ApiError(503, 'BUILD_DISABLED', 'Build disabled'))
-  render(<MemoryRouter><BuildPage /></MemoryRouter>)
-  expect(await screen.findByRole('alert')).toHaveTextContent('Build disabled')
+  render(<Providers><BuildPage /></Providers>)
+  expect(await screen.findByRole('heading', { name: 'Turned off on this server' })).toBeInTheDocument()
+  expect(screen.getByText('BUILDLENS_BUILD_ENABLED=true')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Pair browser' })).not.toBeInTheDocument()
 })
 
@@ -45,8 +46,8 @@ test('paired approval binds the displayed grant, generation and CSRF token', asy
   })
   vi.mocked(api.getObligations).mockResolvedValue({ generation: 0, checkpoint, obligations: [] })
   vi.mocked(api.transition).mockResolvedValue()
-  render(<MemoryRouter initialEntries={['/build?run=' + run]}><BuildPage /></MemoryRouter>)
-  const code = await screen.findByLabelText('Single-use pairing code')
+  render(<Providers path={'/build?run=' + run}><BuildPage /></Providers>)
+  const code = await screen.findByLabelText('Pairing code')
   fireEvent.change(code, { target: { value: 'pairing-code' } })
   fireEvent.click(screen.getByRole('button', { name: 'Pair browser' }))
   const approve = await screen.findByRole('button', { name: 'Approve displayed write grant' })

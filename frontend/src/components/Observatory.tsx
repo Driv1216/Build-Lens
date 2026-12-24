@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router'
-import { activateSession, currentSession, operatorRequest, revokeSession, type OperatorSession } from '../api/build'
+import { operatorRequest, type OperatorSession } from '../api/build'
+import { SessionGate } from '../session/SessionGate'
+import { Page } from '../shell/Page'
 import { Comparison, Registration, RevisionForm } from './EvaluationForms'
-import './observatory.css'
+import '../legacy/observatory.css'
 
 type Span = {id: string; parent: string | null; operation: string; offset_ns: number; duration_ns: number | null; exclusive_ns: number | null; status: string; error?: string}
 type Observation = {kind: string; span: string | null; attributes: Record<string, unknown>}
 type Row = {name?: string; split?: string; verdict?: string; id: string; fingerprint: string; created_at: string; state?: string; operation?: string; family?: string; purpose?: string; source?: string; slot?: string}
 type Detail = Row & {trace?: string; experiment?: string; dataset?: string; summary?: unknown; checks?: {findings: {code:string; classification:string; span:string}[]}; payload: {cases?:{traces:Record<string,string>}[]; split?:string; spans?: Span[]; events?: Observation[]; gaps?: string[]; cursor?: number; digest?: string; contract?: {expected: number}; proposal?: {calls: unknown[]}}; related?: {trace: string; kind: string}[]}
-type Page = {rows: Row[]; more: boolean}
+type RecordPage = {rows: Row[]; more: boolean}
 type Form = Record<string, unknown>
 const kinds = ['traces', 'datasets', 'experiments', 'trials', 'reviews', 'failures', 'findings', 'regressions', 'exports', 'attempts', 'feedback', 'archives']
 const pretty = (value: unknown) => JSON.stringify(value, null, 2)
@@ -47,39 +48,22 @@ export function Timeline({ record, select }: {record: Detail; select: (s: Span) 
   </section>
 }
 
+const PAGES: Record<string, { title: string; kind: string; description: string }> = {
+  runs: { title: 'Traces', kind: 'traces', description: 'What BuildLens itself did: timing, model use and recorded gaps for each run.' },
+  evaluations: { title: 'Evaluations', kind: 'experiments', description: 'Datasets, experiments and their reviewed results.' },
+  failures: { title: 'Debug', kind: 'failures', description: 'Failures captured from traces, with their diagnosis and regression cases.' },
+}
+
 export default function Observatory({page}: {page: string}) {
-  const [session, setSession] = useState<OperatorSession>()
-  const [code, setCode] = useState('')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  useEffect(() => {
-    const controller = new AbortController()
-    currentSession(controller.signal).then(s => { if (!controller.signal.aborted) setSession(s) })
-      .catch(() => undefined).finally(() => { if (!controller.signal.aborted) setLoading(false) })
-    return () => controller.abort()
-  }, [])
-  return <main className="obs">
-    <nav><Link to="/">BuildLens</Link><Link to="/runs">Execution traces</Link><Link to="/evaluations">Evaluations</Link><Link to="/failures">Failures</Link></nav>
-    <div className="eyebrow">Engineering evidence</div>
-    <h1>{page === 'runs' ? 'Execution traces' : page === 'evaluations' ? 'Evaluations' : 'Failure investigations'}</h1>
-    {loading ? <p role="status">Checking operator session…</p> : session ? <>
-      <div className="obs-line"><code>{session.project}</code><button className="disclosure" onClick={async () => {
-        try { await revokeSession(session.csrf); setSession(undefined) } catch { setError('Session could not be revoked.') }
-      }}>End session</button></div>
-      <Workbench session={session} initial={page === 'runs' ? 'traces' : page === 'evaluations' ? 'experiments' : 'failures'} />
-    </> : <form className="card" onSubmit={async e => {
-      e.preventDefault()
-      try { setSession(await activateSession(code.trim())); setCode(''); setError('') }
-      catch { setError('Pairing failed. Check the code and operator settings.') }
-    }}><label>Project pairing code<input type="password" value={code} autoComplete="off" onChange={e => setCode(e.target.value)} required /></label>
-      <button>Connect to project</button></form>}
-    {error && <p role="alert">{error}</p>}
-  </main>
+  const { title, kind, description } = PAGES[page]
+  return <Page title={title} description={description} className="obs">
+    <SessionGate>{session => <Workbench key={kind} session={session} initial={kind} />}</SessionGate>
+  </Page>
 }
 
 function Workbench({session, initial}: {session: OperatorSession; initial: string}) {
   const [kind, setKind] = useState(initial)
-  const [page, setPage] = useState<Page>({rows: [], more: false})
+  const [page, setPage] = useState<RecordPage>({rows: [], more: false})
   const [offset, setOffset] = useState(0)
   const [owner, setOwner] = useState('')
   const [record, setRecord] = useState<Detail>()
@@ -95,7 +79,7 @@ function Workbench({session, initial}: {session: OperatorSession; initial: strin
   useEffect(() => {
     const controller = new AbortController()
     const url = 'observability/records/' + kind + '?offset=' + offset + (owner ? '&owner=' + encodeURIComponent(owner) : '')
-    operatorRequest<Page>(session, url, undefined, controller.signal).then(data => {
+    operatorRequest<RecordPage>(session, url, undefined, controller.signal).then(data => {
       if (!controller.signal.aborted) setPage(data)
     }).catch(() => { if (!controller.signal.aborted) setError('Could not load records. Check the project session and observability settings.') })
     return () => controller.abort()

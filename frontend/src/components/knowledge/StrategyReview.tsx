@@ -1,7 +1,7 @@
-import { useState } from 'react'
-import { Link } from 'react-router'
-import { currentSession, operatorRequest } from '../../api/build'
+import { useContext, useState } from 'react'
+import { operatorRequest } from '../../api/build'
 import type { Retained } from '../../api/planning'
+import { SessionContext } from '../../session/context'
 
 type Review = {
   recorded_exceptions: Record<string,string>; binding_current?: boolean; strategy: string; review: string; generation: number; current: string | null
@@ -15,12 +15,13 @@ export function StrategyReview({ project, plan, retained }: { project: string; p
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const { revision } = retained
+  const shared = useContext(SessionContext)
+  const session = shared?.state.status === 'paired' && shared.state.session.project === project ? shared.state.session : null
   async function review(strategy: string, approve = false) {
+    if (!session) return
     setBusy(true)
     setMessage('')
     try {
-      const session = await currentSession()
-      if (session.project !== project) throw new Error('Pair this project first.')
       const base = 'plans/' + plan + '/revisions/' + revision.id + '/'
       if (approve && report) {
         await operatorRequest(session, base + 'approve', { strategy, decision: { review: report.review, exceptions: reasons } })
@@ -34,8 +35,8 @@ export function StrategyReview({ project, plan, retained }: { project: string; p
   if (revision.contract !== 'plan.v2') return <p>Legacy revision · {retained.approval === 'approved' ? 'Existing approval retained.' : 'Revise and publish to request strategy approval.'}</p>
   return <section className="card">
     <h3>Strategy approval</h3>
-    <p>Review each alternative separately. <Link to={'/claims?project=' + project}>Pair this project</Link> to approve.</p>
-    {revision.draft.strategies.map(s => <button type="button" key={s.id} disabled={busy || retained.freshness !== 'current'}
+    <p>Review each alternative separately. {session ? null : shared?.state.status === 'disabled' ? 'Approval needs a paired browser, and pairing is turned off on this server.' : <button type="button" onClick={() => shared?.openPairing()}>Pair this browser to approve</button>}</p>
+    {revision.draft.strategies.map(s => <button type="button" key={s.id} disabled={busy || !session || retained.freshness !== 'current'}
       onClick={() => void review(s.id)}>Review {s.title}</button>)}
     {message && <p role="status">{message}</p>}
     {report && <section>

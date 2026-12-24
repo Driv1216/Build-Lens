@@ -45,7 +45,7 @@ function components(keys: string[], edges: LayoutEdge[]): Map<string, number> {
         low.set(parent, Math.min(low.get(parent) ?? 0, low.get(node) ?? 0))
       }
       if (low.get(node) === index.get(node)) {
-        let member = ''
+        let member: string
         do {
           member = stack.pop() ?? node
           onStack.delete(member)

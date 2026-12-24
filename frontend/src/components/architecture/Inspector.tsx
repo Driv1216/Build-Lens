@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
+import { pageHref } from '../../routes'
 import {
   getDependencies, getEvidence, getNode, getPath,
   type ClassSet, type Dependencies, type Evidence, type EvidenceLink, type NodeDetail, type PathResult,
@@ -26,7 +27,7 @@ export function Inspector({ projectId, snapshotId, revision, node, classSet, onS
       <p className="note breadcrumbs">{[...detail.chain].reverse().map(item => <button key={item.key} className="link-button" onClick={() => onSelect(item.key)}>{item.name}</button>)}</p>
       <h2>{visible(detail.node.name)}</h2>
       <p><span className="kind">{detail.node.kind}</span> {detail.node.language && <span className="note">{detail.node.language}</span>} · coverage <strong>{detail.node.coverage_state.replace('_', ' ')}</strong></p>
-      {detail.node.catalog_entity_key && <Link to={`/explore?project=${projectId}&snapshot=${snapshotId}&entity=${encodeURIComponent(detail.node.catalog_entity_key)}`}>Open in Explore →</Link>}
+      {detail.node.catalog_entity_key && <Link to={pageHref(projectId, 'explore', { snapshot: snapshotId, entity: detail.node.catalog_entity_key })}>Open in Explore →</Link>}
       <dl className="snapshot-details">{Object.entries(detail.node.metrics).map(([key, value]) => <div key={key}><dt>{key.replace('_', ' ')}</dt><dd>{value ?? '—'}</dd></div>)}</dl>
       {detail.node.kind === 'module' && typeof detail.node.attributes.literals === 'string' && <p className="note">Literal pass: {detail.node.attributes.literals.replace('_', ' ')}</p>}
       {detail.node.kind !== 'module' && Object.keys(detail.node.attributes).length > 0 && <details className="evidence">

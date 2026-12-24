@@ -10,7 +10,7 @@ import { shortDigest, useAction, useOperatorLoad } from '../operator/hooks'
 
 /** Stage 37 semantic review workspace (/reviews). */
 export default function ReviewsPage() {
-  return <OperatorWorkspace eyebrow="Milestone G · Stage 37" title="Reviews"
+  return <OperatorWorkspace title="Reviews"
     intro={<>Semantic review of one frozen comparison under a project policy. Coverage is reported per dimension; a partial or truncated review never shows an unqualified clean result. Policy activation and exceptions are terminal-only.</>}>
     {(session, expire) => <Workspace session={session} onExpired={expire} />}
   </OperatorWorkspace>

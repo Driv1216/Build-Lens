@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Link, useSearchParams } from 'react-router'
+import { useEffect, useState, type FormEvent } from 'react'
+import { Link } from 'react-router'
 import { getFlow, getPinned, getTrace, listEntries, pinTrace, type EntryPage, type FlowStatus, type PinnedTrace } from '../../api/flow'
-import { listProjects, type Project } from '../../api/projects'
 import { latestSnapshot } from '../../api/snapshots'
+import { usePageParams } from '../../project/context'
+import { pageHref } from '../../routes'
+import { Page } from '../../shell/Page'
+import '../../legacy/flows.css'
 import { TierBadge } from '../architecture/parts'
 import { useLatestRequest, useRequest } from '../architecture/useRequest'
 import { describeFlow, explained, shown, STATUS_TEXT } from './format'
@@ -17,7 +20,7 @@ type Scope = { projectId: string; snapshotId: string; revision: string }
 
 /** Stage 15 flow traces: verified, bounded and evidence-linked; structure is never execution. */
 export function FlowsPage() {
-  const [params, setParams] = useSearchParams()
+  const [params, setParams] = usePageParams()
   const projectId = params.get('project') ?? ''
   const snapshotParam = params.get('snapshot') ?? ''
   const entry = params.get('entry') ?? ''
@@ -26,7 +29,6 @@ export function FlowsPage() {
   const view = (VIEWS as readonly string[]).includes(params.get('view') ?? '') ? (params.get('view') as View) : 'outline'
   const step = params.get('step') ?? ''
   const hideRefuted = params.get('refuted') === 'hide'
-  const [projects, setProjects] = useState<Project[]>([])
   const [snapshotId, setSnapshotId] = useState(snapshotParam)
   const [status, setStatus] = useState<FlowStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -39,18 +41,6 @@ export function FlowsPage() {
     }
     setParams(value)
   }
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void listProjects().then(items => {
-      if (controller.signal.aborted) return
-      setProjects(items)
-      if (!projectId && items[0]) update({ project: items[0].id })
-    }).catch(() => { if (!controller.signal.aborted) setError('Projects are unavailable.') })
-    return () => controller.abort()
-    // Only once: later project changes come from the selector.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
 
   useEffect(() => {
     if (!projectId) return
@@ -75,25 +65,14 @@ export function FlowsPage() {
 
   const revision = status?.active_run?.run_id ?? ''
   const ready = status?.freshness === 'fresh'
-  const scopeLabel = useMemo(() => projects.find(item => item.id === projectId)?.name ?? '', [projects, projectId])
   const scope: Scope = { projectId, snapshotId, revision }
 
-  return <main className="explore-shell">
-    <p className="eyebrow">Phase 3 · Stage 15 · Flow tracing</p>
-    <h1 className="lab-title">Flow traces</h1><p className="note">Reachability is conditional on the modeled paths. <Link to={`/claims?project=${projectId}&snapshot=${snapshotId}`}>Check a claim</Link></p>
-    <p className="subtitle">Bounded walks over the verified flow model. Each step keeps four verdicts apart: how the call resolves (L1), static reachability (L2), the structural path condition (L3, not an execution) and feasibility in a sound fragment (L4). Every element is re-verified on each request.</p>
-    <div className="lab-scope card">
-      <label>Project
-        <select aria-label="Flow project" value={projectId} onChange={event => update({ project: event.target.value, snapshot: '', entry: '', step: '' })}>
-          {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-      </label>
-      <p className="note">{scopeLabel} · snapshot <code>{snapshotId || 'none'}</code> · <Link to="/investigate">Investigate →</Link> <Link to="/">Back to projects</Link> · <Link to={`/architecture?project=${projectId}&snapshot=${snapshotId}`}>Architecture</Link> · <Link to={`/impact?project=${projectId}&snapshot=${snapshotId}&entity=${entry}`}>Impact</Link></p>
-    </div>
+  return <Page title="Flows" description="Bounded walks over the flow model. Each step keeps four verdicts apart: how the call resolves, whether it can be reached, its path condition, and whether that condition can hold. None of them is an execution."
+    actions={<><Link to={pageHref(projectId, 'impact', { snapshot: snapshotParam, entity: entry })}>Impact</Link><Link to={pageHref(projectId, 'claims', { snapshot: snapshotParam })}>Check a claim</Link></>}>
     {error && <p className="error" role="alert">{error}</p>}
     {status && !ready && <p className="error" role="alert">{status.freshness === 'none'
-      ? `No flow model for this snapshot. ${status.inputs_ready ? 'Build it from the snapshot panel.' : 'Extract flow evidence and build the semantic catalog and architecture model first.'}`
-      : `The flow model is stale (${status.freshness_reasons.join(', ')}). Rebuild it from the snapshot panel.`}</p>}
+      ? `No flow model for this snapshot. ${status.inputs_ready ? 'Build it from Readiness.' : 'Extract flow evidence and build the semantic catalog and architecture model first.'}`
+      : `The flow model is stale (${status.freshness_reasons.join(', ')}). Rebuild it from Readiness.`}</p>}
     {ready && <div className="explore-grid">
       <EntryPanel key={`${projectId}/${snapshotId}/${revision}`} {...scope} selected={entry} onSelect={key => update({ entry: key, step: '' })} />
       <section className="explore-column arch-main" aria-label="Trace">
@@ -101,7 +80,7 @@ export function FlowsPage() {
         {entry && <TraceArea {...scope} entry={entry} direction={direction} depth={depth} view={view} step={step} hideRefuted={hideRefuted} update={update} />}
       </section>
     </div>}
-  </main>
+  </Page>
 }
 
 function EntryPanel({ projectId, snapshotId, revision, selected, onSelect }: Scope & { selected: string; onSelect: (key: string) => void }) {

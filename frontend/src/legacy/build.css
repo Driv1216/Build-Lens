@@ -1,0 +1,4 @@
+@layer legacy {
+  .g-inline-form { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s3); }
+  .g-inline-form label { flex: 0 1 24rem; }
+}

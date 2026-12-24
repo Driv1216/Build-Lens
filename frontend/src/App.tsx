@@ -1,149 +1,124 @@
-import { Suspense, lazy, useEffect, useState, type FormEvent } from 'react'
-import { BrowserRouter, Link, Route, Routes } from 'react-router'
-import { createProject, listProjects, type Project } from './api/projects'
-import { ProjectSnapshotPanel } from './components/ProjectSnapshotPanel'
-import { ArchitecturePage } from './components/architecture/ArchitecturePage'
-import { ExplorePage } from './components/explore/ExplorePage'
-import { FlowsPage } from './components/flows/FlowsPage'
-import { ImpactPage } from './components/impact/ImpactPage'
-import { ExperimentBuilder } from './components/lab/ExperimentBuilder'
-import { IndexInspector } from './components/lab/IndexInspector'
-import { LabLayout } from './components/lab/LabLayout'
-import { LabOverview } from './components/lab/LabOverview'
-import { LoaderLab } from './components/lab/LoaderLab'
-import { ProbeWorkbench } from './components/lab/ProbeWorkbench'
+import { lazy, useEffect, useState, type ComponentType, type ReactNode } from 'react'
+import { QueryClientProvider, useQueryClient } from '@tanstack/react-query'
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useParams } from 'react-router'
+import { keys } from './api/keys'
+import { createQueryClient } from './api/query'
+import { ProjectProvider } from './project/ProjectProvider'
+import { SnapshotRequired } from './project/SnapshotRequired'
+import { LEGACY_PATHS, legacyTarget, pageInfo, type PageId } from './routes'
+import { SessionProvider } from './session/SessionProvider'
+import { Page } from './shell/Page'
+import { Frame, Shell } from './shell/Shell'
+import { lastProject } from './shell/storage'
+import { EmptyState } from './ui'
 
-// Charting/table libraries are only needed on the runs page: keep them out of the main bundle.
-const InvestigatePage = lazy(() => import('./components/investigate/InvestigatePage').then(module => ({ default: module.InvestigatePage })))
-const PlanPage = lazy(() => import('./components/plan/PlanPage').then((module) => ({ default: module.PlanPage })))
-const BuildPage = lazy(() => import('./components/build/BuildPage').then(module => ({ default: module.BuildPage })))
+const named = <T extends Record<string, unknown>, K extends keyof T>(load: () => Promise<T>, name: K) =>
+  lazy(async () => ({ default: (await load())[name] as ComponentType }))
+
+const ProjectList = lazy(() => import('./project/ProjectList'))
+const ProjectHome = lazy(() => import('./project/ProjectHome'))
+const SnapshotRecord = lazy(() => import('./project/SnapshotRecord'))
+const AskPage = lazy(() => import('./components/AskPage'))
+const SearchPage = lazy(() => import('./components/SearchPage'))
+const ExplorePage = named(() => import('./components/explore/ExplorePage'), 'ExplorePage')
+const ArchitecturePage = named(() => import('./components/architecture/ArchitecturePage'), 'ArchitecturePage')
+const FlowsPage = named(() => import('./components/flows/FlowsPage'), 'FlowsPage')
+const ImpactPage = named(() => import('./components/impact/ImpactPage'), 'ImpactPage')
+const InvestigatePage = named(() => import('./components/investigate/InvestigatePage'), 'InvestigatePage')
+const PlanPage = named(() => import('./components/plan/PlanPage'), 'PlanPage')
+const BuildPage = named(() => import('./components/build/BuildPage'), 'BuildPage')
+const KnowledgePage = lazy(() => import('./components/knowledge/KnowledgePage'))
 const MediaWorkspace = lazy(() => import('./components/MediaWorkspace'))
 const Observatory = lazy(() => import('./components/Observatory'))
-const KnowledgePage = lazy(() => import('./components/knowledge/KnowledgePage'))
-const RunsBrowser = lazy(() => import('./components/lab/RunsBrowser').then((m) => ({ default: m.RunsBrowser })))
-// Milestone G workspaces (Stages 35-37): loaded only when opened.
 const IntegrationsPage = lazy(() => import('./components/integrations/IntegrationsPage'))
 const SkillsPage = lazy(() => import('./components/skills/SkillsPage'))
 const ReviewsPage = lazy(() => import('./components/reviews/ReviewsPage'))
+const LabLayout = named(() => import('./components/lab/LabLayout'), 'LabLayout')
+const LabOverview = named(() => import('./components/lab/LabOverview'), 'LabOverview')
+const ExperimentBuilder = named(() => import('./components/lab/ExperimentBuilder'), 'ExperimentBuilder')
+const ProbeWorkbench = named(() => import('./components/lab/ProbeWorkbench'), 'ProbeWorkbench')
+const IndexInspector = named(() => import('./components/lab/IndexInspector'), 'IndexInspector')
+const RunsBrowser = named(() => import('./components/lab/RunsBrowser'), 'RunsBrowser')
+const LoaderLab = named(() => import('./components/lab/LoaderLab'), 'LoaderLab')
 
-function Dashboard() {
-  const [projects, setProjects] = useState<Project[]>([])
-  const [name, setName] = useState('')
-  const [rootPath, setRootPath] = useState('')
-  const [loading, setLoading] = useState(true)
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    let active = true
-    void listProjects()
-      .then((items) => active && setProjects(items))
-      .catch((reason: unknown) => active && setError(messageFrom(reason)))
-      .finally(() => active && setLoading(false))
-    return () => {
-      active = false
-    }
-  }, [])
-
-  async function onSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setSubmitting(true)
-    setError(null)
-    try {
-      const project = await createProject({ name, root_path: rootPath })
-      setProjects((current) => [project, ...current])
-      setName('')
-      setRootPath('')
-    } catch (reason: unknown) {
-      setError(messageFrom(reason))
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  return (
-    <main className="shell">
-      <header>
-        <p className="eyebrow">Phase 2 · Stage 12 · Evidence, retrieval and framework laboratory</p>
-        <h1>BuildLens</h1>
-        <p className="subtitle">Register local projects, capture snapshots, prepare local embeddings, and search exact source evidence.</p>
-        <nav className="app-nav"><Link to="/explore">Explore the semantic catalog →</Link> <Link to="/architecture">Architecture →</Link> <Link to="/flows">Flow traces →</Link> <Link to="/impact">Engineering impact →</Link> <Link to="/plan">Engineering plans →</Link> <Link to="/investigate">Investigate →</Link> <Link to="/build">Build →</Link> <Link to="/claims">Claim evidence →</Link> <Link to="/memory">Project memory →</Link> <Link to="/explain">Explain My AI →</Link> <Link to="/artifacts">Artifacts →</Link> <Link to="/visual">Visual engineering →</Link> <Link to="/runs">Execution traces →</Link> <Link to="/evaluations">Evaluations →</Link> <Link to="/failures">Failure investigations →</Link> <Link to="/integrations">Integrations →</Link> <Link to="/skills">Skills →</Link> <Link to="/reviews">Reviews →</Link> <Link to="/lab">Open the LangChain / LlamaIndex laboratory →</Link></nav>
-      </header>
-
-      <section className="card" aria-labelledby="new-project-heading">
-        <h2 id="new-project-heading">Add a project</h2>
-        <form onSubmit={onSubmit}>
-          <label>
-            Project name
-            <input value={name} onChange={(event) => setName(event.target.value)} required maxLength={200} />
-          </label>
-          <label>
-            Root path
-            <input value={rootPath} onChange={(event) => setRootPath(event.target.value)} required />
-          </label>
-          <button type="submit" disabled={submitting}>
-            {submitting ? 'Adding…' : 'Add project'}
-          </button>
-        </form>
-      </section>
-
-      <section className="card" aria-labelledby="projects-heading">
-        <div className="section-heading">
-          <h2 id="projects-heading">Projects</h2>
-          <span>{projects.length}</span>
-        </div>
-        {loading && <p role="status">Loading projects…</p>}
-        {!loading && error && <p className="error" role="alert">{error}</p>}
-        {!loading && !error && projects.length === 0 && <p>No projects registered yet.</p>}
-        {!loading && !error && projects.length > 0 && (
-          <ul className="project-list">
-            {projects.map((project) => (
-              <li key={project.id}>
-                <strong>{project.name}</strong>
-                <code>{project.root_path}</code>
-                <ProjectSnapshotPanel project={project} />
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-    </main>
-  )
+/** One entry per page. `routes.ts` decides which of them need a snapshot. */
+const ELEMENTS: Record<Exclude<PageId, 'home' | 'lab'>, ReactNode> = {
+  snapshot: <SnapshotRecord />,
+  ask: <AskPage />,
+  search: <SearchPage />,
+  explore: <ExplorePage />,
+  architecture: <ArchitecturePage />,
+  flows: <FlowsPage />,
+  explain: <KnowledgePage page="explain" />,
+  investigate: <InvestigatePage />,
+  impact: <ImpactPage />,
+  plan: <PlanPage />,
+  build: <BuildPage />,
+  failures: <Observatory page="failures" />,
+  reviews: <ReviewsPage />,
+  claims: <KnowledgePage page="claims" />,
+  memory: <KnowledgePage page="memory" />,
+  artifacts: <MediaWorkspace visual={false} />,
+  visual: <MediaWorkspace visual />,
+  runs: <Observatory page="runs" />,
+  evaluations: <Observatory page="evaluations" />,
+  integrations: <IntegrationsPage />,
+  skills: <SkillsPage />,
 }
 
-function messageFrom(reason: unknown): string {
-  return reason instanceof Error ? reason.message : 'Unable to reach the BuildLens API.'
+/** Everything under /p/:project shares one resolved scope, one session and one shell. */
+function ProjectArea() {
+  const { project = '' } = useParams()
+  const client = useQueryClient()
+  useEffect(() => () => {
+    void client.cancelQueries({ queryKey: keys.allPaired })
+    client.removeQueries({ queryKey: keys.allPaired })
+  }, [client, project])
+  return <SessionProvider project={project}>
+    <ProjectProvider key={project} projectId={project}>
+      <Shell>
+        <Routes>
+          <Route index element={<ProjectHome />} />
+          {Object.entries(ELEMENTS).map(([id, element]) => <Route key={id} path={id}
+            element={pageInfo(id as PageId).snapshot ? <SnapshotRequired key={id} page={id as PageId}>{element}</SnapshotRequired> : <div key={id}>{element}</div>} />)}
+          <Route path="lab" element={<LabLayout />}>
+            <Route index element={<LabOverview />} />
+            <Route path="experiments" element={<ExperimentBuilder />} />
+            <Route path="probe" element={<ProbeWorkbench />} />
+            <Route path="indexes" element={<IndexInspector />} />
+            <Route path="runs" element={<RunsBrowser />} />
+            <Route path="loaders" element={<LoaderLab />} />
+          </Route>
+          <Route path="*" element={<NotFound />} />
+        </Routes>
+      </Shell>
+    </ProjectProvider>
+  </SessionProvider>
 }
 
-function App() {
-  return (
-    <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<Dashboard />} />
-        <Route path="/explore" element={<ExplorePage />} />
-        <Route path="/architecture" element={<ArchitecturePage />} />
-        <Route path="/flows" element={<FlowsPage />} />
-        <Route path="/impact" element={<ImpactPage />} />
-        <Route path="/investigate" element={<Suspense fallback={<p role="status">Loading Investigator…</p>}><InvestigatePage /></Suspense>} />
-        <Route path="/plan" element={<Suspense fallback={<p role="status">Loading plans…</p>}><PlanPage /></Suspense>} />
-        <Route path="/build" element={<Suspense fallback={<p role="status">Loading Build…</p>}><BuildPage /></Suspense>} />
-        {['claims','memory','explain'].map(page => <Route key={page} path={'/' + page} element={<Suspense fallback={<p role="status">Loading knowledge…</p>}><KnowledgePage key={page} page={page} /></Suspense>} />)}
-        {['artifacts', 'visual'].map(page => <Route key={page} path={'/' + page} element={<Suspense fallback={<p role="status">Opening private evidence…</p>}><MediaWorkspace key={page} visual={page === 'visual'} /></Suspense>} />)}
-        {['runs', 'evaluations', 'failures'].map(page => <Route key={page} path={'/' + page} element={<Suspense fallback={<p role="status">Loading evidence…</p>}><Observatory key={page} page={page} /></Suspense>} />)}
-        <Route path="/integrations" element={<Suspense fallback={<p role="status">Loading integrations…</p>}><IntegrationsPage /></Suspense>} />
-        <Route path="/skills" element={<Suspense fallback={<p role="status">Loading skills…</p>}><SkillsPage /></Suspense>} />
-        <Route path="/reviews" element={<Suspense fallback={<p role="status">Loading reviews…</p>}><ReviewsPage /></Suspense>} />
-        <Route path="/lab"  element={<LabLayout />}>
-          <Route index element={<LabOverview />} />
-          <Route path="experiments" element={<ExperimentBuilder />} />
-          <Route path="probe" element={<ProbeWorkbench />} />
-          <Route path="indexes" element={<IndexInspector />} />
-          <Route path="runs" element={<Suspense fallback={<p className="note">Loading runs…</p>}><RunsBrowser /></Suspense>} />
-          <Route path="loaders" element={<LoaderLab />} />
-        </Route>
-      </Routes>
-    </BrowserRouter>
-  )
+function NotFound() {
+  const { pathname } = useLocation()
+  return <Page title="Page not found"><EmptyState title="There is no page at this address." action={<Link to="/">See all projects</Link>}>
+    <p><code>{pathname}</code></p></EmptyState></Page>
 }
 
-export default App
+const brand = <Link to="/" className="brand">BuildLens</Link>
+
+function LegacyRedirect() {
+  const { pathname, search } = useLocation()
+  return <Navigate replace to={legacyTarget(pathname, search, lastProject()) ?? '/'} />
+}
+
+export function AppRoutes() {
+  return <Routes>
+    <Route path="/" element={<SessionProvider><Frame top={brand}><ProjectList /></Frame></SessionProvider>} />
+    <Route path="/p/:project/*" element={<ProjectArea />} />
+    {LEGACY_PATHS.map(id => <Route key={id} path={`/${id}/*`} element={<LegacyRedirect />} />)}
+    <Route path="*" element={<Frame top={brand}><NotFound /></Frame>} />
+  </Routes>
+}
+
+export default function App() {
+  const [client] = useState(createQueryClient)
+  return <QueryClientProvider client={client}><BrowserRouter><AppRoutes /></BrowserRouter></QueryClientProvider>
+}
