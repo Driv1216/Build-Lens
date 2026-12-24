@@ -2,7 +2,8 @@
 
 import asyncio
 import os
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic
 from typing import Annotated, TypeVar
@@ -25,9 +26,10 @@ from buildlens.application.source_ports import SourceReadError
 from buildlens.application.tools import Scope, ToolError, Work
 from buildlens.domain.build_budget import STANDARD, BudgetExtension, BuildBudget
 from buildlens.domain.build_execution import DiagnosticRecord, GuestJob
-from buildlens.domain.build_run import BuildGrant, BuildRun, WriteScope
+from buildlens.domain.build_run import BuildGrant, BuildRun, NoChange, WriteScope
+from buildlens.domain.build_transitions import next_actions
 from buildlens.domain.build_verification import VerificationObligation
-from buildlens.domain.build_workspace import EditBatch, EditRejected
+from buildlens.domain.build_workspace import AnyEditBatch, EditRejected
 from buildlens.domain.runtime_exploration import RuntimePropertyBinding, ServiceJob
 from buildlens.domain.source import ContentRejectedError
 from buildlens.domain.tools import Contract
@@ -42,6 +44,7 @@ from buildlens.infrastructure.persistence.builds import SqlAlchemyBuilds
 from buildlens.infrastructure.persistence.models import ProjectRecord
 from buildlens.infrastructure.persistence.tool_inventory import ToolInventory
 from buildlens.infrastructure.planning_runtime import planning_runtime
+from buildlens.infrastructure.routing_runtime import routes
 from buildlens.infrastructure.runtime import semantic_generator
 from buildlens.infrastructure.structural.supervisor import SupervisedSourceReader
 
@@ -70,11 +73,12 @@ class Approval(Transition):
 
 class Edit(Transition):
     task: str = Field(min_length=1, max_length=80)
-    batch: EditBatch
+    batch: AnyEditBatch
 
 
 class Complete(Transition):
     task: str = Field(min_length=1, max_length=80)
+    no_change: NoChange | None = None
 
 
 class Rollback(Transition):
@@ -234,21 +238,35 @@ def work_for(request: Request, fraction: float = 1) -> Work:
     return Work(monotonic() + request.app.state.settings.build_operation_timeout_seconds * fraction)
 
 
-async def operation(call: Callable[[], T]) -> T:
+@contextmanager
+def failures() -> Iterator[None]:
+    """One stable HTTP answer for every failure a Build step can end with."""
     try:
-        return await asyncio.to_thread(call)
+        yield
     except ToolError as error:
         raise _error(error) from None
     except SourceReadError:
         raise HTTPException(409, {"code": "BUILD_SOURCE_UNAVAILABLE"}) from None
-    except (EditRejected, ContentRejectedError):
-        raise HTTPException(422, {"code": "BUILD_INPUT_REJECTED"}) from None
-    except ValueError:
-        raise HTTPException(422, {"code": "BUILD_INPUT_REJECTED"}) from None
-    except CheckpointStoreError as error:
+    except EditRejected as error:
+        raise HTTPException(
+            422, {"code": "BUILD_INPUT_REJECTED", "reason": error.code, "detail": error.detail}
+        ) from None
+    except CheckpointStoreError as error:  # A ValueError, so it must come first.
         raise HTTPException(409, {"code": str(error)}) from None
+    except (ContentRejectedError, ValueError):
+        raise HTTPException(422, {"code": "BUILD_INPUT_REJECTED"}) from None
     except (OSError, SQLAlchemyError):
         raise HTTPException(503, {"code": "BUILD_STORAGE_UNAVAILABLE"}) from None
+
+
+async def operation(call: Callable[[], T]) -> T:
+    with failures():
+        return await asyncio.to_thread(call)
+
+
+async def awaited(call: Awaitable[T]) -> T:
+    with failures():
+        return await call
 
 
 def coding_agent(
@@ -278,10 +296,13 @@ def coding_agent(
         lambda: semantic_generator(settings),
         SqlAlchemyAgentReturns(request.app.state.session_factory),
         output_tokens=settings.build_max_output_tokens,
+        routes=routes(request.app.state),
+        inline_schema=settings.semantic_inline_schema,
         decision_ttl=settings.build_decision_ttl_seconds,
         source_per_round=settings.build_context_source_bytes,
         diagnostics=lambda *args: diagnostic_service(request, builds).run(*args),
         diagnostic_capture=capture,
+        diagnostic_recovery=lambda *args: diagnostic_service(request, builds).recover(*args),
     )
     from buildlens.infrastructure.persistence.project_memory import advisor
 
@@ -296,18 +317,16 @@ async def preview_agent(request: Request, project: UUID, run: UUID) -> BuildRun:
     worker = SupervisedSourceReader(max_rss_bytes=1024**3)
     try:
         agent = coding_agent(request, builds, worker)
-        return await agent.preview(
-            project,
-            run,
-            payload.generation,
-            payload.request,
-            payload.paths,
-            work_for(request),
+        return await awaited(
+            agent.preview(
+                project,
+                run,
+                payload.generation,
+                payload.request,
+                payload.paths,
+                work_for(request),
+            )
         )
-    except ToolError as error:
-        raise _error(error) from None
-    except SQLAlchemyError:
-        raise HTTPException(503, {"code": "BUILD_STORAGE_UNAVAILABLE"}) from None
     finally:
         worker.close()
 
@@ -492,18 +511,16 @@ async def generate_agent(request: Request, project: UUID, run: UUID) -> BuildRun
     worker = SupervisedSourceReader(max_rss_bytes=1024**3)
     try:
         agent = coding_agent(request, builds, worker)
-        return await agent.generate(
-            project,
-            run,
-            payload.generation,
-            payload.request,
-            payload.confirmation,
-            Work(monotonic() + request.app.state.settings.build_model_timeout_seconds),
+        return await awaited(
+            agent.generate(
+                project,
+                run,
+                payload.generation,
+                payload.request,
+                payload.confirmation,
+                Work(monotonic() + request.app.state.settings.build_model_timeout_seconds),
+            )
         )
-    except ToolError as error:
-        raise _error(error) from None
-    except SQLAlchemyError:
-        raise HTTPException(503, {"code": "BUILD_STORAGE_UNAVAILABLE"}) from None
     finally:
         worker.close()
 
@@ -548,6 +565,34 @@ async def recover_agent(request: Request, project: UUID, run: UUID) -> BuildRun:
             worker.close()
 
     return await operation(recover)
+
+
+@router.get("")
+async def listing(
+    request: Request,
+    project: UUID,
+    cursor: str | None = Query(default=None, max_length=400),
+    limit: int = Query(default=20, ge=1, le=50),
+) -> dict[str, object]:
+    """Builds of one project, newest first."""
+    store = service(request).store
+    if not isinstance(store, SqlAlchemyBuilds):
+        raise HTTPException(503, {"code": "BUILD_STORAGE_UNAVAILABLE"})
+    page = await operation(lambda: store.runs(project, cursor, limit))
+    return {"items": page.items, "cursor": page.cursor}
+
+
+@router.get("/{run}/next-actions")
+async def available(request: Request, project: UUID, run: UUID) -> dict[str, object]:
+    """Steps that can move this Build forward. Each still checks its own preconditions."""
+    builds = service(request)
+    state = await operation(lambda: builds.store.get(project, run))
+    return {
+        "generation": state.generation,
+        "status": state.status,
+        "confirmation": state.fingerprint,
+        "actions": [item.model_dump(mode="json") for item in next_actions(state)],
+    }
 
 
 @router.get("/{run}")
@@ -633,6 +678,8 @@ async def create(request: Request, project: UUID) -> BuildRun:
         request.app.state.settings.build_budget_ceiling
     ):
         raise HTTPException(403, {"code": "BUILD_GRANT_OUTSIDE_POLICY"})
+    if grant.scope.unprotected and authorize(request, project) is not None:
+        raise HTTPException(403, {"code": "BUILD_PROTECTED_PATHS_REQUIRE_TERMINAL"})
 
     def prepare() -> BuildRun:
         revision = builds.store.approved_revision(grant)
@@ -651,9 +698,15 @@ async def create(request: Request, project: UUID) -> BuildRun:
 async def approve(request: Request, project: UUID, run: UUID) -> BuildRun:
     builds = service(request)
     payload = await _body(request, Approval)
+    terminal = authorize(request, project) is None
     return await operation(
         lambda: builds.approve(
-            project, run, payload.generation, payload.request, payload.confirmation
+            project,
+            run,
+            payload.generation,
+            payload.request,
+            payload.confirmation,
+            terminal=terminal,
         )
     )
 
@@ -769,7 +822,7 @@ async def complete(request: Request, project: UUID, run: UUID) -> BuildRun:
     payload = await _body(request, Complete)
     return await operation(
         lambda: builds.complete_task(
-            project, run, payload.generation, payload.request, payload.task
+            project, run, payload.generation, payload.request, payload.task, payload.no_change
         )
     )
 

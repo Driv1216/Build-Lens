@@ -9,6 +9,8 @@ from buildlens.api.snapshot_schemas import (
     ArtifactPageResponse,
     ArtifactResponse,
     GitMetadataResponse,
+    SnapshotItemResponse,
+    SnapshotPageResponse,
     SnapshotResponse,
     SummaryResponse,
     WarningResponse,
@@ -142,6 +144,33 @@ def create_snapshot(
         raise HTTPException(
             503, _detail("SNAPSHOT_PERSISTENCE_FAILED", "Snapshot could not be saved.")
         ) from error
+
+
+def _cursor(value: str | None) -> tuple[int, UUID] | None:
+    if value is None:
+        return None
+    sequence, _, identifier = value.partition(".")
+    try:
+        return int(sequence), UUID(identifier)
+    except ValueError:
+        raise HTTPException(422, _detail("CURSOR_INVALID", "The cursor is invalid.")) from None
+
+
+@router.get("", response_model=SnapshotPageResponse)
+def list_snapshots(
+    project_id: UUID,
+    cursor: str | None = Query(None, max_length=64),
+    limit: int = Query(50, ge=1, le=100),
+    service: SnapshotService = Depends(get_snapshot_service),
+) -> SnapshotPageResponse:
+    try:
+        items, following = service.page(project_id, limit, _cursor(cursor))
+    except ProjectNotFoundError as error:
+        raise HTTPException(404, _detail("PROJECT_NOT_FOUND", "Project was not found.")) from error
+    return SnapshotPageResponse(
+        items=[SnapshotItemResponse.model_validate(item, from_attributes=True) for item in items],
+        next_cursor=f"{following[0]}.{following[1]}" if following else None,
+    )
 
 
 @router.get("/latest", response_model=SnapshotResponse)

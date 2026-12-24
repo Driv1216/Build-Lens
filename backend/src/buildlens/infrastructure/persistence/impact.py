@@ -32,7 +32,8 @@ from buildlens.domain.architecture import MODULE_EDGE_KINDS
 from buildlens.domain.architecture import edge_digest as architecture_edge_digest
 from buildlens.domain.architecture import node_digest as architecture_node_digest
 from buildlens.domain.architecture_rules import RULES_VERSION, RuleSet, rules_digest
-from buildlens.domain.flow import FLOW_MODEL_VERSION, FlowDiagnostic
+from buildlens.domain.extractors import SYNTAX_ONLY_LANGUAGES, UNSUPPORTED_SOURCE_LANGUAGES
+from buildlens.domain.flow import FLOW_MODEL_VERSION, FLOW_MODELS_READABLE, FlowDiagnostic
 from buildlens.domain.impact import CONTRACT, MAX_VERIFIED_ROWS, CellKey, Frontier, Transfer
 from buildlens.domain.source import digest
 from buildlens.infrastructure.persistence.architecture import SqlAlchemyArchitectureStore
@@ -72,6 +73,7 @@ _PAGE = 96
 _SEAL = "impact-flow-slice.v1"
 _SHARDS = 256
 _MAX_SEAL_ELEMENTS = 1_200_000
+_CATALOG_INBOUND = frozenset({"imports", "references", "inherits", "renders", "uses_hook"})
 _INBOUND = frozenset(
     {
         "contains_callsite",
@@ -86,8 +88,39 @@ _INBOUND = frozenset(
         "enters",
         "invokes_callback",
         "dispatch_candidate",
+        "registers",
+        "iterates",
+        "creates_coroutine",
+        "creates_generator",
+        "creates_async_generator",
+        "resumes",
+        "throws_into",
+        "continues_with",
+        "invokes_until_first_await",
+        "binds_prop_callback",
+        "may_rerun_effect",
+        "constructs",
+        "exits_with",
+        "raises_to",
+        "renders",
+        "reads_property",
+        "decorated_by",
     }
 )
+# The source names the target without running it: weaker, and it stays so along the path.
+_REFERENCED = frozenset({"references_value", "references_type", "inherits"})
+# Always published beside a relation above, from the declaration that causes them.
+_PAIRED = frozenset({"scheduled_by", "resolves_to", "response_boundary"})
+_MECHANISMS = ("structural", "reference", "shared_state")  # weakest claim last; a path keeps it
+
+
+def _uncovered(flow: FlowRunRecord) -> set[str]:
+    languages = flow.coverage.get("uncovered_languages")
+    return {f"LANGUAGE_NOT_COVERED:{name}" for name in languages or {}} if languages else set()
+
+
+def _rank(mechanism: str) -> int:
+    return _MECHANISMS.index(mechanism) if mechanism in _MECHANISMS else -1
 
 
 def _json(value: object) -> bytes:
@@ -758,14 +791,48 @@ class PostgresImpactView:
                 )
                 .limit(2)
             ).all()
-            if len(found) != 1:
+            if len(found) == 1:
+                entity = scope_key(*found[0])
+            elif not found:
+                entity = self._class_node(flow, identity) or entity
+            else:
                 return self._catalog_root(authority, entity)
-            entity = scope_key(*found[0])
         root = self.session.get(FlowNodeRecord, (flow.id, entity))
         if root is None:
             return self._catalog_root(authority, entity)
         self._verify(authority, [root], [])
         return entity
+
+    def _class_node(self, flow: FlowRunRecord, identity: UUID) -> str | None:
+        """The node of a TypeScript class, which has no scope of its own."""
+        keys = self.session.scalars(
+            select(FlowNodeRecord.node_key)
+            .join(ArtifactRecord, ArtifactRecord.locator == FlowNodeRecord.locator)
+            .join(
+                SymbolRecord, SymbolRecord.artifact_identity_id == ArtifactRecord.stable_identity_id
+            )
+            .where(
+                FlowNodeRecord.flow_run_id == flow.id,
+                FlowNodeRecord.node_key.startswith("tsclass:"),
+                FlowNodeRecord.attributes["identity"].astext == str(identity),
+                SymbolRecord.stable_identity_id == identity,
+                ArtifactRecord.project_version_id == flow.project_version_id,
+            )
+            .distinct()
+            .limit(2)
+        ).all()
+        return keys[0] if len(keys) == 1 else None
+
+    def _syntax_only(self, authority: Authority, key: str) -> list[str]:
+        assert authority.catalog_id is not None
+        language = self.session.scalar(
+            select(SemanticEntityRecord.language).where(
+                SemanticEntityRecord.catalog_run_id == UUID(authority.catalog_id),
+                SemanticEntityRecord.entity_key == key,
+            )
+        )
+        uncovered = SYNTAX_ONLY_LANGUAGES | UNSUPPORTED_SOURCE_LANGUAGES
+        return [f"LANGUAGE_NOT_COVERED:{language}"] if language in uncovered else []
 
     def _catalog_root(self, authority: Authority, key: str) -> str:
         if authority.catalog_id is None:
@@ -797,13 +864,15 @@ class PostgresImpactView:
             )
         )
         gaps = ["CATALOG_STRUCTURAL_EXPOSURE_ONLY", "CATALOG_SLICE_UNSEALED"]
+        # Declarations are all that is read in these languages: no row is not "no user".
+        gaps += self._syntax_only(authority, key.removeprefix("catalog:"))
         if len(rows) > _PAGE:
             gaps.append("RELATIONSHIP_PAGE_LIMIT")
         return Frontier(
             tuple(
                 Transfer(f"catalog:{row.id}", f"catalog:{row.source_entity_key}", "structural")
                 for row in rows[:_PAGE]
-                if row.kind in {"imports", "references", "inherits"}
+                if row.kind in _CATALOG_INBOUND
             ),
             tuple(gaps),
         )
@@ -930,20 +999,27 @@ class PostgresImpactView:
                 .limit(_PAGE + 1)
             )
         )
-        gaps = {"STATIC_FLOW_EXPOSURE_ONLY"}
+        gaps = {"STATIC_FLOW_EXPOSURE_ONLY"} | _uncovered(flow)
         if len(rows) > _PAGE:
             gaps.add("RELATIONSHIP_PAGE_LIMIT")
         else:
             gaps.update(self._verify_slice(flow, f"in:{key.subject}", rows))
         result = []
         for row in rows[:_PAGE]:
-            if row.relation not in _INBOUND:
+            if row.relation not in _INBOUND | _REFERENCED:
+                if row.relation not in _PAIRED:
+                    gaps.add(f"RELATION_NOT_PROPAGATED:{row.relation}")
                 continue
             self._edges[(str(flow.id), row.edge_key)] = row
             conditions = tuple(f"model:{condition}" for condition in sorted(row.conditions))
-            mechanism = "shared_state" if row.relation == "on_table" else "structural"
-            if key.mechanism == "shared_state":
-                mechanism = key.mechanism
+            own = (
+                "shared_state"
+                if row.relation == "on_table"
+                else "reference"
+                if row.relation in _REFERENCED
+                else "structural"
+            )
+            mechanism = max(own, key.mechanism, key=_rank)
             result.append(Transfer(row.edge_key, row.source_key, mechanism, conditions))
         page = Frontier(tuple(result), tuple(sorted(gaps)))
         self._adjacency[cache_key] = page
@@ -1321,7 +1397,8 @@ class PostgresImpactView:
         if existing:
             self._verify_slice(flow, "", [])
             return {"id": existing.seal_digest, "reused": True}
-        if flow.contract.get("flow_model") != FLOW_MODEL_VERSION:
+        version = flow.contract.get("flow_model")
+        if version not in FLOW_MODELS_READABLE:
             raise ImpactError("IMPACT_FLOW_SEAL_INCOMPARABLE")
         self.tick()
         diagnostics: list[str] = []
@@ -1338,7 +1415,7 @@ class PostgresImpactView:
         graph = hashlib.sha256()
         graph.update(
             b'{"contract":'
-            + _json(FLOW_MODEL_VERSION)
+            + _json(version)
             + b',"diagnostics":'
             + _json(sorted(diagnostics))
             + b',"edges":['

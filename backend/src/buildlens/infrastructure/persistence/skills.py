@@ -781,6 +781,42 @@ class SqlAlchemySkillStore:
         if result.rowcount != 1:
             raise skill_error("revision_conflict", "SKILL_RUN_REVISION_CHANGED")
 
+    def _write_step(
+        self,
+        session: Session,
+        step: SkillRunStep,
+        expected_generation: int,
+        expected_status: tuple[StepStatus, ...],
+    ) -> None:
+        result = session.execute(
+            update(STEPS)
+            .where(
+                STEPS.c.project_id == step.project,
+                STEPS.c.run_id == step.run,
+                STEPS.c.ordinal == step.ordinal,
+                STEPS.c.generation == expected_generation,
+                STEPS.c.status.in_(expected_status),
+            )
+            .values(updated_at=text("now()"), **self._step_values(step))
+        )
+        if result.rowcount != 1:
+            raise skill_error("revision_conflict", "SKILL_STEP_GENERATION_CHANGED")
+
+    @staticmethod
+    def _require_trust(session: Session, project: UUID, versions: tuple[UUID, ...]) -> None:
+        if not versions:
+            return
+        found = session.scalars(
+            select(VERSIONS.c.trust_status)
+            .where(VERSIONS.c.project_id == project, VERSIONS.c.id.in_(versions))
+            .order_by(VERSIONS.c.id)
+            .with_for_update(read=True)
+        ).all()
+        if "revoked" in found:
+            raise skill_error("stale_authority", "SKILL_VERSION_REVOKED")
+        if len(found) != len(set(versions)) or set(found) != {"approved"}:
+            raise skill_error("stale_authority", "SKILL_VERSION_UNTRUSTED")
+
     def transition_step(
         self,
         step: SkillRunStep,
@@ -789,9 +825,12 @@ class SqlAlchemySkillStore:
         run: SkillRun,
         expected_run_revision: int,
         audit: SkillAuditEvent | None,
+        trusted: tuple[UUID, ...] = (),
     ) -> tuple[SkillRun, SkillRunStep]:
         """Compare-and-set ``(project, run, ordinal, generation)`` together with the run row in
-        one short transaction. Either mismatch rolls both back."""
+        one short transaction. Either mismatch rolls both back. ``trusted`` versions are read
+        under a share lock, so a revocation commits either before this (and stops it) or
+        after it (and finds the step already admitted)."""
         if (
             step.generation != expected_generation + 1
             or step.run != run.id
@@ -801,19 +840,8 @@ class SqlAlchemySkillStore:
         try:
             with self._tx() as session:
                 self._update_run(session, run, expected_run_revision)
-                result = session.execute(
-                    update(STEPS)
-                    .where(
-                        STEPS.c.project_id == step.project,
-                        STEPS.c.run_id == step.run,
-                        STEPS.c.ordinal == step.ordinal,
-                        STEPS.c.generation == expected_generation,
-                        STEPS.c.status.in_(expected_status),
-                    )
-                    .values(updated_at=text("now()"), **self._step_values(step))
-                )
-                if result.rowcount != 1:
-                    raise skill_error("revision_conflict", "SKILL_STEP_GENERATION_CHANGED")
+                self._write_step(session, step, expected_generation, expected_status)
+                self._require_trust(session, run.project, trusted)
                 self._audit(session, audit)
         except IntegrityError:
             raise skill_error("duplicate_intent", "SKILL_STEP_IN_FLIGHT") from None
@@ -826,3 +854,20 @@ class SqlAlchemySkillStore:
             self._update_run(session, run, expected_revision)
             self._audit(session, audit)
         return run
+
+    def close_run(
+        self,
+        run: SkillRun,
+        expected_revision: int,
+        steps: Sequence[SkillRunStep],
+        audit: SkillAuditEvent,
+    ) -> None:
+        if any(step.run != run.id or step.project != run.project for step in steps):
+            raise skill_error("invalid", "SKILL_STEP_SCOPE_MISMATCH")
+        with self._tx() as session:
+            self._update_run(session, run, expected_revision)
+            for step in steps:
+                self._write_step(
+                    session, step, step.generation - 1, ("pending", "waiting_approval")
+                )
+            self._audit(session, audit)

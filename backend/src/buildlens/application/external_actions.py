@@ -8,6 +8,10 @@ Prepare -> Preview -> Admit -> Dispatch (single-use transport permit) -> Settle 
 * Admission atomically consumes the single approval and creates one attempt. Immediately
   before I/O the attempt moves ``admitted -> dispatching`` by compare-and-set; a crash after that
   transition leaves delivery unknown. A second permit is never minted for the same attempt.
+* A provider's answer is settled before any later read, so losing that read cannot turn a known
+  success into an unknown one.
+* Attempts left behind by a crash are settled on the next read, approval or reconciliation once
+  they are older than twice the send deadline. Nothing that may have been sent is sent again.
 * Sends happen outside database transactions; no lock is held across a remote call.
 * Every decision, including denials, is audited. An audit failure stops dispatch.
 * No claim of distributed exactly-once delivery is made.
@@ -18,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal, TypeVar
@@ -40,7 +45,7 @@ from buildlens.application.external_ci import (
     profile_reasons,
     run_reasons,
 )
-from buildlens.application.external_disclosure import outbound_disclosure
+from buildlens.application.external_disclosure import outbound_disclosure, refuse_sensitive
 from buildlens.application.external_permits import PermitAuthority, PermitRefusedError
 from buildlens.application.external_ports import (
     Clock,
@@ -95,6 +100,7 @@ T = TypeVar("T")
 SubjectKind = Literal[
     "connection", "catalog", "ci_profile", "preview", "approval", "attempt", "oauth", "read"
 ]
+_RECOVERED = frozenset({"EXTERNAL_RECOVERED_BEFORE_SEND", "EXTERNAL_RECOVERED_AFTER_DISPATCH"})
 _RESOURCE_PATTERNS: Mapping[Provider, re.Pattern[str]] = {
     "github": re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$"),
     "github_actions": re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$"),
@@ -266,6 +272,7 @@ class ExternalService:
         self._trace = trace or ExternalTrace(None)
         self._reads: dict[tuple[UUID, int], asyncio.Semaphore] = {}
         self._targets: set[str] = set()
+        self._running: set[UUID] = set()
         self._guard = asyncio.Lock()
 
     # ------------------------------------------------------------------ helpers
@@ -400,6 +407,7 @@ class ExternalService:
         """Mint exactly one permit and send once. ``permit_hook`` runs the durable CAS."""
         if self._permits.fenced(connection.id, connection.grant_generation):
             raise ExternalError("stale_authority", "EXTERNAL_CONNECTION_FENCED")
+        refuse_sensitive(envelope.body)
         permit = self._permits.mint(
             envelope,
             attempt=attempt,
@@ -656,27 +664,35 @@ class ExternalService:
                 "revision": connection.revision + 1,
             }
         )
+        try:
+            await self._db(
+                self._store.update_connection,
+                updated,
+                connection.revision,
+                self._event(
+                    connection.project,
+                    None,
+                    "oauth.complete",
+                    "oauth",
+                    connection.id,
+                    "allowed",
+                    "OAUTH_GRANTED",
+                    {"generation": generation},
+                ),
+            )
+        except ExternalError:
+            # The connection moved on, for example by revocation: keep no token for it.
+            current = await self._db(self._store.connection, connection.project, connection.id)
+            if current.credential_ref != ref:
+                await self._forget_credentials((ref,))
+            raise
+        # Fence only once the new grant is durable. Until then the old one is still in force.
         self._permits.fence(connection.id, connection.grant_generation)
-        await self._db(
-            self._store.update_connection,
-            updated,
-            connection.revision,
-            self._event(
-                connection.project,
-                None,
-                "oauth.complete",
-                "oauth",
-                connection.id,
-                "allowed",
-                "OAUTH_GRANTED",
-                {"generation": generation},
-            ),
-        )
         await self._db(
             self._store.expire_catalog, connection.project, connection.id, self._clock.now()
         )
         if previous is not None and previous.service == "buildlens.external":
-            await asyncio.to_thread(self._secrets.delete, previous)
+            await self._forget_credentials((previous,))
         return {"status": "connected"}
 
     async def discover(
@@ -1005,58 +1021,65 @@ class ExternalService:
         expected_revision: int,
         request_id: UUID,
     ) -> Json:
-        """Fence new calls, invalidate catalog cache, disable refresh, delete the local
-        credential and record remote revocation separately (unconfirmed until checked)."""
+        """Fence new calls and record the revocation, then invalidate cached catalogs and
+        previews, disable refresh and delete local credentials. Remote revocation is recorded
+        separately (unconfirmed until checked)."""
 
         async def compute() -> Json:
             connection = await self._db(self._store.connection, project, connection_id)
-            if connection.revision != expected_revision:
-                raise ExternalError("revision_conflict", "EXTERNAL_CONNECTION_REVISION_CHANGED")
-            with self._trace.operation(project, "external.revoke"):
-                self._permits.fence(connection.id, connection.grant_generation)
-                if self._oauth is not None:
-                    self._oauth.forget(connection.id)
-                now = self._clock.now()
-                await self._db(self._store.expire_catalog, project, connection.id, now)
-                await self._db(self._store.invalidate_previews, project, connection.id)
-                deleted: list[str] = []
-                for ref in (connection.credential_ref, connection.installation_credential_ref):
-                    if ref is not None and ref.store == self._secrets.name:
-                        with_value = await asyncio.to_thread(self._secrets.delete, ref)
-                        deleted.append("deleted" if with_value else "absent")
-                if connection.credential_ref is not None:
-                    await asyncio.to_thread(
-                        self._secrets.delete,
-                        connection.credential_ref.model_copy(
-                            update={"service": "buildlens.external.refresh"}
+            saved = connection
+            if connection.status != "revoked":
+                if connection.revision != expected_revision:
+                    raise ExternalError("revision_conflict", "EXTERNAL_CONNECTION_REVISION_CHANGED")
+                with self._trace.operation(project, "external.revoke"):
+                    self._permits.fence(connection.id, connection.grant_generation)
+                    saved = await self._db(
+                        self._store.update_connection,
+                        connection.model_copy(
+                            update={
+                                "status": "revoked",
+                                "revoked_at": self._clock.now(),
+                                "remote_revocation": "unconfirmed",
+                                "revision": connection.revision + 1,
+                            }
+                        ),
+                        connection.revision,
+                        self._event(
+                            project,
+                            actor,
+                            "connection.revoke",
+                            "connection",
+                            connection.id,
+                            "allowed",
+                            "CONNECTION_REVOKED",
+                            {"remote": "unconfirmed"},
                         ),
                     )
-                revoked = connection.model_copy(
-                    update={
-                        "status": "revoked",
-                        "revoked_at": now,
-                        "remote_revocation": "unconfirmed",
-                        "revision": connection.revision + 1,
-                    }
-                )
-                saved = await self._db(
-                    self._store.update_connection,
-                    revoked,
-                    connection.revision,
-                    self._event(
-                        project,
-                        actor,
-                        "connection.revoke",
-                        "connection",
-                        connection.id,
-                        "allowed",
-                        "CONNECTION_REVOKED",
-                        {"local_credentials": len(deleted), "remote": "unconfirmed"},
-                    ),
-                )
-                self._trace.record(
-                    correlation=correlation(project, connection.id), code="CONNECTION_REVOKED"
-                )
+                    self._trace.record(
+                        correlation=correlation(project, connection.id), code="CONNECTION_REVOKED"
+                    )
+            # Everything below is cleanup of an already durable revocation. It is repeatable:
+            # revoking again finishes whatever a crash or a locked secret store left behind.
+            if self._oauth is not None:
+                self._oauth.forget(connection.id)
+            await self._db(self._store.expire_catalog, project, connection.id, self._clock.now())
+            await self._db(self._store.invalidate_previews, project, connection.id)
+            deleted = await self._forget_credentials(
+                (connection.credential_ref, connection.installation_credential_ref)
+            )
+            await self._db(
+                self._store.append_audit,
+                self._event(
+                    project,
+                    actor,
+                    "connection.forget_credentials",
+                    "connection",
+                    connection.id,
+                    "recorded",
+                    "LOCAL_CREDENTIALS_FAILED" if "failed" in deleted else "LOCAL_CREDENTIALS_GONE",
+                    {"deleted": deleted.count("deleted"), "failed": deleted.count("failed")},
+                ),
+            )
             return {"connection": connection_view(saved), "local_credentials": deleted}
 
         try:
@@ -1072,6 +1095,24 @@ class ExternalService:
                 project, actor, "connection.revoke", "connection", connection_id, error
             )
             raise
+
+    async def _forget_credentials(self, refs: tuple[CredentialRef | None, ...]) -> list[str]:
+        """Delete local secrets, and the refresh token beside each access token."""
+        results: list[str] = []
+        for ref in refs:
+            if ref is None or ref.store != self._secrets.name:
+                continue
+            try:
+                found = await asyncio.to_thread(self._secrets.delete, ref)
+                await asyncio.to_thread(
+                    self._secrets.delete,
+                    ref.model_copy(update={"service": "buildlens.external.refresh"}),
+                )
+            except Exception:
+                results.append("failed")
+            else:
+                results.append("deleted" if found else "absent")
+        return results
 
     # ------------------------------------------------------------- CI profiles
 
@@ -1424,6 +1465,22 @@ class ExternalService:
     async def _approve(
         self, project: UUID, actor: Actor, preview_id: UUID, preview_digest: str
     ) -> Json:
+        await self._recover_leftovers(project)
+        attempt_id = uuid4()
+        self._running.add(attempt_id)
+        try:
+            return await self._admit(project, actor, preview_id, preview_digest, attempt_id)
+        finally:
+            self._running.discard(attempt_id)
+
+    async def _admit(
+        self,
+        project: UUID,
+        actor: Actor,
+        preview_id: UUID,
+        preview_digest: str,
+        attempt_id: UUID,
+    ) -> Json:
         try:
             preview = await self._db(self._store.preview, project, preview_id)
             if not actor.terminal and actor.session_digest != preview.session_digest:
@@ -1483,7 +1540,7 @@ class ExternalService:
                 consumed_at=now,
             )
             attempt = ExternalAttempt(
-                id=uuid4(),
+                id=attempt_id,
                 project=project,
                 approval=approval.id,
                 preview=preview.id,
@@ -1577,9 +1634,9 @@ class ExternalService:
                     ci_profile,
                 )
         finally:
+            # No lock: awaiting one here could be cancelled and leave the target held.
             if mutation:
-                async with self._guard:
-                    self._targets.discard(attempt.target_key)
+                self._targets.discard(attempt.target_key)
 
     async def _dispatch_locked(
         self,
@@ -1609,35 +1666,28 @@ class ExternalService:
                 if not precheck.ok:
                     raise ExternalError("stale_authority", _code(precheck.code))
         except ExternalError as error:
-            settled = await self._settle(
+            return await self._never_sent(
                 project,
                 attempt,
-                ("admitted",),
-                ExternalEffectResult(
-                    state="denied" if error.kind != "unavailable" else ("cancelled_before_send"),
-                    code=_code(error.code),
-                ),
-                "not_required",
+                error.code,
+                "denied" if error.kind != "unavailable" else "cancelled_before_send",
             )
-            return attempt_view(settled) | {"code": _code(error.code)}
         except TransportFailure as failure:
-            settled = await self._settle(
-                project,
-                attempt,
-                ("admitted",),
-                ExternalEffectResult(state="cancelled_before_send", code=_code(failure.code)),
-                "not_required",
-            )
-            return attempt_view(settled) | {"code": _code(failure.code)}
+            return await self._never_sent(project, attempt, failure.code)
+        except PermitRefusedError as refused:
+            return await self._never_sent(project, attempt, "EXTERNAL_" + refused.code)
+        except asyncio.CancelledError:
+            await asyncio.shield(self._never_sent(project, attempt, "EXTERNAL_CANCELLED"))
+            raise
+        except Exception:
+            return await self._never_sent(project, attempt, "EXTERNAL_PRECONDITION_FAULT")
 
         async def cas(permit_digest: str, nonce_digest: str) -> None:
-            fresh = await self._db(self._store.connection, project, connection.id)
-            if fresh.status != "active" or fresh.grant_generation != connection.grant_generation:
-                raise ExternalError("stale_authority", "EXTERNAL_GRANT_CHANGED")
             await self._db(
                 self._store.begin_dispatch,
                 project,
                 attempt.id,
+                connection.grant_generation,
                 permit_digest,
                 nonce_digest,
                 self._event(
@@ -1678,111 +1728,67 @@ class ExternalService:
                     timeout=self.limits.deadline_seconds,
                 )
         except ExternalError as error:
-            current = await self._db(self._store.attempt, project, attempt.id)
-            if current.state == "admitted" or (current.state == "dispatching" and not mutation):
-                # Raised before the CAS, by the CAS, or (reads) before a retry was sent.
-                settled = await self._settle(
-                    project,
-                    attempt,
-                    (current.state,),
-                    ExternalEffectResult(
-                        state="denied" if current.state == "admitted" else "cancelled_before_send",
-                        code=_code(error.code),
-                    ),
-                    "not_required",
-                )
-                return attempt_view(settled) | {"code": _code(error.code)}
-            await self._settle(
+            settled = await self._interrupted(
                 project,
                 attempt,
-                ("dispatching",),
-                ExternalEffectResult(state="delivery_unknown", code=_code(error.code)),
-                "pending",
+                mutation,
+                error.code,
+                unsent="denied",
+                sent="delivery_unknown" if mutation else "cancelled_before_send",
             )
-            raise ExternalError(
-                "delivery_unknown", "EXTERNAL_DELIVERY_UNKNOWN", attempt=attempt.id
-            ) from None
+            return self._outcome(settled, mutation, error.code)
         except PermitRefusedError as refused:
-            settled = await self._settle(
+            # A permit refused because it was already used means an earlier send happened.
+            used = refused.code == "PERMIT_ALREADY_USED"
+            settled = await self._interrupted(
                 project,
                 attempt,
-                ("dispatching",),
-                ExternalEffectResult(
-                    state="cancelled_before_send", code=_code("EXTERNAL_" + refused.code)
-                ),
-                "not_required",
+                mutation,
+                "EXTERNAL_" + refused.code,
+                sent="delivery_unknown" if used else "cancelled_before_send",
             )
-            return attempt_view(settled) | {"code": _code("EXTERNAL_" + refused.code)}
+            return self._outcome(settled, mutation, "EXTERNAL_" + refused.code)
         except TransportFailure as failure:
-            before = failure.phase == "before_send"
-            settled = await self._settle(
+            settled = await self._interrupted(
                 project,
                 attempt,
-                ("dispatching",),
-                ExternalEffectResult(
-                    state="cancelled_before_send" if before else "delivery_unknown",
-                    code=_code(failure.code),
-                ),
-                "not_required" if before or not mutation else "pending",
+                mutation,
+                failure.code,
+                sent="cancelled_before_send"
+                if failure.phase == "before_send"
+                else "delivery_unknown",
             )
             return attempt_view(settled) | {"code": _code(failure.code)}
-        except (TimeoutError, asyncio.CancelledError) as interrupted:
-            await asyncio.shield(self._settle_unknown(project, attempt, "EXTERNAL_DEADLINE"))
-            if isinstance(interrupted, asyncio.CancelledError):
-                raise
-            raise ExternalError(
-                "delivery_unknown", "EXTERNAL_DELIVERY_UNKNOWN", attempt=attempt.id
-            ) from None
+        except TimeoutError:
+            settled = await self._interrupted(project, attempt, mutation, "EXTERNAL_DEADLINE")
+            return self._outcome(settled, mutation, "EXTERNAL_DEADLINE")
+        except asyncio.CancelledError:
+            await asyncio.shield(
+                self._interrupted(project, attempt, mutation, "EXTERNAL_CANCELLED")
+            )
+            raise
         except Exception:
-            await self._settle_unknown(project, attempt, "EXTERNAL_TRANSPORT_FAULT")
-            raise ExternalError(
-                "delivery_unknown", "EXTERNAL_DELIVERY_UNKNOWN", attempt=attempt.id
-            ) from None
+            settled = await self._interrupted(
+                project, attempt, mutation, "EXTERNAL_TRANSPORT_FAULT"
+            )
+            return self._outcome(settled, mutation, "EXTERNAL_TRANSPORT_FAULT")
 
         if mutation:
-            try:
-                effect = adapter.interpret_effect(operation, response, arguments)
-            except (ValueError, TypeError, LookupError):
-                effect = ExternalEffectResult(state="malformed_response", code="MALFORMED_RESPONSE")
-            if effect.state in {"malformed_response", "json_rpc_error", "tool_error"} and (
-                response.status < 400
-            ):
-                # A failure after possible dispatch stays uncertain unless the provider
-                # establishes that no effect happened.
-                effect = effect.model_copy(
-                    update={
-                        "state": "delivery_unknown",
-                        "code": effect.code or effect.state.upper(),
-                    }
-                )
-            state = effect.state
-            post = adapter.postcondition(connection, operation, arguments, effect)
-            observed: Json = dict(effect.observed)
-            if post is not None and state == "succeeded":
-                try:
-                    result = post.evaluate(await self._read(post.envelope, connection, credential))
-                    observed = observed | {"postcondition": result.code, **result.observed}
-                    if not result.ok and ci_profile is not None:
-                        await self._suspend_ci(project, actor, ci_profile, result.code)
-                except (ExternalError, TransportFailure, PermitRefusedError):
-                    observed = observed | {"postcondition": "POSTCONDITION_UNAVAILABLE"}
-            if ci_profile is not None and state == "succeeded":
-                run = observed.get("run")
-                if isinstance(run, dict) and run_reasons(ci_profile, run):
-                    await self._suspend_ci(project, actor, ci_profile, "CI_RUN_MISMATCH")
-                    observed = observed | {"ci_drift": run_reasons(ci_profile, run)}
-            effect = effect.model_copy(update={"observed": observed})
-            settled = await self._settle(
+            return await self._after_response(
                 project,
+                actor,
+                connection,
+                credential,
+                adapter,
+                operation,
+                arguments,
                 attempt,
-                ("dispatching",),
-                effect,
-                "pending" if state == "delivery_unknown" else "not_required",
+                response,
+                ci_profile,
             )
-            return attempt_view(settled)
         try:
             read = adapter.interpret_read(operation, response, self.limits, arguments)
-        except (ValueError, TypeError, LookupError):
+        except Exception:
             read = ExternalReadResult(
                 outcome="unavailable", operation=operation.name, code="MALFORMED_RESPONSE"
             )
@@ -1801,22 +1807,30 @@ class ExternalService:
         )
         read = read.model_copy(update={"observed_at": self._clock.now()})
         if state == "succeeded":
-            await self._db(
-                self._store.record_observation,
-                project,
-                attempt.id,
-                read,
-                {
-                    "items": list(read.items),
-                    "gaps": list(read.gaps),
-                    "continuation": read.continuation,
-                    "outcome": read.outcome,
-                },
-            )
-        settled = await self._settle(
+            try:
+                await self._db(
+                    self._store.record_observation,
+                    project,
+                    attempt.id,
+                    read,
+                    {
+                        "items": list(read.items),
+                        "gaps": list(read.gaps),
+                        "continuation": read.continuation,
+                        "outcome": read.outcome,
+                    },
+                )
+            except Exception:
+                await self._interrupted(
+                    project, attempt, mutation, "EXTERNAL_OBSERVATION_UNAVAILABLE"
+                )
+                raise ExternalError(
+                    "unavailable", "EXTERNAL_OBSERVATION_UNAVAILABLE", attempt=attempt.id
+                ) from None
+        settled = await self._conclude(
             project,
             attempt,
-            ("dispatching",),
+            "dispatching",
             ExternalEffectResult(
                 state=state,
                 code=read.code,
@@ -1830,6 +1844,169 @@ class ExternalService:
             "not_required",
         )
         return attempt_view(settled) | {"read": read.model_dump(mode="json")}
+
+    async def _after_response(
+        self,
+        project: UUID,
+        actor: Actor,
+        connection: ConnectionRecord,
+        credential: SecretMaterial | None,
+        adapter: ProviderAdapter,
+        operation: OperationSpec,
+        arguments: Json,
+        attempt: ExternalAttempt,
+        response: WireResponse,
+        ci_profile: CIExecutionProfile | None,
+    ) -> Json:
+        """Settle the provider's answer first. The postcondition only adds to that record."""
+        try:
+            effect = adapter.interpret_effect(operation, response, arguments)
+        except Exception:
+            effect = ExternalEffectResult(state="malformed_response", code="MALFORMED_RESPONSE")
+        if effect.state in {"malformed_response", "json_rpc_error", "tool_error"} and (
+            response.status < 400
+        ):
+            # A failure after possible dispatch stays uncertain unless the provider
+            # establishes that no effect happened.
+            effect = effect.model_copy(
+                update={"state": "delivery_unknown", "code": effect.code or effect.state.upper()}
+            )
+        settled = await asyncio.shield(
+            self._conclude(
+                project,
+                attempt,
+                "dispatching",
+                effect,
+                "pending" if effect.state == "delivery_unknown" else "not_required",
+            )
+        )
+        if settled.state != "succeeded":
+            return attempt_view(settled)
+        extra = await self._ci_drift(project, actor, ci_profile, effect.observed)
+        try:
+            post = adapter.postcondition(connection, operation, arguments, effect)
+            if post is not None:
+                result = post.evaluate(await self._read(post.envelope, connection, credential))
+                extra = extra | {"postcondition": result.code, **result.observed}
+                if not result.ok and ci_profile is not None:
+                    await self._suspend_ci(project, actor, ci_profile, result.code)
+                if "ci_drift" not in extra:
+                    extra = extra | await self._ci_drift(
+                        project, actor, ci_profile, dict(effect.observed) | extra
+                    )
+        except Exception:
+            extra = extra | {"postcondition": "POSTCONDITION_UNAVAILABLE"}
+        if not extra:
+            return attempt_view(settled)
+        try:
+            settled = await self._db(
+                self._store.observe,
+                project,
+                attempt.id,
+                extra,
+                self._clock.now(),
+                self._event(
+                    project,
+                    None,
+                    "attempt.observe",
+                    "attempt",
+                    attempt.id,
+                    "recorded",
+                    _code(str(extra.get("postcondition", "CI_RUN_MISMATCH"))),
+                ),
+            )
+        except Exception:
+            return attempt_view(settled) | {"code": "EXTERNAL_POSTCONDITION_NOT_RECORDED"}
+        return attempt_view(settled)
+
+    async def _ci_drift(
+        self, project: UUID, actor: Actor, profile: CIExecutionProfile | None, observed: Json
+    ) -> Json:
+        run = observed.get("run")
+        if profile is None or not isinstance(run, dict):
+            return {}
+        reasons = run_reasons(profile, run)
+        if not reasons:
+            return {}
+        await self._suspend_ci(project, actor, profile, "CI_RUN_MISMATCH")
+        return {"ci_drift": reasons}
+
+    def _outcome(self, settled: ExternalAttempt, mutation: bool, code: str) -> Json:
+        if mutation and settled.state == "delivery_unknown":
+            raise ExternalError("delivery_unknown", "EXTERNAL_DELIVERY_UNKNOWN", attempt=settled.id)
+        return attempt_view(settled) | {"code": _code(code)}
+
+    async def _never_sent(
+        self,
+        project: UUID,
+        attempt: ExternalAttempt,
+        code: str,
+        state: Literal["denied", "cancelled_before_send"] = "cancelled_before_send",
+    ) -> Json:
+        settled = await self._conclude(
+            project,
+            attempt,
+            "admitted",
+            ExternalEffectResult(state=state, code=_code(code)),
+            "not_required",
+        )
+        return attempt_view(settled) | {"code": _code(code)}
+
+    async def _interrupted(
+        self,
+        project: UUID,
+        attempt: ExternalAttempt,
+        mutation: bool,
+        code: str,
+        *,
+        unsent: Literal["denied", "cancelled_before_send"] = "cancelled_before_send",
+        sent: Literal["delivery_unknown", "cancelled_before_send"] = "delivery_unknown",
+    ) -> ExternalAttempt:
+        """Settle a dispatch that raised, from the durable state: ``admitted`` was never sent."""
+        current = await self._db(self._store.attempt, project, attempt.id)
+        if current.state == "admitted":
+            current = await self._conclude(
+                project,
+                attempt,
+                "admitted",
+                ExternalEffectResult(state=unsent, code=_code(code)),
+                "not_required",
+            )
+        if current.state == "dispatching":
+            current = await self._conclude(
+                project,
+                attempt,
+                "dispatching",
+                ExternalEffectResult(state=sent, code=_code(code)),
+                "pending" if mutation and sent == "delivery_unknown" else "not_required",
+            )
+        return current
+
+    async def _conclude(
+        self,
+        project: UUID,
+        attempt: ExternalAttempt,
+        expected: Literal["admitted", "dispatching"],
+        result: ExternalEffectResult,
+        reconciliation: Literal["not_required", "pending"],
+    ) -> ExternalAttempt:
+        """Settle once, tolerating a lost commit acknowledgement and a concurrent recovery."""
+        for final in (False, True):
+            try:
+                return await self._settle(project, attempt, (expected,), result, reconciliation)
+            except ExternalError as error:
+                if error.code != "EXTERNAL_ATTEMPT_STATE_CHANGED":
+                    raise
+                return await self._db(self._store.attempt, project, attempt.id)
+            except Exception:
+                if final:
+                    break
+        # The outcome could not be recorded. Recovery settles the attempt conservatively.
+        raise ExternalError(
+            "delivery_unknown" if expected == "dispatching" else "unavailable",
+            "EXTERNAL_SETTLEMENT_UNAVAILABLE",
+            attempt=attempt.id,
+        )
 
     async def _settle(
         self,
@@ -1859,47 +2036,34 @@ class ExternalService:
             ),
         )
 
-    async def _settle_unknown(self, project: UUID, attempt: ExternalAttempt, code: str) -> None:
-        current = await self._db(self._store.attempt, project, attempt.id)
-        if current.state == "dispatching":
-            await self._settle(
-                project,
-                attempt,
-                ("dispatching",),
-                ExternalEffectResult(state="delivery_unknown", code=code),
-                "pending",
-            )
-        elif current.state == "admitted":
-            await self._settle(
-                project,
-                attempt,
-                ("admitted",),
-                ExternalEffectResult(state="cancelled_before_send", code=code),
-                "not_required",
-            )
-
     async def _suspend_ci(
         self, project: UUID, actor: Actor, profile: CIExecutionProfile, code: str
     ) -> None:
-        current = await self._db(self._store.ci_profile, project, profile.id)
-        if current.review_status == "suspended":
-            return
-        await self._db(
-            self._store.update_ci_profile,
-            current.model_copy(
-                update={"review_status": "suspended", "revision": current.revision + 1}
-            ),
-            current.revision,
-            self._event(
-                project,
-                actor,
-                "ci_profile.suspend",
-                "ci_profile",
-                profile.id,
-                "denied",
-                _code(code),
-            ),
-        )
+        for final in (False, False, True):
+            current = await self._db(self._store.ci_profile, project, profile.id)
+            if current.review_status == "suspended":
+                return
+            try:
+                await self._db(
+                    self._store.update_ci_profile,
+                    current.model_copy(
+                        update={"review_status": "suspended", "revision": current.revision + 1}
+                    ),
+                    current.revision,
+                    self._event(
+                        project,
+                        actor,
+                        "ci_profile.suspend",
+                        "ci_profile",
+                        profile.id,
+                        "denied",
+                        _code(code),
+                    ),
+                )
+                return
+            except ExternalError:
+                if final:
+                    raise
 
     # -------------------------------------------------------------- reconcile
 
@@ -1917,8 +2081,22 @@ class ExternalService:
             try:
                 await self.recover(project)
                 attempt = await self._db(self._store.attempt, project, attempt_id)
-                if attempt.revision != expected_revision:
+                # Recovery only records that the sender died. The operator's request still
+                # refers to the same send when that is the one change since they looked.
+                recovered = attempt.failure_class in _RECOVERED and (
+                    attempt.revision == expected_revision + 1
+                )
+                if attempt.revision != expected_revision and not recovered:
                     raise ExternalError("revision_conflict", "EXTERNAL_ATTEMPT_REVISION_CHANGED")
+                if attempt.state in {"admitted", "dispatching"}:
+                    raise ExternalError(
+                        "unavailable",
+                        "EXTERNAL_ATTEMPT_STILL_RUNNING",
+                        attempt=attempt.id,
+                        retry_after=self.limits.deadline_seconds,
+                    )
+                if attempt.state == "cancelled_before_send" and recovered:
+                    return attempt_view(attempt)
                 if attempt.state != "delivery_unknown" or not attempt.unresolved:
                     raise ExternalError("invalid", "EXTERNAL_ATTEMPT_NOT_UNRESOLVED")
                 preview = await self._db(self._store.preview, project, attempt.preview)
@@ -1955,6 +2133,12 @@ class ExternalService:
                 raise
             except TransportFailure as failure:
                 raise ExternalError("unavailable", _code(failure.code)) from None
+            except PermitRefusedError as refused:
+                raise ExternalError("unavailable", _code("EXTERNAL_" + refused.code)) from None
+            except (ValueError, TypeError, LookupError, AttributeError):
+                raise ExternalError(
+                    "unavailable", "EXTERNAL_RECONCILIATION_RESPONSE_INVALID"
+                ) from None
             event = ReconciliationEvent(
                 id=uuid4(),
                 project=project,
@@ -1998,35 +2182,45 @@ class ExternalService:
         )
 
     async def recover(self, project: UUID) -> int:
-        """Settle crash leftovers: ``admitted`` never sent; ``dispatching`` may have been."""
+        """Settle up to 64 crash leftovers: ``admitted`` was never sent; ``dispatching`` may
+        have been. A leftover is an attempt this process is not running and that is older than
+        twice the send deadline, so another live process has long since given up on it."""
         horizon = self._clock.now() - timedelta(seconds=self.limits.deadline_seconds * 2)
         stale = await self._db(self._store.stale_attempts, project, horizon, 64)
+        settled = 0
         for attempt in stale:
-            if attempt.target_key in self._targets:
+            if attempt.id in self._running or attempt.target_key in self._targets:
                 continue
-            if attempt.state == "admitted":
+            unsent = attempt.state == "admitted"
+            lost_read = attempt.target_key.startswith("read:")
+            result = ExternalEffectResult(
+                state="cancelled_before_send" if unsent else "delivery_unknown",
+                code="EXTERNAL_RECOVERED_BEFORE_SEND"
+                if unsent
+                else "EXTERNAL_RECOVERED_AFTER_DISPATCH",
+            )
+            try:
                 await self._settle(
                     project,
                     attempt,
-                    ("admitted",),
-                    ExternalEffectResult(
-                        state="cancelled_before_send", code="EXTERNAL_RECOVERED_BEFORE_SEND"
-                    ),
-                    "not_required",
+                    (attempt.state,),
+                    result,
+                    "not_required" if unsent or lost_read else "pending",
                 )
+            except ExternalError as error:
+                if error.code != "EXTERNAL_ATTEMPT_STATE_CHANGED":
+                    raise
             else:
-                await self._settle(
-                    project,
-                    attempt,
-                    ("dispatching",),
-                    ExternalEffectResult(
-                        state="delivery_unknown", code="EXTERNAL_RECOVERED_AFTER_DISPATCH"
-                    ),
-                    "pending",
-                )
-        return len(stale)
+                settled += 1
+        return settled
+
+    async def _recover_leftovers(self, project: UUID) -> None:
+        """Recovery beside another request. That request must not fail because this did."""
+        with suppress(Exception):
+            await self.recover(project)
 
     async def attempt(self, project: UUID, attempt_id: UUID) -> Json:
+        await self._recover_leftovers(project)
         attempt = await self._db(self._store.attempt, project, attempt_id)
         events = await self._db(self._store.reconciliations, project, attempt_id)
         observation = await self._db(self._store.observation, project, attempt_id)
@@ -2036,6 +2230,7 @@ class ExternalService:
         }
 
     async def attempts(self, project: UUID, cursor: str | None, limit: int) -> Page:
+        await self._recover_leftovers(project)
         return await self._db(self._store.list_attempts, project, cursor, limit)
 
     async def audit(self, project: UUID, cursor: str | None, limit: int) -> Page:

@@ -10,20 +10,25 @@ from buildlens.infrastructure.persistence import build_intelligence as candidate
 from buildlens.infrastructure.persistence import build_verification as verification_records
 from buildlens.infrastructure.persistence import (
     external_schema,
+    jobs_schema,
     knowledge_schema,
     media_schema,
     observability_schema,
+    retention_schema,
     reviews_schema,
+    routing_schema,
     skills_schema,
 )
 from buildlens.infrastructure.persistence.builds import EVENTS, RUNS
 from buildlens.infrastructure.persistence.models import Base
 
 config = context.config
-config.set_main_option("sqlalchemy.url", get_settings().database_url)
+# ConfigParser interpolates "%", which URL-encoded passwords contain.
+config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Migrations also run inside a BuildLens process, whose own loggers must keep working.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 assert observability_schema.TRACES.metadata is target_metadata
@@ -37,6 +42,9 @@ assert media_schema.GROUPS.metadata is target_metadata
 assert external_schema.ATTEMPTS.metadata is target_metadata
 assert skills_schema.RUNS.metadata is target_metadata
 assert reviews_schema.RUNS.metadata is target_metadata
+assert jobs_schema.JOBS.metadata is target_metadata
+assert retention_schema.PLANS.metadata is target_metadata
+assert routing_schema.CATALOGS.metadata is target_metadata
 
 
 def run_migrations_offline() -> None:

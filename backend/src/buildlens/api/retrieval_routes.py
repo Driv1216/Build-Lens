@@ -23,7 +23,6 @@ from buildlens.api.retrieval_schemas import (
 from buildlens.application.retrieval import RetrievalService
 from buildlens.domain.retrieval import (
     CANDIDATE_DEPTH,
-    RETRIEVAL_POLICY_VERSION,
     RRF_CONSTANT,
     ComponentStatus,
     RetrievalHit,
@@ -107,7 +106,7 @@ def response(value: RetrievalResult) -> RetrievalResponse:
         requested_mode=value.requested_mode,
         executed_mode=value.executed_mode,
         policy=RetrievalPolicyResponse(
-            version=RETRIEVAL_POLICY_VERSION,
+            version=value.policy,
             candidate_depth=CANDIDATE_DEPTH,
             rrf_constant=RRF_CONSTANT,
             exact_precedence=True,
@@ -154,5 +153,6 @@ def search(
             language=selected.language if selected else None,
             kind=selected.kind if selected else None,
         ),
+        policy=request.policy,
     )
     return response(result)

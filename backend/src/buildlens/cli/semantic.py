@@ -6,10 +6,8 @@ explicit ``--confirm``; it can never send anything a plan did not authorise.
 
 from __future__ import annotations
 
-import asyncio
 import json
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -18,9 +16,9 @@ from uuid import UUID
 import typer
 
 from buildlens.application.semantic_generation import PlanSelection, SemanticGenerationService
-from buildlens.core.config import get_settings
+from buildlens.application.tools import ToolError
+from buildlens.cli.local import local_runtime
 from buildlens.infrastructure.runtime import (
-    LocalRuntime,
     semantic_catalog_service,
     semantic_generation_service,
 )
@@ -34,24 +32,19 @@ def _emit(value: Any) -> None:
     typer.echo(json.dumps(value, indent=2, sort_keys=True, default=str))
 
 
-@contextmanager
-def _runtime() -> Iterator[LocalRuntime]:
-    runtime = LocalRuntime(get_settings())
-    try:
-        yield runtime
-    finally:
-        asyncio.run(runtime.close())
-
-
 def _generation(call: Callable[[SemanticGenerationService], Any]) -> None:
-    with _runtime() as runtime:
-        _emit(call(semantic_generation_service(runtime)))
+    with local_runtime() as runtime:
+        try:
+            _emit(call(semantic_generation_service(runtime)))
+        except ToolError as error:
+            typer.echo(json.dumps({"code": error.code, "outcome": error.outcome}), err=True)
+            raise typer.Exit(1) from None
 
 
 @app.command("catalog")
 def catalog(project: UUID = typer.Option(...), snapshot: UUID = typer.Option(...)) -> None:
     """Build (or reuse) the deterministic catalog for a snapshot."""
-    with _runtime() as runtime:
+    with local_runtime() as runtime:
         _emit(semantic_catalog_service(runtime).build(project, snapshot))
 
 
@@ -154,7 +147,7 @@ def sample_freeze(
     out: Path = typer.Option(..., "--out"),
 ) -> None:
     """Freeze the evaluation sample and disjoint pilot before any generation (write-once)."""
-    with _runtime() as runtime:
+    with local_runtime() as runtime:
         sample = semantic_generation_service(runtime).freeze_sample(
             project, snapshot, _read(preregistration), _read(source)
         )
@@ -174,7 +167,7 @@ def review_packet(
     """Create a digest-bound packet for every frozen-sample entity (no replacement)."""
     from buildlens.application.semantic_review import render_markdown, review_template
 
-    with _runtime() as runtime:
+    with local_runtime() as runtime:
         packet = semantic_generation_service(runtime).review_packet(
             project, snapshot, _read(preregistration), _read(sample), run
         )
@@ -201,7 +194,7 @@ def review_score(
     frozen = _read(sample)
     if frozen.get("snapshot_id") != str(snapshot):
         raise typer.BadParameter("--snapshot must be the frozen sample's snapshot")
-    with _runtime() as runtime:
+    with local_runtime() as runtime:
         metrics = semantic_generation_service(runtime).metrics(project, snapshot)
     result = score(_read(packet), _read(reviews), _read(preregistration), frozen, metrics)
     _write(out, result)
@@ -218,7 +211,7 @@ def recognizer_packet(
     from buildlens.application.recognizers import RECOGNIZERS
     from buildlens.application.semantic_review import OUT_OF_SCOPE
 
-    with _runtime() as runtime:
+    with local_runtime() as runtime:
         packet = semantic_generation_service(runtime).recognizer_packet(project, snapshot)
     _write(out / "recognizer-packet.json", packet)
     _write(

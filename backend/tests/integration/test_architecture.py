@@ -63,8 +63,10 @@ def test_build_projects_the_catalog_without_source_reads(
     assert ("imports", "module:app/api.py", "module:app/db.py") in edges
     assert ("imports", "module:web/Button.tsx", "module:web/hooks.ts") in edges
     assert ("imports", "module:web/alias.ts", "@/lib/x") in edges
-    assert ("imports", "module:app/api.py", "external:python:fastapi") in edges
-    assert ("imports", "module:web/alias.ts", "external:npm:lodash") in edges
+    # Undeclared packages stay visible as unresolved imports, never as external packages.
+    assert ("imports", "module:app/api.py", "fastapi") in edges
+    assert ("imports", "module:web/alias.ts", "lodash") in edges
+    assert not [key for key in loaded.nodes if key.startswith("external:")]
     assert "module:notes.md" not in loaded.nodes  # not code and not an import target
     assert loaded.nodes["module:web/broken.ts"].coverage_state == "partial"
     assert loaded.nodes["workspace:."].attributes["manifests"] == ["pyproject.toml"]

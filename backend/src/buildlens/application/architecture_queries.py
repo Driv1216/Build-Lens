@@ -27,6 +27,7 @@ from buildlens.domain.architecture import (
     CLASS_SET_NAMES,
     CLASS_SETS,
     DEFAULT_CLASS_SET,
+    EXTERNAL_NOT_PROVEN,
     MODULE_EDGE_KINDS,
     NEIGHBOURHOOD_MAX_NODES,
     QUERY_MAX_DEPTH,
@@ -36,6 +37,7 @@ from buildlens.domain.architecture import (
     ArchitectureEdge,
     ArchitectureNode,
     ArchitectureRun,
+    outside_repository,
 )
 from buildlens.domain.architecture_graph import breadth_first, shortest_path
 
@@ -302,13 +304,14 @@ class ArchitectureQueries:
                 edge.kind in MODULE_EDGE_KINDS
                 and edge.tier == "unknown"
                 and edge.source_key in visited
+                and not outside_repository(edge)
             ):
                 exits.append(edge)
         for key in sorted(visited):
             node = loaded.nodes.get(key)
             if node is not None and node.kind == "module" and node.coverage_state != "analysed":
                 coverage.append(key)
-        run_gaps = []
+        run_gaps = [] if "resolution" in run.architecture_contract else [EXTERNAL_NOT_PROVEN]
         opaque = run.coverage.get("opaque_dynamic_imports")
         if opaque == "not_observable":
             run_gaps.append("OPAQUE_DYNAMIC_IMPORTS_NOT_OBSERVABLE")

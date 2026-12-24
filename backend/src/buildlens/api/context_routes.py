@@ -71,6 +71,7 @@ def response(value: ContextResult) -> ContextResponse:
                 rerank_window_count=item.rerank_window_count,
                 rerank_winning_window=item.rerank_winning_window,
                 context_cost=item.context_cost,
+                qualified_name=item.qualified_name,
             )
         )
     return ContextResponse(

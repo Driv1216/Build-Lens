@@ -369,9 +369,9 @@ def test_remaining_semantics_have_designed_verdicts(pg_engine: Engine, tmp_path:
 
     # Star and conditional imports.
     star = "backend/app/star.py"
-    assert g.out(g.call(g.scope(star, "starred"), "helper()"), "unresolved")[0].conditions == (
-        "STAR_IMPORT",
-    )
+    assert g.one(g.call(g.scope(star, "starred"), "helper()"), "invokes").target_key == g.scope(
+        "backend/app/other.py", "helper"
+    )  # followed through ``import *`` to its one definition
     dumps = g.out(g.call(g.scope(star, "dumps"), "json.dumps()"), "crosses_boundary")
     assert {e.target_key for e in dumps} == {"external:json", "external:ujson"}  # both bindings
     assert all("CONDITIONAL_IMPORT" in e.conditions for e in dumps)
@@ -478,7 +478,7 @@ def test_remaining_semantics_have_designed_verdicts(pg_engine: Engine, tmp_path:
         for e in g.out(site, "constructs")
     }
     child, child_invokes = made["Child"]
-    assert "FIELD_INITIALISERS_NOT_LOWERED" in child.conditions
+    assert child.conditions == ()  # ``count = 0`` runs nothing that is missing
     assert [e.attributes["phase"] for e in child_invokes] == ["inherited_constructor"]
     base_constructor = child_invokes[0].target_key
     assert g.calls(base_constructor, "this.init()")  # Base's constructor body

@@ -5,8 +5,10 @@ from uuid import UUID, uuid4
 
 from pydantic import Field, StrictBool, model_validator
 
+from buildlens.domain.agent_experiments import AgentStrategy, AgentTaskBinding, ModelSource
 from buildlens.domain.external import Provider
 from buildlens.domain.retrieval import RetrievalMode
+from buildlens.domain.routing import Digest, ModelKey, TaskClass
 from buildlens.domain.source import screen_content
 from buildlens.domain.tools import Contract
 
@@ -35,6 +37,7 @@ Family = Literal[
     "external_integration",
     "skill_execution",
     "semantic_review",
+    "agent_orchestration",
 ]
 Signals = Annotated[list[Label], Field(max_length=128)]
 
@@ -43,11 +46,14 @@ Signals = Annotated[list[Label], Field(max_length=128)]
 # names data, never code: the binding is a closed, discriminated reference whose every input
 # is pinned by digest and rechecked at registration, claim and settlement.
 
-GFamily = Literal["external_integration", "skill_execution", "semantic_review"]
+GFamily = Literal[
+    "external_integration", "skill_execution", "semantic_review", "agent_orchestration"
+]
 G_FAMILIES: Final[frozenset[str]] = frozenset(
-    {"external_integration", "skill_execution", "semantic_review"}
+    {"external_integration", "skill_execution", "semantic_review", "agent_orchestration"}
 )
 Strategy = Literal[
+    AgentStrategy,
     "integration.manual_evidence.v1",
     "integration.governed_connector.v1",
     "skill.unassisted.v1",
@@ -67,6 +73,7 @@ STRATEGIES: Final[dict[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {
         ("skill.unassisted.v1", "skill.instructions_only.v1"),
         ("skill.structured.v1",),
     ),
+    "agent_orchestration": (("agent.single.v1", "agent.single_selfcheck.v1"), ("agent.roles.v1",)),
     "semantic_review": (("review.exact.v1",), ("review.calibrated.v1",)),
 }
 
@@ -118,13 +125,14 @@ class ReviewComparisonBinding(Contract):
 
 
 CaseBinding = Annotated[
-    ProviderScenarioBinding | SkillTaskBinding | ReviewComparisonBinding,
+    ProviderScenarioBinding | SkillTaskBinding | ReviewComparisonBinding | AgentTaskBinding,
     Field(discriminator="kind"),
 ]
 BINDING_FAMILY: Final[dict[str, str]] = {
     "provider_scenario": "external_integration",
     "skill_task": "skill_execution",
     "review_comparison": "semantic_review",
+    "agent_task": "agent_orchestration",
 }
 
 
@@ -191,8 +199,8 @@ class Case(Contract):
 
 
 class Revision(Contract):
-    version: Literal[1, 2] = 1
-    """Version 2 is required for, and limited to, Milestone G families."""
+    version: Literal[1, 2, 3] = 1
+    """Version 2 covers Milestone G. Version 3 is reserved for agent orchestration."""
     name: Label
     family: Family
     parent: UUID | None = None
@@ -207,7 +215,17 @@ class Revision(Contract):
         if len({tuple(sorted(c.traces)) for c in self.cases}) != 1:
             raise ValueError("Unbalanced replay arms")
         if self.family in G_FAMILIES:
-            if self.version != 2:
+            if self.family == "agent_orchestration":
+                sources = {
+                    c.binding.model_source
+                    for c in self.cases
+                    if isinstance(c.binding, AgentTaskBinding)
+                }
+                if self.version != 3 or len(sources) != 1:
+                    raise ValueError("Agent trials require version 3 and one model source")
+                if any(c.oracle != Oracle(outcome="resolved") for c in self.cases):
+                    raise ValueError("Agent cases require the native resolved outcome")
+            elif self.version != 2:
                 raise ValueError("Milestone G families require revision version 2")
             if any(
                 c.binding is None or BINDING_FAMILY[c.binding.kind] != self.family
@@ -222,6 +240,27 @@ class Revision(Contract):
         return self
 
 
+MODEL_TASK_FAMILY: Final[dict[str, str]] = {
+    "ask": "rag",
+    "semantic_claims": "semantic",
+    "flow_explanation": "flow",
+    "planning": "planning",
+    "investigation": "investigation",
+    "build_edit": "build",
+    "teaching": "explain",
+}
+"""Which family scores each routed task. A task without a family cannot be compared yet."""
+
+
+class GenerationModel(Contract):
+    """The model an arm's recorded generations came from, as routing evidence identifies it."""
+
+    model_key: ModelKey
+    config_profile_digest: Digest
+    task: TaskClass
+    contract_digest: Digest
+
+
 class Arm(Contract):
     media_policy: Literal["lexical", "minilm", "rrf", "weighted"] | None = Field(
         default=None, exclude_if=lambda v: v is None
@@ -231,9 +270,12 @@ class Arm(Contract):
     ranking: Literal["retrieval_order", "local_cross_encoder"] = "retrieval_order"
     strategy: Strategy | None = Field(default=None, exclude_if=lambda v: v is None)
     """Named native strategy for a Milestone G family (no retrieval ``mode``)."""
+    generation_model: GenerationModel | None = Field(default=None, exclude_if=lambda v: v is None)
+    """Set on every arm or none. Unset arms serialize, and digest, as they always have."""
 
 
 class Register(Contract):
+    model_source: ModelSource | None = Field(default=None, exclude_if=lambda v: v is None)
     dataset: UUID
     request: UUID = Field(default_factory=uuid4)
     arms: list[Arm] = Field(min_length=1, max_length=2)

@@ -12,6 +12,7 @@ import ast
 import hashlib
 import io
 import tokenize
+from collections.abc import Iterable, Sequence
 from uuid import UUID, uuid4
 
 from buildlens.domain.extractors import PYTHON_FACTS, extractor_contract
@@ -110,6 +111,7 @@ class _Visitor(ast.NodeVisitor):
         self.references: list[SymbolReference] = []
         self.counts: dict[UUID | None, int] = {}
         self.truncated = 0
+        self.uncaptured_calls = 0
         self.docstrings: list[list[int]] = []
         self.unmatched = 0
 
@@ -211,13 +213,29 @@ class _Visitor(ast.NodeVisitor):
         for decorator in node.decorator_list:
             target = decorator.func if isinstance(decorator, ast.Call) else decorator
             self._reference("decorator", _dotted(target), decorator)
+            # The decorator's own call is the reference above; its arguments may hold more.
+            self._visit_all(
+                (decorator.args, decorator.keywords)
+                if isinstance(decorator, ast.Call)
+                else (decorator,)
+            )
         if isinstance(node, ast.ClassDef):
             for base in node.bases:
                 subscript = base.value if isinstance(base, ast.Subscript) else base
                 self._reference("base", _dotted(subscript), base)
+            self._visit_all((node.bases, node.keywords))
+        else:
+            # Defaults and annotations hold calls too, for example ``Depends(service)``.
+            self._visit_all((node.args, node.returns))
         for statement in node.body:
             self.visit(statement)
         self.owner.pop()
+
+    def _visit_all(self, groups: Iterable[ast.AST | None | Sequence[ast.AST | None]]) -> None:
+        for group in groups:
+            for item in group if isinstance(group, (list, tuple)) else (group,):
+                if isinstance(item, ast.AST):
+                    self.visit(item)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._declaration(node)
@@ -229,7 +247,11 @@ class _Visitor(ast.NodeVisitor):
         self._declaration(node)
 
     def visit_Call(self, node: ast.Call) -> None:
-        self._reference("call", _dotted(node.func), node.func)
+        target = _dotted(node.func)
+        if target is None:
+            # For example ``factory()()`` or ``items[0]()``: called, but by no written name.
+            self.uncaptured_calls += 1
+        self._reference("call", target, node.func)
         self.generic_visit(node)
 
     def visit_Raise(self, node: ast.Raise) -> None:
@@ -342,6 +364,7 @@ def extract_python_facts(data: bytes, symbols: tuple[Symbol, ...]) -> ArtifactEx
             "string_ranges": strings,
             "main_guard": main_guard,
             "truncated_references": visitor.truncated,
+            "uncaptured_calls": visitor.uncaptured_calls,
             "unmatched_declarations": visitor.unmatched,
         },
         symbol_facts=tuple(

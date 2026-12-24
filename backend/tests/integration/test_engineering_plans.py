@@ -18,6 +18,7 @@ from buildlens.infrastructure.persistence.models import EngineeringRevisionRecor
 from buildlens.infrastructure.planning_runtime import planning_runtime
 from buildlens.infrastructure.runtime import LocalRuntime
 from tests.flow_support import FLOW_REPOSITORY, FlowStack
+from tests.legacy_schema import seed_legacy_schema
 from tests.semantic_support import CatalogStack
 
 pytestmark = pytest.mark.integration
@@ -636,7 +637,9 @@ def test_scoped_witnesses_under_fanout_without_full_graph(
 
 
 @pytest.mark.parametrize("pg_engine", ["0021_impact_provenance"], indirect=True)
-def test_migration_keeps_existing_impact_report(pg_engine: Engine, tmp_path: Path) -> None:
+def test_migration_keeps_existing_impact_report(
+    pg_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from alembic.config import Config
 
     from alembic import command
@@ -651,6 +654,7 @@ def test_migration_keeps_existing_impact_report(pg_engine: Engine, tmp_path: Pat
     from buildlens.infrastructure.structural.supervisor import SupervisedSourceReader
 
     (tmp_path / "target.py").write_text("def target(count=1):\n    return count\n")
+    finish_seeding = seed_legacy_schema(pg_engine, monkeypatch)
     stack = CatalogStack(pg_engine, tmp_path)
     snapshot = stack.prepared()
     selection = SnapshotSelection(snapshot_id=snapshot.id)
@@ -672,6 +676,7 @@ def test_migration_keeps_existing_impact_report(pg_engine: Engine, tmp_path: Pat
     root = Path(__file__).parents[2]
     config = Config(str(root / "alembic.ini"))
     config.set_main_option("script_location", str(root / "alembic"))
+    finish_seeding()
     command.upgrade(config, "head")
     retained = impact.show(stack.project.id, report["result_digest"], verify=True)
     assert retained["status"] == "verified"

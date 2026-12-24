@@ -712,7 +712,7 @@ class _JsBody:
 
 def _javascript(locator: str, source: str) -> dict[str, Any]:
     suffix = PurePosixPath(locator).suffix
-    if suffix == ".ts":
+    if suffix in {".ts", ".mts", ".cts"}:
         grammar = tree_sitter_typescript.language_typescript()
     elif suffix == ".tsx":
         grammar = tree_sitter_typescript.language_tsx()
@@ -812,11 +812,12 @@ def _javascript(locator: str, source: str) -> dict[str, Any]:
 
 
 def extract_impact(locator: str, raw: bytes) -> dict[str, Any]:
-    source, _ = decode_source(raw, python=locator.endswith(".py"))
+    python = locator.endswith((".py", ".pyi"))
+    source, _ = decode_source(raw, python=python)
     screen_content(source)
     if PurePosixPath(locator).name in {"pyproject.toml", "package.json"}:
         return _framework_manifest(locator, source)
-    return _python(source) if locator.endswith(".py") else _javascript(locator, source)
+    return _python(source) if python else _javascript(locator, source)
 
 
 _FRAMEWORK_PACKAGES = {

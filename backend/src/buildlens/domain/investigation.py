@@ -7,6 +7,7 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 
+from buildlens.domain.routing import RouteBinding
 from buildlens.domain.runtime_exploration import BrowserProbe
 from buildlens.domain.tools import Contract, Evidence, Json
 
@@ -191,6 +192,7 @@ class EvidenceReference(Contract):
 class Preview(Contract):
     id: UUID
     digest: str
+    route: RouteBinding | None = Field(default=None, exclude_if=lambda v: v is None)
     configuration_digest: str
     checkpoint: int
     authority_digest: str

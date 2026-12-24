@@ -15,6 +15,7 @@ from buildlens.api.build_sessions import authorize
 from buildlens.api.knowledge_routes import authenticate
 from buildlens.api.planning_routes import _body, _error
 from buildlens.application.diagnosis import inspect_trace
+from buildlens.application.experiments import dataset_resolution
 from buildlens.application.observability_metrics import external_scores, recent, summarize
 from buildlens.application.tools import ToolError, screen_output
 from buildlens.application.trace_export import Dispatch, Preview
@@ -237,6 +238,8 @@ async def detail(request: Request, project: UUID, kind: str, key: UUID) -> Any:
                     .limit(50)
                 ).mappings()
             ]
+        if kind == "datasets":
+            result["resolution"] = dataset_resolution(Revision.model_validate(row.payload))
         if kind == "exports":
             rows = store.s.execute(
                 store.query(db.FEEDBACK).filter_by(export_id=key).limit(4097)
@@ -281,7 +284,9 @@ async def submit(request: Request, project: UUID, action: str) -> Any:
         ),
         "register": (
             Register,
-            lambda s, r: s.register(r, fixtures=state.settings.evaluation_archive_root),
+            lambda s, r: s.registration(
+                s.register(r, fixtures=state.settings.evaluation_archive_root)
+            ),
         ),
         "reviews": (Assessment, lambda s, r: s.assess(r)),
         "bundles": (Bundle, lambda s, r: s.bundle(state.settings.evaluation_archive_root, r)),

@@ -50,6 +50,36 @@ _SENSITIVE_NAMES = {
 }
 _SENSITIVE_SUFFIXES = (".key", ".pem", ".p12", ".pfx", ".jks", ".keystore")
 
+_LOCKFILES = {
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "pnpm-lock.yaml",
+    "bun.lockb",
+    "go.sum",
+    "packages.lock.json",
+    "gradle.lockfile",
+}
+_GENERATED_SUFFIXES = (
+    ".min.js",
+    ".min.mjs",
+    ".min.cjs",
+    ".min.css",
+    ".js.map",
+    ".mjs.map",
+    ".cjs.map",
+    ".css.map",
+    ".ts.map",
+    "_pb2.py",
+    "_pb2.pyi",
+    "_pb2_grpc.py",
+    ".pb.go",
+    ".pb.cc",
+    ".pb.h",
+    ".g.dart",
+    ".g.cs",
+    ".designer.cs",
+)
+
 
 def exclusion_reason(locator: str, is_directory: bool) -> str | None:
     """Return a policy reason based solely on the observed name/path."""
@@ -73,4 +103,20 @@ def exclusion_reason(locator: str, is_directory: bool) -> str | None:
     name = PurePosixPath(locator).name.lower()
     if name == ".ds_store" or name.endswith((".swp", ".swo", "~")):
         return "cache_or_runtime"
+    return None
+
+
+def generated_reason(locator: str) -> str | None:
+    """``LOCKFILE`` or ``GENERATED_ARTIFACT`` when a tool, not a person, wrote the file.
+
+    Such files stay in the inventory but are not chunked: their text would only crowd out authored
+    source. Generated modules that other code imports still get structure, except minified ones
+    (``extractors.language_for``). Names are the whole test, so generated code under an ordinary
+    name is not recognised.
+    """
+    name = PurePosixPath(locator).name.lower()
+    if name in _LOCKFILES or name.endswith(".lock"):
+        return "LOCKFILE"
+    if name.endswith(_GENERATED_SUFFIXES) or ".generated." in name:
+        return "GENERATED_ARTIFACT"
     return None

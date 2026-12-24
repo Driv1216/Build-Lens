@@ -1,5 +1,6 @@
 """Native timing and billing reconciliation. Null never means zero."""
 
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -13,10 +14,22 @@ class Tariff(Contract):
     input_usd_per_million: Decimal = Field(ge=0, allow_inf_nan=False)
     cached_usd_per_million: Decimal = Field(ge=0, allow_inf_nan=False)
     output_usd_per_million: Decimal = Field(ge=0, allow_inf_nan=False)
+    # Optional inclusive UTC window. Outside it the price is unknown, not extrapolated.
+    effective_from: date | None = Field(default=None, exclude_if=lambda v: v is None)
+    effective_until: date | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @property
+    def windowed(self) -> bool:
+        return self.effective_from is not None or self.effective_until is not None
+
+    def in_force(self, day: date) -> bool:
+        return (self.effective_from is None or self.effective_from <= day) and (
+            self.effective_until is None or day <= self.effective_until
+        )
 
 
-def price(usage: dict[str, Any], tariff: Tariff | None) -> str | None:
-    if not tariff:
+def price(usage: dict[str, Any], tariff: Tariff | None, day: date | None = None) -> str | None:
+    if not tariff or (tariff.windowed and not tariff.in_force(day or datetime.now(UTC).date())):
         return None
     incoming, outgoing, cached = usage.get("input"), usage.get("output"), usage.get("cached")
     if type(incoming) is not int or incoming < 0:

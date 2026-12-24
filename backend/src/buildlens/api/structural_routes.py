@@ -21,6 +21,7 @@ from buildlens.api.structural_schemas import (
     SymbolPageResponse,
     SymbolSummaryResponse,
 )
+from buildlens.application.errors import PrerequisiteError
 from buildlens.application.projects import ProjectNotFoundError
 from buildlens.application.snapshots import SnapshotNotFoundError
 from buildlens.application.structural import (
@@ -97,6 +98,7 @@ def _analysis(value: StructuralAnalysis) -> StructuralAnalysisResponse:
         producer_contract=value.producer_contract,
         reuse_count=value.summary.get("reused", 0),
         reparse_count=value.summary.get("reparsed", 0),
+        coverage=value.coverage,
     )
 
 
@@ -203,7 +205,7 @@ def _raise(error: Exception) -> None:
         raise HTTPException(409, _detail("ANALYSIS_BUSY", str(error))) from error
     if isinstance(error, AnalysisConflictError):
         raise HTTPException(409, _detail("ANALYSIS_CONFLICT", str(error))) from error
-    if isinstance(error, ValueError):
+    if isinstance(error, PrerequisiteError):
         raise HTTPException(422, _detail("ANALYSIS_PREREQUISITE_INVALID", str(error))) from error
     if isinstance(error, AnalysisUnavailableError):
         raise HTTPException(503, _detail("ANALYSIS_UNAVAILABLE", str(error))) from error
@@ -220,10 +222,18 @@ def _require_snapshot(
 def analyse(
     project_id: UUID,
     snapshot_id: UUID,
+    accept_coverage_loss: bool = Query(
+        False,
+        description=(
+            "Activate this run even when a work limit dropped files the active run covers."
+        ),
+    ),
     service: StructuralAnalysisService = Depends(get_structural_analysis_service),
 ) -> StructuralAnalysisResponse:
     try:
-        return _analysis(service.analyse(project_id, snapshot_id))
+        return _analysis(
+            service.analyse(project_id, snapshot_id, accept_coverage_loss=accept_coverage_loss)
+        )
     except Exception as error:
         _raise(error)
         raise

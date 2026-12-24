@@ -60,13 +60,16 @@ def _artifacts(stack: CatalogStack, snapshot_id: UUID) -> list[Any]:
 
 
 def _literal_passes(stack: CatalogStack, snapshot_id: UUID) -> dict[str, ArtifactExtraction]:
-    values: dict[str, ArtifactExtraction] = {}
-    for item in _artifacts(stack, snapshot_id):
-        with stack.factory() as session:
-            for value in stack.structure_store.extractions(session, item.id):
-                if value.extractor in LITERALS:
-                    values[item.locator] = value
-    return values
+    active = stack.structure_store.latest_analysis(stack.project.id, snapshot_id)
+    assert active is not None
+    run = stack.structure_store.aggregate(stack.project.id, snapshot_id, active.id)
+    assert run is not None
+    return {
+        item.locator: value
+        for item in run.artifact_analyses
+        for value in item.extractions
+        if value.extractor in LITERALS
+    }
 
 
 def test_p1_catalog_is_invariant_to_literal_rows_and_contract(

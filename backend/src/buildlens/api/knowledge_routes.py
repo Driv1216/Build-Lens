@@ -21,11 +21,21 @@ from buildlens.application.outbound_gate import (
     OutboundGate,
     OutboundRefusedError,
     ProviderCallError,
+    StructuredGenerator,
     canonical_json,
+)
+from buildlens.application.routing import (
+    approval_digest,
+    need,
+    require_admission,
+    result_codes,
+    route_of,
+    routed_generator,
 )
 from buildlens.application.tool_policy import POLICY_VERSION, Disclosure
 from buildlens.application.tools import Scope, ToolError, Work, screen_output
 from buildlens.domain.knowledge import Inquiry, MemoryInput, Reference, Review, Teach
+from buildlens.domain.routing import RouteBinding
 from buildlens.domain.source import digest
 from buildlens.domain.strategy_gate import Approval
 from buildlens.domain.tools import Contract
@@ -34,6 +44,7 @@ from buildlens.infrastructure.persistence import knowledge_schema as k
 from buildlens.infrastructure.persistence.learning import Data, Learning
 from buildlens.infrastructure.persistence.project_memory import advisor
 from buildlens.infrastructure.persistence.strategy_gate import review
+from buildlens.infrastructure.routing_runtime import routes
 from buildlens.infrastructure.runtime import semantic_generator
 
 router = APIRouter(prefix="/api/v1/projects/{project}", tags=["knowledge"])
@@ -167,6 +178,12 @@ async def refresh_memory(request: Request, project: UUID) -> Any:
 async def admit(request: Request, project: UUID) -> Any:
     item = await _body(request, MemoryInput)
     return await run(request, project, lambda db: db.create(item))
+
+
+@router.get("/knowledge/memory/recurrences")
+async def recurrences(request: Request, project: UUID) -> Any:
+    """Lessons several recorded runs left behind, linked to each occurrence."""
+    return await run(request, project, lambda db: db.recurrences())
 
 
 @router.get("/knowledge/memory/{entry}")
@@ -359,34 +376,61 @@ async def teach(request: Request, project: UUID) -> Any:
     if not settings.knowledge_generation_enabled:
         raise HTTPException(403, {"code": "KNOWLEDGE_GENERATION_DISABLED"})
     item = await _body(request, Teach)
-    generator = await operation(lambda: semantic_generator(settings))
+    opened: list[StructuredGenerator] = []
+    schema, tokens = Lesson.model_json_schema(), min(2048, settings.semantic_max_output_tokens)
+    inline = settings.semantic_inline_schema
+
+    def choose(encoded: str, approved: Any) -> StructuredGenerator:
+        """Stage 34: choose at preview, rebuild the approved route at execution."""
+        chosen = routed_generator(
+            routes(request.app.state),
+            lambda: semantic_generator(settings),
+            project,
+            need=None
+            if item.attempt
+            else need(
+                "teaching",
+                INSTRUCTIONS,
+                len(encoded.encode()),
+                schema,
+                tokens,
+                inline_schema=inline,
+            ),
+            route=RouteBinding.model_validate(approved) if approved else None,
+            inline_schema=inline,
+        )
+        opened.append(chosen)
+        return chosen
+
     try:
 
         def prepare(db: Learning) -> Data:
             data = teaching_data(request, db, item)
             attempt = item.attempt or uuid4()
             data["nonce"] = str(attempt)
-            canonical = generator.render(
-                INSTRUCTIONS,
-                canonical_json(data).decode(),
-                Lesson.model_json_schema(),
-                min(2048, settings.semantic_max_output_tokens),
-            )
+            encoded = canonical_json(data).decode()
+            row = db.row(k.ATTEMPTS, item.attempt, True) if item.attempt else None
+            generator = choose(encoded, row.payload.get("route") if row else None)
+            route = route_of(generator)
+            canonical = generator.render(INSTRUCTIONS, encoded, schema, tokens)
             if canonical.size > 65536:
                 raise ToolError("TEACHING_REQUEST_LIMIT", "denied")
-            spec = dict(
+            require_admission(generator, canonical)
+            confirmation = approval_digest(canonical.digest, route)
+            spec: Data = dict(
                 request=canonical.digest,
                 config=digest(generator.config.as_dict()),
                 input=digest(item.model_dump(mode="json", exclude={"attempt", "confirmation"})),
                 policy=POLICY_VERSION,
             )
-            if item.attempt:
-                row = db.row(k.ATTEMPTS, item.attempt, True)
+            if route:
+                spec["route"] = route.model_dump(mode="json")
+            if row is not None:
                 if (
                     row.phase != "preview"
                     or row.payload != spec
                     or time() - row.created_at.timestamp() > 600
-                    or item.confirmation != canonical.digest
+                    or item.confirmation != confirmation
                 ):
                     raise ToolError("TEACHING_APPROVAL_CHANGED", "conflict")
                 db.s.execute(
@@ -415,9 +459,10 @@ async def teach(request: Request, project: UUID) -> Any:
             )
             return dict(
                 attempt=str(attempt),
-                confirmation=canonical.digest,
+                confirmation=confirmation,
                 exact=canonical.data.decode(),
                 count=len(data["observations"]),
+                **(dict(route=spec["route"] | {"label": route.label}) if route else {}),
             )
 
         observations: list[Data] = []
@@ -426,14 +471,21 @@ async def teach(request: Request, project: UUID) -> Any:
         if not item.attempt:
             return preview
         gate = OutboundGate(project, uuid4())
-        outbound = prepared[0]
+        outbound, generator = prepared[0], opened[0]
         ticket = gate.mint(item.attempt, outbound.digest)
-        async with asyncio.timeout(settings.semantic_request_timeout_seconds + 2):
-            response = await gate.send(
-                generator, outbound, ticket, settings.semantic_request_timeout_seconds
-            )
+        route = route_of(generator)
+        limit = route.timeout_seconds if route else settings.semantic_request_timeout_seconds
+        async with asyncio.timeout(limit + 2):
+            response = await gate.send(generator, outbound, ticket, limit)
         if gate.redeemed != 1 or response.state != "completed":
-            raise HTTPException(502, {"code": "INCOMPLETE_TEACHING_RESULT"})
+            codes = result_codes(response)
+            raise HTTPException(
+                502,
+                {
+                    "code": "INCOMPLETE_TEACHING_RESULT",
+                    **({"diagnostics": list(codes)} if codes else {}),
+                },
+            )
         answer = Lesson.model_validate_json(response.raw_text)
         if not all(0 <= c < preview["count"] for c in answer.citations):
             raise ValueError()
@@ -461,4 +513,5 @@ async def teach(request: Request, project: UUID) -> Any:
     except (ProviderCallError, OutboundRefusedError, TimeoutError, ValueError):
         raise HTTPException(502, {"code": "TEACHING_RESPONSE_UNAVAILABLE"}) from None
     finally:
-        await generator.close()
+        for generator in opened:
+            await generator.close()

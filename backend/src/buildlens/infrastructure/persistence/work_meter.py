@@ -2,9 +2,11 @@
 
 PostgreSQL internal scans are bounded by input scope/indexes and statement timeouts;
 client-visible candidate/proof rows and batches are counted separately. A saturated
-row window fails closed before SQLAlchemy can hydrate it.
+row window fails closed before SQLAlchemy can hydrate it. Limits travel as bound parameters;
+only the statement SQLAlchemy compiled is composed into text.
 """
 
+from collections.abc import Mapping
 from contextvars import ContextVar
 from typing import Any
 
@@ -15,6 +17,17 @@ from buildlens.application.tools import ToolError, active_work
 control_rows: ContextVar[dict[str, int] | None] = ContextVar(
     "investigation_control_rows", default=None
 )
+
+
+_SETTINGS = "SELECT set_config('statement_timeout', %s, true), set_config('lock_timeout', %s, true)"
+
+
+def _capped(statement: str, parameters: Any, cap: int) -> tuple[str, Any]:
+    """Wrap one compiled SELECT with a bound row window, in the statement's parameter style."""
+    named = isinstance(parameters, Mapping)
+    marker = "%(native_row_cap)s" if named else "%s"
+    bound = {**parameters, "native_row_cap": cap} if named else (*(parameters or ()), cap)
+    return f"SELECT * FROM ({statement.rstrip(';')}) AS native_metered LIMIT {marker}", bound
 
 
 def install(engine: Engine) -> None:
@@ -36,8 +49,7 @@ def install(engine: Engine) -> None:
             return statement, parameters
         work.charge(store_batches=1)
         milliseconds = max(1, int(work.remaining() * 1000))
-        cursor.execute(f"SET LOCAL statement_timeout = '{milliseconds}ms'")
-        cursor.execute(f"SET LOCAL lock_timeout = '{min(500, milliseconds)}ms'")
+        cursor.execute(_SETTINGS, (f"{milliseconds}ms", f"{min(500, milliseconds)}ms"))
         if statement.lstrip().upper().startswith("SELECT"):
             available = work.ledger.remaining("rows")
             if available < 2:
@@ -45,10 +57,7 @@ def install(engine: Engine) -> None:
             reservation = work.ledger.reserve(rows=available)
             context._native_reservation = reservation
             context._native_cap = available
-            return (
-                f"SELECT * FROM ({statement.rstrip(';')}) AS native_metered LIMIT {available}",
-                parameters,
-            )
+            return _capped(statement, parameters, available)
         return statement, parameters
 
     @event.listens_for(engine, "after_cursor_execute")

@@ -18,11 +18,13 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Session, sessionmaker
 
+from buildlens.application.build_verification import Publish, RetainedReceipt
 from buildlens.application.tools import ToolError
+from buildlens.domain.build_run import BuildRun
 from buildlens.domain.build_verification import ExecutionReceipt
 from buildlens.domain.build_verification_session import VerificationSession
 from buildlens.domain.source import digest
-from buildlens.infrastructure.persistence.builds import RUNS, SqlAlchemyBuilds
+from buildlens.infrastructure.persistence.builds import RUNS, Page, SqlAlchemyBuilds, page_rows
 from buildlens.infrastructure.persistence.models import (
     Base,
 )
@@ -73,6 +75,7 @@ RECEIPTS = Table(
     Column("session_id", Uuid(), nullable=False),
     Column("payload", JSONB(), nullable=False),
     Column("payload_digest", String(64), nullable=False),
+    Column("elapsed_ms", BigInteger(), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("now()")),
     ForeignKeyConstraint(
         ["project_id", "run_id", "session_id"],
@@ -168,62 +171,91 @@ class SqlAlchemyVerifications:
         request: UUID,
         command: str,
     ) -> VerificationSession:
+        with self.sessions.begin() as session:
+            _configure(session)
+            return self._swap(session, before, after, request, command)
+
+    def swap_with_build(
+        self,
+        before: VerificationSession,
+        after: VerificationSession,
+        build_before: BuildRun,
+        build_after: BuildRun,
+        request: UUID,
+        action: str,
+        command: str,
+        publish: Publish | None = None,
+    ) -> VerificationSession:
+        with self.sessions.begin() as session:
+            _configure(session)
+            SqlAlchemyBuilds.swap(session, build_before, build_after, request, action, command)
+            state = self._swap(session, before, after, request, command)
+            if publish is not None:
+                publish(session, state)
+        return state
+
+    def _swap(
+        self,
+        session: Session,
+        before: VerificationSession,
+        after: VerificationSession,
+        request: UUID,
+        command: str,
+    ) -> VerificationSession:
         if (
             before.approval_digest != after.approval_digest
             or after.generation != before.generation + 1
         ):
             raise ToolError("VERIFICATION_SPECIFICATION_CHANGED", "conflict")
-        with self.sessions.begin() as session:
-            _configure(session)
-            self._build(
-                session, after, settling=before.status == "running" and after.status != "running"
+        self._build(
+            session, after, settling=before.status == "running" and after.status != "running"
+        )
+        commands = session.scalars(
+            select(EVENTS.c.command_digest).where(
+                EVENTS.c.project_id == before.project,
+                EVENTS.c.run_id == before.run,
+                EVENTS.c.request_id == request,
             )
-            commands = session.scalars(
-                select(EVENTS.c.command_digest).where(
-                    EVENTS.c.project_id == before.project,
-                    EVENTS.c.run_id == before.run,
-                    EVENTS.c.request_id == request,
-                )
-            ).all()
-            if any(item != command for item in commands):
-                raise ToolError("VERIFICATION_IDEMPOTENCY_CONFLICT", "conflict")
-            row = (
-                session.execute(
-                    select(SESSIONS)
-                    .where(
-                        SESSIONS.c.project_id == before.project,
-                        SESSIONS.c.run_id == before.run,
-                        SESSIONS.c.id == before.id,
-                    )
-                    .with_for_update()
-                )
-                .mappings()
-                .first()
-            )
-            if row is None or self._decode(row["state"], row["state_digest"]) != before:
-                raise ToolError("VERIFICATION_GENERATION_CHANGED", "conflict")
-            payload = self._payload(after)
+        ).all()
+        if any(item != command for item in commands):
+            raise ToolError("VERIFICATION_IDEMPOTENCY_CONFLICT", "conflict")
+        row = (
             session.execute(
-                SESSIONS.update()
+                select(SESSIONS)
                 .where(
                     SESSIONS.c.project_id == before.project,
                     SESSIONS.c.run_id == before.run,
                     SESSIONS.c.id == before.id,
                 )
-                .values(state=payload, state_digest=after.fingerprint)
+                .with_for_update()
             )
-            session.execute(
-                insert(EVENTS).values(
-                    project_id=before.project,
-                    run_id=before.run,
-                    session_id=before.id,
-                    generation=after.generation,
-                    request_id=request,
-                    command_digest=command,
-                    state=payload,
-                    state_digest=after.fingerprint,
-                )
+            .mappings()
+            .first()
+        )
+        if row is None or self._decode(row["state"], row["state_digest"]) != before:
+            raise ToolError("VERIFICATION_GENERATION_CHANGED", "conflict")
+        payload = self._payload(after)
+        session.execute(
+            SESSIONS.update()
+            .where(
+                SESSIONS.c.project_id == before.project,
+                SESSIONS.c.run_id == before.run,
+                SESSIONS.c.id == before.id,
             )
+            .values(state=payload, state_digest=after.fingerprint)
+        )
+        session.execute(
+            insert(EVENTS).values(
+                project_id=before.project,
+                run_id=before.run,
+                session_id=before.id,
+                generation=after.generation,
+                request_id=request,
+                command_digest=command,
+                state=payload,
+                state_digest=after.fingerprint,
+            )
+        )
         return after
 
     def replay(
@@ -288,7 +320,12 @@ class SqlAlchemyVerifications:
                 raise ToolError("VERIFICATION_IDEMPOTENCY_CONFLICT", "conflict")
             return self._decode(row["state"], row["state_digest"])
 
-    def record_return(self, state: VerificationSession, receipt: ExecutionReceipt) -> None:
+    def record_return(
+        self,
+        state: VerificationSession,
+        receipt: ExecutionReceipt,
+        elapsed_ms: int | None = None,
+    ) -> None:
         if receipt.scope != state.scope:
             raise ToolError("VERIFICATION_RECEIPT_SCOPE_CHANGED", "integrity_failed")
         payload = cast(dict[str, Any], receipt.model_dump(mode="json"))
@@ -304,6 +341,7 @@ class SqlAlchemyVerifications:
                     id=receipt.id,
                     payload=payload,
                     payload_digest=fingerprint,
+                    elapsed_ms=elapsed_ms,
                 )
                 .on_conflict_do_nothing()
             )
@@ -316,6 +354,77 @@ class SqlAlchemyVerifications:
             )
             if retained != fingerprint:
                 raise ToolError("VERIFICATION_RECEIPT_ID_CONFLICT", "integrity_failed")
+
+    def receipts(self, project: UUID, run: UUID, session: UUID) -> tuple[RetainedReceipt, ...]:
+        with self.sessions.begin() as database:
+            _configure(database)
+            rows = database.execute(
+                select(RECEIPTS)
+                .where(
+                    RECEIPTS.c.project_id == project,
+                    RECEIPTS.c.run_id == run,
+                    RECEIPTS.c.session_id == session,
+                )
+                .order_by(RECEIPTS.c.created_at, RECEIPTS.c.id)
+            ).mappings()
+            found = []
+            for row in rows:
+                if digest(row["payload"]) != row["payload_digest"]:
+                    raise ToolError("VERIFICATION_RECEIPT_INTEGRITY_FAILED", "integrity_failed")
+                found.append(
+                    RetainedReceipt(
+                        ExecutionReceipt.model_validate(row["payload"]), row["elapsed_ms"]
+                    )
+                )
+        return tuple(found)
+
+    def sessions_for(self, project: UUID, run: UUID) -> tuple[VerificationSession, ...]:
+        """Every retained session of one run, oldest first."""
+        with self.sessions.begin() as database:
+            _configure(database)
+            rows = database.execute(
+                select(SESSIONS.c.state, SESSIONS.c.state_digest)
+                .where(SESSIONS.c.project_id == project, SESSIONS.c.run_id == run)
+                .order_by(SESSIONS.c.created_at, SESSIONS.c.id)
+            ).all()
+        return tuple(self._decode(payload, fingerprint) for payload, fingerprint in rows)
+
+    def page(self, project: UUID, run: UUID, cursor: str | None = None, limit: int = 50) -> Page:
+        """Newest first. A cursor is bound to this run."""
+        query = select(
+            SESSIONS.c.id, SESSIONS.c.state, SESSIONS.c.state_digest, SESSIONS.c.created_at
+        ).where(SESSIONS.c.project_id == project, SESSIONS.c.run_id == run)
+        with self.sessions.begin() as session:
+            _configure(session)
+            known = session.scalar(
+                select(RUNS.c.id).where(RUNS.c.project_id == project, RUNS.c.id == run)
+            )
+            if known is None:
+                raise ToolError("BUILD_NOT_FOUND")
+            rows, following = page_rows(
+                session,
+                query,
+                SESSIONS.c.created_at,
+                SESSIONS.c.id,
+                "build-verifications",
+                run,
+                cursor,
+                limit,
+            )
+        items = []
+        for row in rows:
+            state = self._decode(row["state"], row["state_digest"])
+            items.append(
+                {
+                    "id": str(state.id),
+                    "checkpoint": state.scope.checkpoint,
+                    "generation": state.generation,
+                    "status": state.status,
+                    "report_status": state.report.status if state.report else None,
+                    "created_at": row["created_at"].isoformat(),
+                }
+            )
+        return Page(items=tuple(items), cursor=following)
 
     @staticmethod
     def _payload(state: VerificationSession) -> dict[str, Any]:

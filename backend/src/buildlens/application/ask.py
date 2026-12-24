@@ -30,8 +30,8 @@ from buildlens.domain.ask import (
     PromptMeasurement,
     ResolvedCitation,
 )
-from buildlens.domain.context import ContextDecision, ContextEvidenceItem
-from buildlens.domain.source import ContentRejectedError, screen_content
+from buildlens.domain.context import ContextDecision, ContextEvidenceItem, evidence_projection
+from buildlens.domain.source import ContentRejectedError, screen_content, screen_value
 
 
 class AskError(Exception):
@@ -90,6 +90,12 @@ class AskInputError(AskError):
     code = "ASK_INPUT_INVALID"
 
 
+class AskSensitiveContentError(AskError):
+    """The prepared prompt held recognizable secret evidence, so it was not sent."""
+
+    code = "ASK_SENSITIVE_CONTENT"
+
+
 class ModelProvider(Protocol):
     @property
     def contract(self) -> ModelContract: ...
@@ -108,7 +114,8 @@ def _digest(value: object) -> str:
     return hashlib.sha256(b"stage10.ask-digest.v1\0" + encoded).hexdigest()
 
 
-def _item_projection(evidence_id: str, item: ContextEvidenceItem) -> dict[str, object]:
+def _evidence_record(evidence_id: str, item: ContextEvidenceItem) -> dict[str, object]:
+    """The full server-side identity of one evidence item, used only in digests."""
     chunk = item.chunk
     return {
         "evidence_id": evidence_id,
@@ -135,8 +142,19 @@ def prompt_projection(prompt: GroundedPrompt) -> dict[str, object]:
     return {
         "version": prompt.version,
         "question": prompt.question,
-        "evidence": [_item_projection(key, item) for key, item in prompt.evidence],
+        "evidence": [
+            evidence_projection(key, item.chunk, item.qualified_name)
+            for key, item in prompt.evidence
+        ],
     }
+
+
+def _screen_outbound(prompt: GroundedPrompt) -> None:
+    """Apply the current detector to exactly what an adapter would send, counting included."""
+    try:
+        screen_value(prompt_projection(prompt))
+    except ContentRejectedError:
+        raise AskSensitiveContentError from None
 
 
 class AskService:
@@ -147,7 +165,9 @@ class AskService:
         *,
         enabled: bool,
         policy: GenerationPolicy | None = None,
+        route: Mapping[str, object] | None = None,
     ) -> None:
+        self._route = route
         self._context = context
         self._provider = provider
         self._enabled = enabled
@@ -170,10 +190,12 @@ class AskService:
                 "Enable Ask and configure the server-side "
                 f"{self._provider.contract.provider} key and generation extra."
             ),
+            **({"route": dict(self._route)} if self._route is not None else {}),
         }
 
     @traced("ask._count")
     async def _count(self, prompt: GroundedPrompt, deadline: float) -> PromptMeasurement:
+        _screen_outbound(prompt)
         call_deadline = min(deadline, time.monotonic() + self._policy.count_call_timeout_seconds)
         try:
             async with asyncio.timeout_at(call_deadline):
@@ -228,7 +250,7 @@ class AskService:
                 "question": request.question,
                 "retrieval": asdict(context.retrieval),
                 "ranking_policy": context.ranking_policy,
-                "evidence": [_item_projection(k, v) for k, v in original],
+                "evidence": [_evidence_record(k, v) for k, v in original],
             }
         )
         request_id = uuid4()
@@ -305,6 +327,7 @@ class AskService:
         emit("generation_evidence", full_prompt)
         emit("prompt_measurement", measured)
         emit("generation_decisions", decisions)
+        _screen_outbound(full_prompt)
         generation_started = time.monotonic()
         try:
             async with asyncio.timeout_at(
@@ -377,7 +400,7 @@ class AskService:
                 else None,
                 "question": request.question,
                 "prompt_version": PROMPT_VERSION,
-                "evidence": [_item_projection(k, v) for k, v in selected],
+                "evidence": [_evidence_record(k, v) for k, v in selected],
             }
         )
         return GroundedAskResult(

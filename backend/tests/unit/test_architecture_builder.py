@@ -58,7 +58,7 @@ def _inputs(files: dict[str, str], extra: tuple[str, ...] = ()) -> ArchitectureI
         if (value := extractor_contract_digest(name)) is not None
     }
     catalog = build_catalog(
-        CatalogInput(PRODUCER, "complete", "complete", inventory, tuple(artifacts), digests)
+        CatalogInput(PRODUCER, "complete", "complete", inventory, tuple(artifacts), digests, files)
     )
     counts = {
         fact.fact_digest: int(fact.derived.get("count", 1))
@@ -79,6 +79,7 @@ def _inputs(files: dict[str, str], extra: tuple[str, ...] = ()) -> ArchitectureI
         relations=catalog.relations,
         relation_counts=counts,
         catalog_outcome="complete",
+        module_configs=files,
     )
 
 
@@ -91,7 +92,7 @@ def _edges(build: ArchitectureBuild, kind: str = "imports") -> dict[tuple[str, s
 
 
 PYTHON = {
-    "pyproject.toml": "",
+    "pyproject.toml": '[project]\ndependencies = ["pyyaml"]\n',
     "src/app/__init__.py": "",
     "src/app/a.py": "from app import b\nimport yaml\nfrom .missing import x\n",
     "src/app/b.py": "from app.c import thing\n\ndef late():\n    import app.a\n",
@@ -131,7 +132,7 @@ def test_python_edges_classes_and_cycles() -> None:
 
 
 TYPESCRIPT = {
-    "web/package.json": "{}",
+    "web/package.json": '{"dependencies": {"react": "19"}}',
     "web/src/main.tsx": (
         "import './styles.css';\nimport { App } from './App';\n"
         "import type { Props } from './types';\n"

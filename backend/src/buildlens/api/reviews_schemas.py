@@ -60,7 +60,7 @@ class ExceptionActivate(DigestDecision):
 
 
 class PublicationPreview(Body):
-    """``APPROVE`` is never offered; ``REQUEST_CHANGES`` needs a blocking selected finding."""
+    """Only COMMENT can be published while reviews are advisory."""
 
     request_id: UUID
     event: Literal["COMMENT", "REQUEST_CHANGES"] | None = None

@@ -265,7 +265,7 @@ class PythonAstParser:
             completed,
             encoding,
             len(source.splitlines()),
-            locator.rsplit("/", 1)[-1] == "__init__.py",
+            locator.rsplit("/", 1)[-1] in {"__init__.py", "__init__.pyi"},
             (),
             tuple(symbols),
             tuple(imports),

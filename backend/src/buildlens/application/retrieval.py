@@ -13,13 +13,13 @@ from typing import Any, Protocol, cast
 from uuid import UUID
 
 from buildlens.application.embeddings import (
-    EmbeddingBusyError,
     EmbeddingConflictError,
     EmbeddingInputError,
     EmbeddingPreparationRequiredError,
     EmbeddingRuntime,
     EmbeddingStore,
     EmbeddingUnavailableError,
+    SearchTimeoutError,
 )
 from buildlens.application.processing import (
     CurrentContentUnavailableError,
@@ -31,6 +31,8 @@ from buildlens.domain.embeddings import EmbeddingRun, EmbeddingVector
 from buildlens.domain.processing import Chunk, ProcessingRun
 from buildlens.domain.retrieval import (
     CANDIDATE_DEPTH,
+    RETRIEVAL_POLICIES,
+    RETRIEVAL_V1,
     RRF_CONSTANT,
     CandidatePage,
     ComponentStatus,
@@ -41,6 +43,7 @@ from buildlens.domain.retrieval import (
     RetrievalFilters,
     RetrievalHit,
     RetrievalMode,
+    RetrievalPolicy,
     RetrievalResult,
     ScoreKind,
     SemanticCandidate,
@@ -49,7 +52,13 @@ from buildlens.domain.retrieval import (
 
 class RetrievalSession(Protocol):
     def exact(self, query: str, filters: RetrievalFilters, depth: int) -> CandidatePage: ...
-    def lexical(self, query: str, filters: RetrievalFilters, depth: int) -> CandidatePage: ...
+    def lexical(
+        self,
+        query: str,
+        filters: RetrievalFilters,
+        depth: int,
+        policy: RetrievalPolicy = RETRIEVAL_V1,
+    ) -> CandidatePage: ...
     def semantic(
         self,
         run: EmbeddingRun,
@@ -94,9 +103,13 @@ class RetrievalService:
         store: RetrievalStore,
         *,
         search_timeout_seconds: float = 15,
+        policy: RetrievalPolicy = RETRIEVAL_V1,
     ) -> None:
         if search_timeout_seconds <= 0:
             raise ValueError("Retrieval timeout must be positive.")
+        if policy not in RETRIEVAL_POLICIES:
+            raise ValueError("Retrieval policy is unknown.")
+        self._policy = policy
         self._processing = processing
         self._runtime = runtime
         self._embeddings = embeddings
@@ -113,7 +126,9 @@ class RetrievalService:
         filters: RetrievalFilters | None = None,
         *,
         deadline: float | None = None,
+        policy: RetrievalPolicy | None = None,
     ) -> RetrievalResult:
+        """Search under ``policy``, or under the configured policy when none is named."""
         return self._search(
             project_id,
             snapshot_id,
@@ -123,6 +138,7 @@ class RetrievalService:
             filters,
             max_top_k=50,
             parent_deadline=deadline,
+            policy=policy,
         )
 
     def context_candidates(
@@ -159,7 +175,11 @@ class RetrievalService:
         *,
         max_top_k: int,
         parent_deadline: float | None = None,
+        policy: RetrievalPolicy | None = None,
     ) -> RetrievalResult:
+        selected_policy = policy or self._policy
+        if selected_policy not in RETRIEVAL_POLICIES:
+            raise EmbeddingInputError("Retrieval policy is invalid.")
         selected_query = self._validate(
             mode, query, top_k, filters or RetrievalFilters(), max_top_k=max_top_k
         )
@@ -167,16 +187,11 @@ class RetrievalService:
         deadline = min(parent_deadline or float("inf"), time.monotonic() + self._timeout)
         run: EmbeddingRun | None = None
         query_vector: tuple[float, ...] | None = None
-        locked = False
         try:
             authority = self._processing.current_authority(project_id, snapshot_id)
             if mode in {"semantic", "hybrid"}:
-                if not self._runtime.lock.acquire(False):
-                    raise EmbeddingBusyError("Another embedding operation is running.")
-                locked = True
                 run = self._require_embedding_run(project_id, snapshot_id, authority)
                 self._check_deadline(deadline)
-                remaining = max(0.001, deadline - time.monotonic())
                 bounded_query = getattr(self._runtime.provider, "embed_query_with_timeout", None)
                 from buildlens.application.tools import ToolError, active_work
 
@@ -185,11 +200,14 @@ class RetrievalService:
                     if not callable(bounded_query):
                         raise ToolError("BOUNDED_QUERY_EMBEDDING_UNAVAILABLE")
                     work.charge(worker_launches=1)
-                vector = (
-                    cast(Any, bounded_query)(selected_query, remaining)
-                    if callable(bounded_query)
-                    else self._runtime.provider.embed_query(selected_query)
-                )
+                with self._runtime.worker(deadline):
+                    vector = (
+                        cast(Any, bounded_query)(
+                            selected_query, max(0.001, deadline - time.monotonic())
+                        )
+                        if callable(bounded_query)
+                        else self._runtime.provider.embed_query(selected_query)
+                    )
                 query_vector = self._float32_vector(vector)
                 self._check_deadline(deadline)
             timeout_ms = max(1, int((deadline - time.monotonic()) * 1000))
@@ -205,7 +223,7 @@ class RetrievalService:
                     ranked = self._rank_exact(exact_page)
                 elif mode == "lexical":
                     lexical_page = retrieval.lexical(
-                        selected_query, selected_filters, CANDIDATE_DEPTH
+                        selected_query, selected_filters, CANDIDATE_DEPTH, selected_policy
                     )
                     ranked = self._rank_lexical(lexical_page)
                 elif mode == "semantic":
@@ -217,7 +235,7 @@ class RetrievalService:
                 else:
                     assert run is not None and query_vector is not None
                     lexical_page = retrieval.lexical(
-                        selected_query, selected_filters, CANDIDATE_DEPTH
+                        selected_query, selected_filters, CANDIDATE_DEPTH, selected_policy
                     )
                     semantic_page = retrieval.semantic(
                         run, query_vector, selected_filters, CANDIDATE_DEPTH
@@ -269,14 +287,12 @@ class RetrievalService:
                 returned_count=len(hits),
                 hits=hits,
                 final_candidate_cap_truncated=len(ranked) > top_k,
+                policy=selected_policy,
             )
         except (CurrentContentUnavailableError, ProcessingConflictError) as error:
             raise EmbeddingConflictError(
                 "Current processing evidence changed during search."
             ) from error
-        finally:
-            if locked:
-                self._runtime.lock.release()
 
     def _require_embedding_run(
         self, project_id: UUID, snapshot_id: UUID, authority: ProcessingRun
@@ -511,4 +527,4 @@ class RetrievalService:
     @staticmethod
     def _check_deadline(deadline: float) -> None:
         if time.monotonic() >= deadline:
-            raise EmbeddingUnavailableError("Search timed out.")
+            raise SearchTimeoutError("Search timed out.")

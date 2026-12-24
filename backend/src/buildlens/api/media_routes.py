@@ -15,13 +15,24 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from buildlens.api.build_sessions import authorize
 from buildlens.api.planning_routes import _body, _error, _runtime
-from buildlens.application.multimodal import MediaAsk, Search, answer
+from buildlens.application.multimodal import (
+    MAX_OUTPUT_TOKENS,
+    Interpretation,
+    MediaAsk,
+    Search,
+    answer,
+)
+from buildlens.application.outbound_gate import StructuredGenerator
+from buildlens.application.routing import RouteNeed, RouteStaleError, route_of, routed_generator
 from buildlens.application.tools import ToolError
+from buildlens.application.tracing import separate_episode
 from buildlens.application.visual_coverage import Coverage
 from buildlens.domain.investigation import Intent
 from buildlens.domain.multimodal import MAX_UPLOAD, Admission
+from buildlens.domain.routing import RouteBinding
 from buildlens.domain.tools import Contract
 from buildlens.infrastructure.persistence.media import Media, blob, checked, put, revision
+from buildlens.infrastructure.routing_runtime import routes
 
 router = APIRouter(prefix="/api/v1/projects/{project}/media", tags=["private media"])
 
@@ -179,19 +190,66 @@ async def ask(request: Request, project: UUID) -> Any:
 
     def execute() -> Any:
         packed, lineage, png = db.search(q.search, snapshot=payload.snapshot)
-        model = db.settings.media_vision_model
+        settings, model = db.settings, db.settings.media_vision_model
         key = q.search.revisions[0]
+        routing = routes(request.app.state)
+        chosen: list[StructuredGenerator] = []
+
+        def legacy() -> StructuredGenerator:
+            from buildlens.infrastructure.media_vision import OpenAIVision
+
+            secret = settings.openai_api_key
+            return OpenAIVision(
+                secret.get_secret_value() if secret else None, model or "", MAX_OUTPUT_TOKENS
+            )
+
+        def route(need: RouteNeed) -> RouteBinding:
+            """The approval is stateless, so the route is found by the caller's request ID."""
+            assert routing is not None
+            approved = routing.subject(project, "media_vision", q.request) if q.approval else None
+            if q.approval and approved is None:
+                raise RouteStaleError("DECISION_UNAVAILABLE")
+            generator = routed_generator(
+                routing,
+                legacy,
+                project,
+                need=None if q.approval else need,
+                route=approved,
+                subject=q.request,
+            )
+            binding = route_of(generator)
+            assert binding is not None
+            chosen.append(generator)
+            return binding
 
         def reserve(value: dict[str, Any]) -> None:
             with db.sessions.begin() as s:
                 put(s, "media_interpretations", project, q.request, value, revision=key)
 
-        def generate(prompt: str, image: bytes | None) -> str:
-            from buildlens.infrastructure.media_vision import generate as send
+        def generate(prompt: str, image: bytes | None) -> Interpretation:
+            from buildlens.infrastructure.media_vision import TIMEOUT_SECONDS, interpret, render
 
-            return send(
-                q.request, model, db.settings.openai_api_key.get_secret_value(), prompt, image
+            sender = chosen[0] if chosen else legacy()
+            binding = route_of(sender)
+            canonical = render(
+                sender.config.provider, binding.model if binding else model or "", prompt, image
             )
+            # Media requests never enter the automatic capture, so this span is opened here. It
+            # holds counts, timings and digests, never the prompt, the image or the answer.
+            with separate_episode(
+                getattr(request.app.state, "trace_writer", None),
+                project,
+                "media_vision.send",
+                settings.trace_tariffs,
+            ):
+                return interpret(
+                    sender,
+                    q.request,
+                    canonical,
+                    binding.timeout_seconds if binding else TIMEOUT_SECONDS,
+                )
+
+        ready = settings.ask_enabled and (routing is not None or bool(settings.openai_api_key))
 
         result = answer(
             project,
@@ -200,8 +258,9 @@ async def ask(request: Request, project: UUID) -> Any:
             lineage,
             png,
             model,
-            generate if db.settings.ask_enabled and db.settings.openai_api_key else None,
+            generate if ready else None,
             reserve,
+            route if routing is not None else None,
         )
         if q.operation == "generate" and not q.approval:
             return result

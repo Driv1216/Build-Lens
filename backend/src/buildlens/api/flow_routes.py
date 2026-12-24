@@ -5,6 +5,8 @@ Every read accepts ``run_id``. Without it, the active run must be fresh (409
 ``freshness_reasons``. Display texts are returned beside, never inside, analysis facts.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -17,9 +19,11 @@ from buildlens.api.dependencies import (
     get_flow_explanation_service,
     get_flow_trace_service,
 )
+from buildlens.api.planning_routes import _error
 from buildlens.application.flow_evidence import FlowEvidenceService
 from buildlens.application.flow_explanation import FlowExplanationService
 from buildlens.application.flow_trace_service import FlowTraceService
+from buildlens.application.tools import ToolError
 from buildlens.domain.flow_evidence import ArtifactFlowCoverage, FlowEvidenceRun, FlowScope
 from buildlens.domain.flow_explanation import ExplanationRun
 from buildlens.domain.flow_trace import MAX_DEPTH, MAX_HOPS, TraceQuery
@@ -700,10 +704,18 @@ def explanation_run(run: ExplanationRun) -> dict[str, Any]:
                 "steps": list(c.steps),
                 "citations": list(c.citations),
                 "claim_digest": c.claim_digest,
+                "structure": c.structure,
             }
             for c in run.claims
         ],
-        "label": "AI-generated explanation, validated against the pinned trace; never evidence",
+        "validator": run.validator,
+        "label": (
+            "Sentences written by a model under an earlier check that could accept false ones; "
+            "never evidence"
+            if run.validator == "flow-validator.v1"
+            else "Facts of the pinned trace selected by a model and worded by BuildLens; "
+            "never evidence"
+        ),
     }
 
 
@@ -716,6 +728,15 @@ def explanation_config(
     return service.configuration()
 
 
+@contextmanager
+def _routed() -> Iterator[None]:
+    """Refused and stale routes have a stable code and sent nothing."""
+    try:
+        yield
+    except ToolError as error:
+        raise _error(error) from None
+
+
 @router.post("/explanations/plan")
 def plan_explanation(
     project_id: UUID,
@@ -723,7 +744,8 @@ def plan_explanation(
     body: ExplanationPlanRequest,
     service: FlowExplanationService = Depends(get_flow_explanation_service),
 ) -> dict[str, Any]:
-    return service.plan(project_id, snapshot_id, body.trace_digest)
+    with _routed():
+        return service.plan(project_id, snapshot_id, body.trace_digest)
 
 
 @router.post("/explanations")
@@ -733,9 +755,10 @@ def run_explanation(
     body: ExplanationRunRequest,
     service: FlowExplanationService = Depends(get_flow_explanation_service),
 ) -> dict[str, Any]:
-    return explanation_run(
-        service.execute(project_id, snapshot_id, body.plan_id, body.plan_digest, body.confirm)
-    )
+    with _routed():
+        return explanation_run(
+            service.execute(project_id, snapshot_id, body.plan_id, body.plan_digest, body.confirm)
+        )
 
 
 @router.get("/explanations")

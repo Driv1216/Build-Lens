@@ -8,7 +8,7 @@ import re
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import PurePosixPath
 from threading import Event
 from typing import Any, Literal, Protocol
@@ -46,7 +46,7 @@ INTERACTIVE_SECONDS = 3.0
 PREPARATION_SECONDS = 300.0
 PREPARATION_ARTIFACTS = 64
 PREPARATION_BYTES = 32 * 1024 * 1024
-SUPPORTED = {".py", ".ts", ".tsx", ".js", ".jsx"}
+SUPPORTED = {".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"}
 FRAMEWORK_MANIFESTS = {"pyproject.toml", "package.json"}
 
 
@@ -520,14 +520,13 @@ class ImpactService:
                         break
                     artifact = db.artifact(authority, locator) if _safe_locator(locator) else None
                     if (
-                        not artifact
-                        or not artifact.admitted
-                        or not artifact.fingerprint
-                        or (
-                            PurePosixPath(locator).suffix not in SUPPORTED
-                            and PurePosixPath(locator).name not in FRAMEWORK_MANIFESTS
-                        )
+                        artifact
+                        and PurePosixPath(locator).suffix not in SUPPORTED
+                        and PurePosixPath(locator).name not in FRAMEWORK_MANIFESTS
                     ):
+                        gaps.append({"locator": locator, "reason": "LANGUAGE_NOT_COVERED"})
+                        continue
+                    if not artifact or not artifact.admitted or not artifact.fingerprint:
                         gaps.append({"locator": locator, "reason": "ARTIFACT_UNAVAILABLE"})
                         continue
                     previous = db.preparation(artifact.fingerprint, self.syntax_contract, locator)
@@ -730,6 +729,7 @@ class ImpactService:
             "shared_state": (3, "SHARED_STATE_EXPOSURE"),
             "architecture": (3, "OWNER_DECLARED_RULE"),
             "configuration": (3, "DECLARED_CONFIGURATION"),
+            "reference": (5, "NAMED_NOT_CALLED"),
         }
         gaps = {item["origin"] for item in report["verification_gaps"]}
         properties = {row["id"]: row["property"] for row in report["changes"]}
@@ -795,6 +795,10 @@ class ImpactService:
         for key, supports in sorted(result.supporting.items()):
             if key in root_set or not supports.records or key not in result.cells:
                 continue
+            if key.mechanism == "reference" and (
+                {replace(key, mechanism="structural")} & (root_set | result.cells.keys())
+            ):
+                continue  # something that also runs it: the stronger finding covers this one
             if deadline.near(0.1):
                 gaps.add("DEADLINE")
                 break

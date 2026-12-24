@@ -20,9 +20,12 @@ from typing import Any, Literal, get_args
 from uuid import UUID
 
 from buildlens.domain.extractors import LITERAL_EXTRACTORS, extractor_contract_digest
+from buildlens.domain.semantic import RESOLUTION_VERSION
 from buildlens.domain.source import digest
 
-ARCHITECTURE_VERSION = "architecture-model.v2"
+# v3: ``import-resolution.v2`` (external needs positive evidence), inferred import edges, and
+# ``candidates``/``candidates_complete`` on unresolved ones.
+ARCHITECTURE_VERSION = "architecture-model.v3"
 IMPORT_CLASSES_VERSION = "import-classes.v2"
 INTEGRITY_VERSION = "architecture-integrity.v1"
 SCC_VERSION = "scc.tarjan-iterative.v1"
@@ -40,12 +43,12 @@ API_MATCHING_VERSION = "api-matching.v3"
 # Milestone C view contracts (application/architecture_views.py).
 VIEW_CONTRACTS = {
     "manifests": "manifest-facts.v1",
-    "packages": "package-matching.v1",
+    "packages": "package-matching.v2",
     "database": "database-view.v1",
     "frontend_routes": "frontend-routes.v1",
     "layers": "layer-candidates.v1",
     "slices": "functional-slices.v1",
-    "absence_gating": "absence-gating.v1",
+    "absence_gating": "absence-gating.v2",
     "stdlib_lists": "stdlib-lists.v1",
 }
 
@@ -111,6 +114,21 @@ CoverageState = Literal[
     "not_code",
     "derived",
 ]
+# Languages whose files can name one another in an import, beyond a language's own files.
+_IMPORT_FAMILIES = (
+    frozenset({"TypeScript", "JavaScript", "Vue", "Svelte"}),
+    frozenset({"Java", "Kotlin", "Scala", "Groovy", "Clojure"}),
+    frozenset({"C", "C++", "Go", "Swift"}),
+)
+
+
+def import_family(language: str) -> frozenset[str]:
+    """Languages a file of ``language`` could import; SQL has no import of source files."""
+    if language == "SQL":
+        return frozenset()
+    return next((item for item in _IMPORT_FAMILIES if language in item), frozenset({language}))
+
+
 EvidenceSource = Literal["catalog", "architecture"]
 EvidenceKind = Literal["import_statements", "inventory_artifact", "derivation", "literal_rows"]
 ArchitectureOutcome = Literal["complete", "partial", "failed"]
@@ -145,6 +163,9 @@ CLASS_SETS: dict[str, frozenset[str]] = {
 }
 DEFAULT_CLASS_SET = "S2"
 MODULE_EDGE_KINDS = frozenset({"imports", "reexports"})
+# Gap of runs built before ``import-resolution.v2``, whose contract records no ``resolution``: they
+# called every unrecognised import external.
+EXTERNAL_NOT_PROVEN = "EXTERNAL_IMPORTS_NOT_PROVEN"
 
 Row = dict[str, Any]
 
@@ -154,6 +175,7 @@ def architecture_contract() -> dict[str, object]:
     return {
         "architecture": ARCHITECTURE_VERSION,
         "import_classes": IMPORT_CLASSES_VERSION,
+        "resolution": RESOLUTION_VERSION,
         "integrity": INTEGRITY_VERSION,
         "scc": SCC_VERSION,
         "containment": CONTAINMENT_VERSION,
@@ -306,6 +328,15 @@ class ArchitectureBuild:
     portable_digest: str
     coverage: dict[str, object]
     outcome: ArchitectureOutcome
+
+
+def outside_repository(edge: ArchitectureEdge) -> bool:
+    """An unresolved import that no repository file can satisfy (an undeclared package)."""
+    return (
+        edge.target_key is None
+        and edge.attributes.get("candidates_complete") is True
+        and not edge.attributes.get("candidates")
+    )
 
 
 # --------------------------------------------------------------------------- digests

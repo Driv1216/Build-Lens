@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any, cast
 from uuid import UUID, uuid4, uuid5
 
@@ -105,6 +105,11 @@ EVENTS = Table(
         ["project_id", "workflow_id"], ["runtime_workflows.project_id", "runtime_workflows.id"]
     ),
 )
+
+
+def database_now(session: Session) -> datetime:
+    """Decisions expire on the clock leases use, so a skewed application clock changes nothing."""
+    return cast(datetime, session.scalar(select(func.clock_timestamp())))
 
 
 def scope(table: Table, project: UUID, run: UUID) -> Any:
@@ -328,7 +333,7 @@ class WorkflowStore:
             )
             if current.driver != state.driver or current.status != "running":
                 return cast(Workflow, current)
-            terminal = datetime.now(UTC) if status == "complete" else None
+            terminal = database_now(session) if status == "complete" else None
             return self._write(
                 session,
                 current,
@@ -369,7 +374,7 @@ class WorkflowStore:
                 phase="admission_closed",
                 driver=current.driver + 1,
                 generation=current.generation + 1,
-                terminal_at=datetime.now(UTC),
+                terminal_at=database_now(session),
             )
 
     def effect(self, state: Workflow, step: int) -> dict[str, Any] | None:
@@ -422,7 +427,7 @@ class WorkflowStore:
                 if (
                     granted.pending_ref != inputs.get("pending_ref")
                     or granted.confirmation != inputs.get("confirmation")
-                    or granted.expires_at <= datetime.now(UTC)
+                    or granted.expires_at <= database_now(session)
                     or row["consumed_by"]
                 ):
                     raise ToolError("RUNTIME_DECISION_STALE", "denied")
@@ -485,7 +490,7 @@ class WorkflowStore:
             if (
                 decision.pending_ref != state.pending_ref
                 or row["consumed_by"]
-                or decision.expires_at <= datetime.now(UTC)
+                or decision.expires_at <= database_now(session)
             ):
                 raise ToolError("RUNTIME_DECISION_STALE", "denied")
             return cast(Decision, decision)
@@ -576,7 +581,7 @@ class WorkflowStore:
                 workflow=state.id,
                 pending_ref=current.pending_ref,
                 confirmation=confirmation,
-                expires_at=datetime.now(UTC) + timedelta(minutes=10),
+                expires_at=database_now(session) + timedelta(minutes=10),
                 review=review,
             )
             payload = decision.model_dump(mode="json")

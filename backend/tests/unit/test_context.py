@@ -16,7 +16,7 @@ from buildlens.application.context import (
     RerankerRuntime,
 )
 from buildlens.application.embeddings import ModelCacheStatus
-from buildlens.domain.context import RerankerContract, RerankResult
+from buildlens.domain.context import RerankerContract, RerankPassage, RerankResult
 from buildlens.domain.processing import Chunk, ChunkSpan, ProcessingRun
 from buildlens.domain.retrieval import ComponentStatus, RetrievalHit, RetrievalResult
 
@@ -124,7 +124,7 @@ class FakeReranker:
         return ModelCacheStatus(True, "/fake")
 
     def score(
-        self, query: str, candidates: list[Chunk], timeout_seconds: float
+        self, query: str, candidates: list[RerankPassage], timeout_seconds: float
     ) -> list[RerankResult]:
         self.calls += 1
         return [RerankResult(item.id, float(self.scores[item.id]), 1, 0) for item in candidates]
@@ -196,8 +196,8 @@ def test_distinct_overlapping_observations_are_integrity_failure() -> None:
 def test_whole_item_packing_skips_a_nonfitting_rank_and_continues() -> None:
     first = chunk(1, "a" * 2_000, start=0)
     second = chunk(2, "b" * 2_500, start=2_000)
-    third = chunk(3, "c" * 6_000, start=4_500)
-    fourth = chunk(4, "d" * 800, start=10_500)
+    third = chunk(3, "c" * 4_000, start=4_500)
+    fourth = chunk(4, "d" * 800, start=8_500)
     query = "pack"
     limit = ContextSizer().measure(query, [first, second, fourth])
     result = service([first, second, third, fourth], FakeReranker(), limit=limit).build(

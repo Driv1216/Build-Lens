@@ -1,4 +1,4 @@
-"""Stage 15 ``python-flow.v2``: per-scope CFGs, callsites, bindings and summaries.
+"""Stage 15 ``python-flow.v3``: per-scope CFGs, callsites, bindings and summaries.
 
 It re-parses the bytes with ``ast`` (never imports or executes them) and attaches scopes to the
 frozen parser's symbols by exact declaration position, as ``python-facts.v1`` does. Nothing
@@ -30,6 +30,7 @@ from buildlens.domain.flow_evidence import (
     SHAPE_DEPTH,
     SHAPE_ITEMS,
     SUMMARY_SHAPES,
+    VALUE_REFS_PER_SCOPE,
     DisplayText,
     FlowCallsite,
     FlowExtraction,
@@ -214,6 +215,9 @@ class _Scope:
     called_names: set[str] = field(default_factory=set)
     executes: list[list[Any]] = field(default_factory=list)
     copies: dict[int, list[int]] = field(default_factory=dict)
+    value_refs: list[dict[str, Any]] = field(default_factory=list)
+    seen_refs: set[int] = field(default_factory=set)
+    refs_dropped: int = 0
 
     # -- shapes ---------------------------------------------------------------------------
     def shape(self, node: ast.AST | None, depth: int = 0) -> dict[str, Any]:
@@ -277,7 +281,59 @@ class _Scope:
             return {"k": "collection", "t": "dict", "size": len(node.keys)}
         if isinstance(node, ast.JoinedStr):
             return {"k": "fstring"}
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            sides = [self.shape(side, d) for side in (node.left, node.right)]
+            members = [i for s in sides for i in (s["items"] if s["k"] == "union" else [s])]
+            return {"k": "union", "items": members[:SHAPE_ITEMS], "size": len(members)}
         return {"k": "other", "node": type(node).__name__}
+
+    def assigned(self, node: ast.AST) -> dict[str, Any]:
+        """The shape of an assigned value; a typing alias is read like an annotation."""
+        alias = isinstance(node, ast.Subscript) and (_dotted(node.value) or "").rsplit(".", 1)[
+            -1
+        ] in {"Annotated", "Optional", "Union"}
+        return self.annotation(node) if alias else self.shape(node)
+
+    def references(self) -> list[dict[str, Any]]:
+        """``value_refs`` without plain reads of this scope's own data: the value such a local
+        name holds was recorded where it was assigned."""
+        kinds: dict[str, set[str]] = {}
+        for binding in self.bindings:
+            kinds.setdefault(binding["name"], set()).add(binding["kind"])
+        return [
+            ref
+            for ref in self.value_refs
+            if ref["shape"]["k"] != "name"
+            or not kinds.get(ref["shape"]["id"])
+            or ref["shape"]["id"] in self.global_names
+            or kinds[ref["shape"]["id"]] & {"def", "class", "import"}
+        ]
+
+    def annotation(self, node: ast.AST) -> dict[str, Any]:
+        """The shape of an annotation, with quoted forward references read as code."""
+        return self.shape(_unquoted(node))
+
+    def refer(self, node: ast.AST, cfg_node: int, *, receiver: bool = False) -> None:
+        """Record a name or attribute chain read as a value (``value_refs``), once per syntax
+        node. The callee of a call is a callsite, not a value; ``receiver`` marks the object part
+        of a called attribute chain, which matters only when it is a property."""
+        root = node
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if not isinstance(root, ast.Name) or id(node) in self.seen_refs:
+            return
+        self.seen_refs.add(id(node))
+        if len(self.value_refs) >= VALUE_REFS_PER_SCOPE:
+            self.refs_dropped += 1
+            return
+        self.value_refs.append(
+            {
+                "node": cfg_node,
+                "shape": self.shape(node),
+                "line": getattr(node, "lineno", None),
+                **({"receiver": True} if receiver else {}),
+            }
+        )
 
     def text(self, key: str, node: ast.AST) -> str:
         item = display(f"{self.plan.key}#{key}", _unparse(node))
@@ -450,8 +506,22 @@ class _Lowerer:
             self.b.edge(point, thrown, C.RESUME_THROW)
             self.b.jump(thrown, C.RAISE)
             return resume
+        if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+            self.s.refer(node, cur)
+            root: ast.AST = node
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            return cur if isinstance(root, ast.Name) else self.expr(root, cur)
         if isinstance(node, ast.Call):
-            cur = self.expr(node.func, cur)
+            if isinstance(node.func, ast.Attribute):
+                if isinstance(node.func.value, ast.Attribute):
+                    self.s.refer(node.func.value, cur, receiver=True)
+                root = node.func
+                while isinstance(root, ast.Attribute):
+                    root = root.value
+                cur = cur if isinstance(root, ast.Name) else self.expr(root, cur)
+            elif not isinstance(node.func, ast.Name):
+                cur = self.expr(node.func, cur)
             for argument in node.args:
                 cur = self.expr(argument, cur)
             for keyword in node.keywords:
@@ -573,9 +643,12 @@ class _Lowerer:
         b, scope = self.b, self.s
         if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             node = b.follow(cur, "def", _span(s))
-            end = self.expr_list([*s.decorator_list], node)
+            # A plain decorator or base is recorded in the declaration's own summary.
+            named = (ast.Name, ast.Attribute)
+            end = self.expr_list([d for d in s.decorator_list if not isinstance(d, named)], node)
             if isinstance(s, ast.ClassDef):
-                end = self.expr_list([*s.bases, *(k.value for k in s.keywords)], end)
+                bases = [b for b in s.bases if not isinstance(b, (*named, ast.Subscript))]
+                end = self.expr_list([*bases, *(k.value for k in s.keywords)], end)
             else:
                 end = self.expr_list([*s.args.defaults, *(d for d in s.args.kw_defaults if d)], end)
             assert end is not None
@@ -720,8 +793,8 @@ class _Lowerer:
             ]
             if s.value is not None or isinstance(s, ast.AugAssign):
                 value = (
-                    scope.shape(s.value)
-                    if not isinstance(s, ast.AugAssign)
+                    scope.assigned(s.value)
+                    if s.value is not None and not isinstance(s, ast.AugAssign)
                     else {"k": "other", "node": "AugAssign"}
                 )
                 for target in targets:
@@ -731,7 +804,18 @@ class _Lowerer:
                     s.target.id,
                     end,
                     "annotation",
-                    {"k": "annotation", "shape": scope.shape(s.annotation)},
+                    {"k": "annotation", "shape": scope.annotation(s.annotation)},
+                )
+            if (
+                isinstance(s, ast.AnnAssign)
+                and isinstance(s.target, ast.Attribute)
+                and isinstance(s.target.value, ast.Name)
+            ):
+                scope.bind(
+                    f"{s.target.value.id}.{s.target.attr}",
+                    end,
+                    "attribute_annotation",
+                    {"k": "annotation", "shape": scope.annotation(s.annotation)},
                 )
             return end
         if isinstance(s, (ast.Import, ast.ImportFrom)):
@@ -768,6 +852,12 @@ class _Lowerer:
             return node
         if isinstance(s, ast.Pass):
             return cur
+        if type(s).__name__ == "TypeAlias":  # ``type X = …`` (Python 3.12 grammar)
+            node = b.follow(cur, "assign", _span(s))
+            name, aliased = getattr(s, "name", None), getattr(s, "value", None)
+            if isinstance(name, ast.Name) and aliased is not None:
+                scope.bind(name.id, node, "type_alias", scope.annotation(aliased))
+            return node
         node = b.follow(cur, "stmt", _span(s))
         return self.expr(s, node) if not isinstance(s, ast.Expr) else self.expr(s.value, node)
 
@@ -824,6 +914,8 @@ class _Lowerer:
                     else None,
                 )
                 b.edge(dispatch, node, C.EXCEPTION, f"h{index}")
+                for caught in types:
+                    scope.refer(caught, node)
                 if handler.type is None or any(n in _CATCH_ALL for n in names if n):
                     catch_all = True
                 if handler.name:
@@ -904,6 +996,9 @@ class _Lowerer:
             )
             for source_node, kind, label in pending:
                 b.edge(source_node, test, kind, label)
+            for pattern in ast.walk(case.pattern):
+                if isinstance(pattern, ast.MatchClass):
+                    scope.refer(pattern.cls, test)
             for name in _pattern_names(case.pattern):
                 scope.bind(name, test, "match_capture", {"k": "pattern", "case": index})
             matched = b.node("case_body", _span(case.body[0]))
@@ -939,6 +1034,33 @@ def _pattern_names(pattern: ast.pattern) -> list[str]:
     return names
 
 
+def _unquoted(node: ast.AST) -> ast.AST:
+    """An annotation with its quoted parts parsed. ``Literal`` members and ``Annotated`` metadata
+    are values, not types, and stay as written; so does text that is not an expression."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        try:
+            return _unquoted(ast.parse(node.value.strip(), mode="eval").body)
+        except (SyntaxError, ValueError, RecursionError):
+            return node
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        left, right = _unquoted(node.left), _unquoted(node.right)
+        assert isinstance(left, ast.expr) and isinstance(right, ast.expr)
+        return ast.copy_location(ast.BinOp(left, node.op, right), node)
+    if isinstance(node, ast.Subscript):
+        head = (_dotted(node.value) or "").rsplit(".", 1)[-1]
+        items = list(node.slice.elts) if isinstance(node.slice, ast.Tuple) else [node.slice]
+        if head == "Literal":
+            return node
+        parsed: list[ast.expr] = []
+        for index, item in enumerate(items):
+            value = item if head == "Annotated" and index else _unquoted(item)
+            assert isinstance(value, ast.expr)
+            parsed.append(value)
+        index_ = parsed[0] if len(parsed) == 1 else ast.Tuple(parsed, ast.Load())
+        return ast.copy_location(ast.Subscript(node.value, index_, node.ctx), node)
+    return node
+
+
 def _irrefutable(pattern: ast.pattern) -> bool:
     if isinstance(pattern, ast.MatchAs):
         return pattern.pattern is None or _irrefutable(pattern.pattern)
@@ -968,7 +1090,7 @@ def _parameters(scope: _Scope, node: ast.AST) -> list[dict[str, Any]]:
                 "kind": "positional_only"
                 if index < len(args.posonlyargs)
                 else "positional_or_keyword",
-                "annotation": scope.shape(arg.annotation) if arg.annotation else None,
+                "annotation": scope.annotation(arg.annotation) if arg.annotation else None,
                 "default": scope.shape(default) if default is not None else None,
             }
         )
@@ -978,7 +1100,7 @@ def _parameters(scope: _Scope, node: ast.AST) -> list[dict[str, Any]]:
                 "name": args.vararg.arg,
                 "index": len(values),
                 "kind": "variadic_positional",
-                "annotation": scope.shape(args.vararg.annotation)
+                "annotation": scope.annotation(args.vararg.annotation)
                 if args.vararg.annotation
                 else None,
                 "default": None,
@@ -990,7 +1112,7 @@ def _parameters(scope: _Scope, node: ast.AST) -> list[dict[str, Any]]:
                 "name": arg.arg,
                 "index": len(values),
                 "kind": "keyword_only",
-                "annotation": scope.shape(arg.annotation) if arg.annotation else None,
+                "annotation": scope.annotation(arg.annotation) if arg.annotation else None,
                 "default": scope.shape(default) if default is not None else None,
             }
         )
@@ -1000,7 +1122,9 @@ def _parameters(scope: _Scope, node: ast.AST) -> list[dict[str, Any]]:
                 "name": args.kwarg.arg,
                 "index": len(values),
                 "kind": "variadic_keyword",
-                "annotation": scope.shape(args.kwarg.annotation) if args.kwarg.annotation else None,
+                "annotation": scope.annotation(args.kwarg.annotation)
+                if args.kwarg.annotation
+                else None,
                 "default": None,
             }
         )
@@ -1078,7 +1202,7 @@ def _lower(
                 for k in getattr(node, "keywords", [])[:SUMMARY_SHAPES]
             ],
             "returns": scope.returns,
-            "return_annotation": scope.shape(node.returns)
+            "return_annotation": scope.annotation(node.returns)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.returns
             else None,
             "star_imports": scope.star_imports,
@@ -1096,6 +1220,8 @@ def _lower(
             "dynamic": sorted(scope.dynamic),
             "executes": scope.executes,
             "bindings": scope.bindings,
+            "value_refs": scope.references(),
+            **({"value_refs_dropped": scope.refs_dropped} if scope.refs_dropped else {}),
             "unreachable_nodes": sorted(
                 n["id"] for n in cfg["nodes"] if n["id"] not in reach and n["id"] > C.RAISE_EXIT
             ),

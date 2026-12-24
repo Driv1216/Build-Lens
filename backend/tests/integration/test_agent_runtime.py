@@ -256,7 +256,7 @@ def test_scoped_saver_role_api_pairing_csrf_replay_and_read_only_reconnect(
     calls: list[UUID] = []
 
     class Native:
-        def __init__(self, *args: Any) -> None:
+        def __init__(self, *args: Any, **options: Any) -> None:
             pass
 
         async def authority(self, workflow: Workflow) -> None:

@@ -16,6 +16,7 @@ import typer
 
 from buildlens.application.evaluation import EvaluationRunner, error_code, preflight
 from buildlens.application.evaluation_binding import check_corpus, definition_digest
+from buildlens.cli.agent_experiments import app as agents_app
 from buildlens.core.config import get_settings
 from buildlens.domain.evaluation import EvaluationError, digest, primitive
 from buildlens.infrastructure.evaluation.corpus import SqlAlchemyEvaluationCorpus
@@ -30,6 +31,8 @@ from buildlens.infrastructure.evaluation.report import compare, report
 from buildlens.infrastructure.runtime import LocalRuntime, ask_service, context_service
 
 app = typer.Typer(help="Evaluate frozen production RAG evidence using local versioned definitions.")
+
+app.add_typer(agents_app, name="agents")
 
 
 def implementation_identity() -> dict[str, Any]:

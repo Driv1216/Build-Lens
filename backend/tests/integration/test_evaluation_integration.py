@@ -119,6 +119,8 @@ def test_native_corpus_runner_reports_and_authority_fence(
         )
         assert manifest["counts"] == {"success": 90, "error": 0, "invalid": 0}
         assert manifest["comparison_valid"] and manifest["provisional"]
+        assert manifest["retrieval_policy"]["version"] == "stage8.retrieval.v2"
+        assert manifest["retrieval_policy"]["lexical"]["k1"] == 0.9
         report(run)
         first_scores = (run / "scores.json").read_bytes()
         report(run)

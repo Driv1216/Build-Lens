@@ -11,6 +11,9 @@ counterevidence *before* any project policy applies:
 * a missing baseline is never a pass and disables introduction claims;
 * a likely edited move can guide inspection but never independently proves a blocking defect.
 
+API contracts are checked in ``reviews_contracts``. A rule that cannot be decided reports a named
+gap in ``DetectorReport.evaluated``; it is never reported as satisfied.
+
 The optional model pass receives only screened contracts, minimal paths and contrary evidence.
 Every hypothesis must cite known reference IDs, propose a mechanism, a disconfirming check and
 a remediation. Native code reacquires each cited fact; a false citation is rejected. A model
@@ -21,392 +24,51 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 
-from buildlens.application.reviews_impact import SideGraph, Traversal
-from buildlens.application.reviews_matcher import MatchResult, kind_family
-from buildlens.application.reviews_ports import DecisionNote, PairedCheck, ScreenedContext
-from buildlens.domain.architecture_rules import RuleSet, glob_expression
+from buildlens.application.module_resolution import ImportResolution
+from buildlens.application.reviews_contracts import detect_api
+from buildlens.application.reviews_facts import (
+    STABLE,
+    DetectorReport,
+    ReviewFacts,
+    anchor,
+    baseline_premise,
+    confidence,
+    introduced,
+    link,
+    logical,
+)
+from buildlens.application.reviews_impact import SideGraph, is_test
+from buildlens.application.reviews_matcher import kind_family
+from buildlens.application.reviews_ports import DecisionNote, ScreenedContext
+from buildlens.domain.architecture_rules import Rule, glob_expression
 from buildlens.domain.reviews import (
-    RULES,
     Anchor,
-    CallSite,
     Declaration,
     EvidenceClass,
     EvidenceLink,
-    FileFacts,
     FindingDraft,
-    FrozenComparison,
+    GuardFact,
+    ImportFact,
     Introduction,
-    MatchConfidence,
     Premise,
-    ReviewLimits,
-    Severity,
-    WitnessPath,
-    lineage,
 )
 from buildlens.domain.tools import Json
 
-_EXACT_PAIRS = frozenset({"stable_identity", "exact_subtree_move"})
-_HEURISTIC_PAIRS = frozenset({"edited_move"})
-_STABLE = frozenset({"unchanged", "exact_move"})
-_CONFIG_PARENTS = ("settings", "config", "configuration", "options")
+__all__ = [
+    "DetectorReport",
+    "ReviewFacts",
+    "adjudicate",
+    "compatible_kinds",
+    "run_detectors",
+    "screened_context",
+    "validate_hypotheses",
+]
 
-
-@dataclass
-class ReviewFacts:
-    project: str
-    comparison: FrozenComparison
-    base: Mapping[str, FileFacts]
-    head: Mapping[str, FileFacts]
-    matches: MatchResult
-    base_graph: SideGraph
-    head_graph: SideGraph
-    base_traversal: Traversal
-    head_traversal: Traversal
-    rule_set: RuleSet | None
-    paired: Sequence[PairedCheck] = ()
-    notes: Sequence[DecisionNote] = ()
-    limits: ReviewLimits = field(default_factory=ReviewLimits)
-    changed_paths: frozenset[str] = frozenset()
-    """Head-side paths that differ from the baseline (manifest rows)."""
-    base_paths: frozenset[str] = frozenset()
-    """Every path present in the baseline tree (analyzed or not)."""
-
-    def __post_init__(self) -> None:
-        self.base_decls = {
-            item.key: item for facts in self.base.values() for item in facts.declarations
-        }
-        self.head_decls = {
-            item.key: item for facts in self.head.values() for item in facts.declarations
-        }
-
-    @property
-    def baseline(self) -> bool:
-        return self.comparison.introduction_claims
-
-    def counterpart(self, key: str) -> Declaration | None:
-        head = self.matches.head_for_base.get(key)
-        if head is not None:
-            return self.head_decls.get(head)
-        base = self.matches.base_for_head.get(key)
-        return self.base_decls.get(base) if base is not None else None
-
-    def kind(self, key: str) -> str:
-        return self.matches.kinds.get(key, "added" if key in self.head_decls else "removed")
-
-    def head_unchanged(self, key: str) -> bool:
-        """A head node whose declaration (or file) did not change in this comparison."""
-        if key.startswith("file:"):
-            return key[5:] in self.head and key[5:] not in self.changed_paths
-        return self.kind(key) in _STABLE
-
-
-@dataclass
-class DetectorReport:
-    drafts: list[FindingDraft] = field(default_factory=list)
-    evaluated: dict[str, str] = field(default_factory=dict)
-    """rule ID -> ``evaluated`` or a bounded reason it could not be evaluated."""
-
-
-def _anchor(item: Declaration | None, revision: str | None) -> Anchor | None:
-    if item is None:
-        return None
-    return Anchor(
-        revision=revision,
-        path=item.path,
-        line=item.line,
-        end_line=item.end_line,
-        declaration=item.key,
-    )
-
-
-def _link(
-    kind: str, reference: str, *parts: object, proof: bool, detail: Json | None = None
-) -> EvidenceLink:
-    return EvidenceLink(
-        kind=kind,
-        reference=reference[:300],
-        lineage=lineage(kind, reference, *parts),
-        proof_eligible=proof,
-        detail=detail or {},
-    )
-
-
-def _introduced(facts: ReviewFacts) -> Introduction:
-    return "introduced" if facts.baseline else "unknown"
-
-
-def _baseline_premise(facts: ReviewFacts) -> Premise:
-    return Premise(
-        name="baseline_available",
-        status="satisfied" if facts.baseline else "unresolved",
-        reason=None if facts.baseline else "BASELINE_MISSING_OR_REMOTE",
-    )
-
-
-def _confidence(kind: str) -> MatchConfidence:
-    if kind in _EXACT_PAIRS or kind in _STABLE:
-        return "exact"
-    if kind in _HEURISTIC_PAIRS:
-        return "heuristic"
-    return "none"
-
-
-def _raise(severity: Severity, steps: int) -> Severity:
-    order: list[Severity] = ["low", "medium", "high", "critical"]
-    return order[max(0, min(3, order.index(severity) + steps))]
-
-
-def _sites_compatible(site: CallSite, item: Declaration) -> str | None:
-    """``None`` when compatible, else a normalized incompatibility condition."""
-    params = item.parameters
-    if params is None or site.star:
-        return None
-    positional = [p for p in params if p.kind == "positional"]
-    varargs = any(p.kind == "var_positional" for p in params)
-    varkw = any(p.kind == "var_keyword" for p in params)
-    names = {p.name for p in params if p.kind in {"positional", "keyword_only"}}
-    required = [p for p in positional if p.required]
-    supplied = site.positional + sum(1 for k in site.keywords if k in {p.name for p in positional})
-    if site.positional > len(positional) and not varargs:
-        return "too many positional arguments"
-    if supplied < len(required):
-        return "missing required argument"
-    if any(k not in names for k in site.keywords) and not varkw:
-        return "unknown keyword argument"
-    missing_kw = [
-        p for p in params if p.kind == "keyword_only" and p.required and p.name not in site.keywords
-    ]
-    if missing_kw:
-        return "missing required keyword argument"
-    return None
-
-
-# ------------------------------------------------------------------ API and callers
-
-
-def detect_api(facts: ReviewFacts, report: DetectorReport) -> None:
-    revision_base = facts.comparison.base.identifier
-    revision_head = facts.comparison.head.identifier
-    witnesses = facts.base_traversal.witnesses
-    for key, item in facts.base_decls.items():
-        kind = facts.kind(key)
-        if kind not in {"removed", "ambiguous", "split"} or item.role == "value":
-            continue
-        callers: list[tuple[str, WitnessPath]] = []
-        for path in witnesses.get(key, []):
-            caller = path.nodes[0]
-            if len(path.nodes) != 2:
-                continue
-            head_caller = (
-                facts.matches.head_for_base.get(caller)
-                if not caller.startswith("file:")
-                else caller
-                if caller[5:] in facts.head
-                else None
-            )
-            if head_caller is None or not facts.head_unchanged(head_caller):
-                continue
-            unresolved = facts.head_graph.unresolved.get(head_caller, set())
-            if any(name.rsplit(".", 1)[-1] == item.name for name in unresolved) or (
-                head_caller.startswith("file:")
-                and any(item.name in imp.names for imp in facts.head[head_caller[5:]].imports)
-            ):
-                callers.append((head_caller, path))
-        if not callers and not item.exported:
-            continue
-        uncertain = kind in {"ambiguous", "split"}
-        premises = [
-            _baseline_premise(facts),
-            Premise(
-                name="no_replacement",
-                status="unresolved" if uncertain else "satisfied",
-                reason="UNCERTAIN_CORRESPONDENCE" if uncertain else None,
-            ),
-            Premise(
-                name="static_binding",
-                status="satisfied" if callers else "unresolved",
-                reason=None if callers else "CONSUMERS_UNASSESSED",
-            ),
-        ]
-        evidence = [
-            _link(
-                "native_witness",
-                f"{path.side}:{caller}->{key}",
-                facts.project,
-                proof=True,
-                detail={"caller": caller, "edges": list(path.edges)},
-            )
-            for caller, path in callers[:8]
-        ] + [_link("snapshot_fact", f"removed:{key}", item.exact_digest, proof=False)]
-        severity: Severity = RULES["api.removed_declaration"].default_severity
-        if not callers:
-            severity = "medium"
-        report.drafts.append(
-            FindingDraft(
-                rule="api.removed_declaration",
-                family="api",
-                logical_anchor=f"{item.language}:{item.qualified_name}",
-                affected_contract=f"declaration:{item.qualified_name}",
-                failure_condition="removed declaration still referenced"
-                if callers
-                else "public declaration removed",
-                root_anchor=f"declaration:{key}",
-                before=_anchor(item, revision_base),
-                after=None,
-                affected=tuple(
-                    Anchor(
-                        revision=revision_head,
-                        path=facts.head_graph.owner(caller) or "",
-                        declaration=caller if not caller.startswith("file:") else None,
-                    )
-                    for caller, _ in callers[:32]
-                ),
-                triggering=f"{item.qualified_name} is absent from the candidate",
-                expected="Every resolved caller keeps a valid binding",
-                observed=f"{len(callers)} unchanged caller(s) still reference it"
-                if callers
-                else "Public declaration removed; external consumers are unassessed",
-                introduced=_introduced(facts),
-                severity=severity,
-                proposed_class="demonstrated" if callers else "supported_risk",
-                match_confidence="none" if not uncertain else "heuristic",
-                premises=tuple(premises),
-                evidence=tuple(evidence),
-                uncertainty=(("UNCERTAIN_CORRESPONDENCE",) if uncertain else ())
-                + (("DYNAMIC_DISPATCH_UNASSESSED",)),
-                correction="Restore the declaration or update every caller in the same change",
-                verification="Re-run the review; resolve each listed caller against the candidate",
-                witnesses=tuple(path for _, path in callers[:8]),
-            )
-        )
-    report.evaluated["api.removed_declaration"] = "evaluated"
-
-    for base_key, head_key in facts.matches.head_for_base.items():
-        kind = facts.kind(base_key)
-        if kind not in _EXACT_PAIRS | _HEURISTIC_PAIRS:
-            continue
-        before, after = facts.base_decls[base_key], facts.head_decls[head_key]
-        if before.role != "callable" or before.parameters is None or after.parameters is None:
-            continue
-        incompatible: list[tuple[str, CallSite, str]] = []
-        for caller in sorted(facts.head_graph.callers.get(head_key, set())):
-            if not facts.head_unchanged(caller):
-                continue
-            for site in facts.head_graph.sites.get((head_key, caller), []):
-                before_ok = _sites_compatible(site, before) is None
-                condition = _sites_compatible(site, after)
-                if condition is not None and before_ok:
-                    incompatible.append((caller, site, condition))
-        removed = {p.name for p in before.parameters} - {p.name for p in after.parameters}
-        more_required = (after.required or 0) > (before.required or 0)
-        if not incompatible and not (after.exported and (removed or more_required)):
-            continue
-        heuristic = kind in _HEURISTIC_PAIRS
-        condition = (
-            incompatible[0][2]
-            if incompatible
-            else ("parameter removed" if removed else "required parameter added")
-        )
-        evidence = [
-            _link(
-                "native_witness",
-                f"head:{caller}->{head_key}:{site.line}",
-                facts.project,
-                proof=True,
-                detail={"condition": cond, "line": site.line},
-            )
-            for caller, site, cond in incompatible[:8]
-        ] + [
-            _link(
-                "snapshot_fact",
-                f"signature:{base_key}->{head_key}",
-                before.exact_digest,
-                after.exact_digest,
-                proof=False,
-            )
-        ]
-        report.drafts.append(
-            FindingDraft(
-                rule="api.signature_compatibility",
-                family="api",
-                logical_anchor=f"{after.language}:{after.qualified_name}",
-                affected_contract=f"signature:{after.qualified_name}",
-                failure_condition=condition,
-                root_anchor=f"declaration:{base_key}",
-                before=_anchor(before, facts.comparison.base.identifier),
-                after=_anchor(after, facts.comparison.head.identifier),
-                affected=tuple(
-                    Anchor(
-                        revision=facts.comparison.head.identifier,
-                        path=facts.head_graph.owner(caller) or "",
-                        line=site.line or None,
-                        declaration=caller if not caller.startswith("file:") else None,
-                    )
-                    for caller, site, _ in incompatible[:32]
-                ),
-                triggering="Parameters changed: " + ", ".join(sorted(removed))[:200]
-                if removed
-                else "Required parameters changed",
-                expected="Unchanged call sites remain compatible",
-                observed=f"{len(incompatible)} unchanged call site(s) become incompatible"
-                if incompatible
-                else "Public signature narrowed; external callers are unassessed",
-                introduced=_introduced(facts),
-                severity="high" if incompatible else "medium",
-                proposed_class="demonstrated"
-                if incompatible and not heuristic
-                else "supported_risk",
-                match_confidence=_confidence(kind),
-                premises=(
-                    _baseline_premise(facts),
-                    Premise(
-                        name="exact_correspondence",
-                        status="unresolved" if heuristic else "satisfied",
-                        reason="EDITED_MOVE_HEURISTIC" if heuristic else None,
-                    ),
-                ),
-                evidence=tuple(evidence),
-                uncertainty=("EDITED_MOVE_HEURISTIC",) if heuristic else (),
-                correction="Keep the previous parameters compatible or update the call sites",
-                verification="Call each listed site against the candidate signature",
-            )
-        )
-        if before.returns and after.returns and before.returns != after.returns:
-            report.drafts.append(
-                FindingDraft(
-                    rule="api.signature_compatibility",
-                    family="api",
-                    logical_anchor=f"{after.language}:{after.qualified_name}",
-                    affected_contract=f"returns:{after.qualified_name}",
-                    failure_condition="return annotation changed",
-                    root_anchor=f"declaration:{base_key}",
-                    before=_anchor(before, facts.comparison.base.identifier),
-                    after=_anchor(after, facts.comparison.head.identifier),
-                    triggering="Return annotation changed",
-                    expected="Consumers of the return value stay compatible",
-                    observed=f"{before.returns[:120]} -> {after.returns[:120]}",
-                    introduced=_introduced(facts),
-                    severity="medium",
-                    proposed_class="supported_risk",
-                    match_confidence=_confidence(kind),
-                    premises=(_baseline_premise(facts),),
-                    evidence=(
-                        _link(
-                            "snapshot_fact",
-                            f"returns:{base_key}->{head_key}",
-                            before.returns,
-                            after.returns,
-                            proof=False,
-                        ),
-                    ),
-                    uncertainty=("RETURN_CONSUMERS_UNASSESSED",),
-                    correction="Confirm every consumer handles the new return shape",
-                    verification="Type-check or test the consumers of this declaration",
-                )
-            )
-    report.evaluated["api.signature_compatibility"] = "evaluated"
+NOT_DETERMINABLE = "NOT_DETERMINABLE:"
+_CONFIG = frozenset({"config", "configuration", "settings", "options", "defaults", "conf"})
+_ARCHITECTURE = "architecture.prohibited_dependency"
 
 
 # ------------------------------------------------------------------ architecture
@@ -414,89 +76,143 @@ def detect_api(facts: ReviewFacts, report: DetectorReport) -> None:
 
 def _matches(selectors: Iterable[str], path: str) -> bool:
     for selector in selectors:
-        if selector.startswith(("module:", "container:", "workspace:")):
+        if selector.startswith("module:"):
             if selector == "module:" + path:
                 return True
-            continue
-        if glob_expression(selector).match(path):
+        elif not selector.startswith(("container:", "workspace:")) and (
+            glob_expression(selector).match(path)
+        ):
             return True
     return False
 
 
-def _violations(
-    rule_set: RuleSet, edges: Iterable[tuple[str, str]]
-) -> dict[tuple[str, str, str], str]:
-    found: dict[tuple[str, str, str], str] = {}
-    for source, target in edges:
-        for item in rule_set.rules:
-            if "unconditional" not in item.classes:
+def _import_class(fact: ImportFact, language: str) -> str:
+    if fact.within is not None:
+        return "deferred"
+    if fact.condition == "type_only":
+        return "type_level"
+    if fact.condition == "guarded":
+        return "conditional" if language == "python" else "deferred"
+    return "elision_dependent" if language == "typescript" else "unconditional"
+
+
+def _violation(rule: Rule, source: str, target: str) -> str | None:
+    if rule.kind == "forbid":
+        forbidden = _matches(rule.sources, source) and _matches(rule.targets, target)
+        return "forbidden dependency" if forbidden else None
+    layers = [index for index, layer in enumerate(rule.layers) if _matches(layer, source)]
+    targets = [index for index, layer in enumerate(rule.layers) if _matches(layer, target)]
+    return "layer order violated" if layers and targets and min(targets) < min(layers) else None
+
+
+def _edges(graph: SideGraph) -> Iterable[tuple[str, str, ImportFact, ImportResolution]]:
+    for source, found in sorted(graph.resolutions.items()):
+        for fact, resolution in found:
+            yield source, _import_class(fact, graph.files[source].language), fact, resolution
+
+
+def _architecture_gaps(
+    facts: ReviewFacts, rules: Sequence[Rule], paths: frozenset[str]
+) -> list[str]:
+    """Why a changed file cannot be shown to obey a rule. The names match the conformance report
+    (``application/architecture_rules.py``)."""
+    gaps: set[str] = set()
+    known = facts.head_graph.binder.resolver.locators
+    for rule in rules:
+        selectors = [
+            *rule.sources,
+            *rule.targets,
+            *(item for layer in rule.layers for item in layer),
+        ]
+        if any(item.startswith(("container:", "workspace:")) for item in selectors):
+            gaps.add("SELECTOR_NOT_SUPPORTED_IN_REVIEW")
+        for source in sorted(paths):
+            governed = (
+                _matches(rule.sources, source)
+                if rule.kind == "forbid"
+                else any(_matches(layer, source) for layer in rule.layers)
+            )
+            if not governed:
                 continue
-            if item.kind == "forbid":
-                if _matches(item.sources, source) and _matches(item.targets, target):
-                    found[(item.name, source, target)] = "forbidden dependency"
-            else:
-                layers = [
-                    index for index, layer in enumerate(item.layers) if _matches(layer, source)
-                ]
-                targets = [
-                    index for index, layer in enumerate(item.layers) if _matches(layer, target)
-                ]
-                if layers and targets and min(targets) < min(layers):
-                    found[(item.name, source, target)] = "layer order violated"
-    return found
+            if source in facts.unread_sources:
+                gaps.add("FILE_UNSUPPORTED_LANGUAGE")
+            elif source not in facts.head or facts.head[source].status != "parsed":
+                gaps.add("FILE_NOT_ANALYZED")
+        reachable: dict[str, set[str]] = {}
+        for source, kind, _, resolution in _edges(facts.head_graph):
+            if source not in paths or kind not in rule.classes:
+                continue
+            if source not in reachable:
+                reachable[source] = {item for item in known if _violation(rule, source, item)}
+            forbidden = reachable[source]
+            if not forbidden:
+                continue
+            if resolution.status in {"unresolved", "ambiguous"}:
+                if resolution.may_target(forbidden):
+                    gaps.add("UNRESOLVED_IMPORTS")
+            elif resolution.tier == "inferred" and resolution.may_target(forbidden):
+                gaps.add("INFERRED_IMPORT_TARGET")
+    return sorted(gaps)
 
 
-def detect_architecture(
-    facts: ReviewFacts, report: DetectorReport, renames: Mapping[str, str]
-) -> None:
+def detect_architecture(facts: ReviewFacts, report: DetectorReport) -> None:
     rule_set = facts.rule_set
     if rule_set is None or not rule_set.rules:
-        report.evaluated["architecture.prohibited_dependency"] = "NO_OWNER_RULE_REVISION"
+        report.evaluated[_ARCHITECTURE] = "NO_OWNER_RULE_REVISION"
         return
-    reverse = {base: head for head, base in renames.items()}
-    base_edges = {
-        (reverse.get(source, source), reverse.get(target, target))
-        for source, targets in facts.base_graph.imports.items()
-        for target in targets
+    moved = {base: head for head, base in facts.renames.items()}
+
+    def violations(graph: SideGraph, names: Mapping[str, str]) -> dict[tuple[str, str, str], str]:
+        found: dict[tuple[str, str, str], str] = {}
+        for source, kind, _, resolution in _edges(graph):
+            if resolution.status != "resolved" or resolution.locator is None:
+                continue
+            left = names.get(source, source)
+            right = names.get(resolution.locator, resolution.locator)
+            for rule in rule_set.rules:
+                condition = _violation(rule, left, right) if kind in rule.classes else None
+                if condition and left != right:
+                    found[(rule.name, left, right)] = condition
+        return found
+
+    uncertain = {
+        (source, resolution.locator)
+        for source, _, _, resolution in _edges(facts.head_graph)
+        if resolution.tier != "derived"
     }
-    head_edges = {
-        (source, target)
-        for source, targets in facts.head_graph.imports.items()
-        for target in targets
-    }
-    before = _violations(rule_set, base_edges)
-    after = _violations(rule_set, head_edges)
-    emitted = 0
-    for (name, source, target), condition in sorted(after.items()):
-        if emitted >= facts.limits.architecture_paths:
-            report.evaluated["architecture.prohibited_dependency"] = "REVIEW_ARCHITECTURE_CAP"
-            break
-        emitted += 1
+    before = violations(facts.base_graph, moved)
+    after = violations(facts.head_graph, {})
+    items = sorted(after.items(), key=lambda item: (item[0] in before, item[0]))
+    for (name, source, target), condition in items[: facts.limits.architecture_paths]:
         existed = (name, source, target) in before
-        source_covered = source in facts.base or source not in facts.base_paths
-        introduced: Introduction = (
-            "pre_existing" if existed else "introduced" if facts.baseline else "unknown"
+        source_covered = (
+            facts.base_path(source) in facts.base or facts.base_path(source) not in facts.base_paths
         )
         report.drafts.append(
             FindingDraft(
                 rule="architecture.prohibited_dependency",
                 family="architecture",
-                logical_anchor=f"edge:{source}->{target}",
+                logical_anchor=f"edge:{source}->{target}"[:600],
                 affected_contract=f"architecture-rule:{name}",
                 failure_condition=condition,
-                root_anchor=f"edge:{source}->{target}",
+                root_anchor=f"edge:{source}->{target}"[:600],
                 after=Anchor(revision=facts.comparison.head.identifier, path=source),
                 affected=(Anchor(revision=facts.comparison.head.identifier, path=target),),
-                triggering=f"{source} imports {target}",
+                triggering=f"{source} imports {target}"[:400],
                 expected=f"Owner rule '{name}' (revision {rule_set.version}) holds",
                 observed="Dependency violates the rule in the candidate",
-                introduced=introduced,
+                introduced="pre_existing" if existed else introduced(facts),
                 severity="medium",
                 proposed_class="demonstrated",
                 match_confidence="exact",
                 premises=(
-                    _baseline_premise(facts),
+                    baseline_premise(facts),
                     Premise(name="same_rule_revision_both_sides", status="satisfied"),
+                    Premise(
+                        name="resolved_dependency",
+                        status="unresolved" if (source, target) in uncertain else "satisfied",
+                        reason="INFERRED_IMPORT_TARGET" if (source, target) in uncertain else None,
+                    ),
                     Premise(
                         name="source_covered_both_sides",
                         status="satisfied" if source_covered else "unresolved",
@@ -504,7 +220,7 @@ def detect_architecture(
                     ),
                 ),
                 evidence=(
-                    _link(
+                    link(
                         "native_witness",
                         f"head:edge:{source}->{target}",
                         rule_set.digest,
@@ -516,56 +232,64 @@ def detect_architecture(
                         },
                     ),
                 ),
-                uncertainty=("IMPORT_CLASS_APPROXIMATED", "RULE_VIOLATION_NOT_RUNTIME_FAILURE"),
+                uncertainty=("RULE_VIOLATION_NOT_RUNTIME_FAILURE",),
                 correction="Remove the dependency or route it through an allowed layer",
                 verification="Re-evaluate the same rule revision on both sides",
             )
         )
-    report.evaluated.setdefault("architecture.prohibited_dependency", "evaluated")
+    gaps = _architecture_gaps(facts, rule_set.rules, facts.changed_paths)
+    if len(items) > facts.limits.architecture_paths:
+        gaps.append("REVIEW_ARCHITECTURE_CAP")
+    report.evaluated[_ARCHITECTURE] = (
+        (NOT_DETERMINABLE + ",".join(gaps))[:200] if gaps else "evaluated"
+    )
 
 
 # ------------------------------------------------------------------ persistence and config
 
 
-def detect_persistence(
-    facts: ReviewFacts, report: DetectorReport, renames: Mapping[str, str]
-) -> None:
+_MIGRATIONS = frozenset({"alembic", "migrations", "versions"})
+
+
+def detect_persistence(facts: ReviewFacts, report: DetectorReport) -> None:
     for path, head in facts.head.items():
-        base = facts.base.get(renames.get(path, path))
-        added = set(head.operations) - set(base.operations if base else ())
-        added &= {
-            "drop_table",
-            "drop_column",
-            "drop_constraint",
-            "rename_table",
-            "execute_drop_sql",
-        }
-        if not added:
+        base = facts.base.get(facts.base_path(path))
+        added = sorted(set(head.operations) - set(base.operations if base else ()))
+        if not added or is_test(path):
             continue
+        data = set(added) - {"drop_constraint"}
+        # SQL text outside a migration may well drop its own scratch tables.
+        migration = bool(set(added) - {"execute_drop_sql"}) or bool(
+            _MIGRATIONS & set(PurePosixPath(path).parts)
+        )
         report.drafts.append(
             FindingDraft(
                 rule="persistence.destructive_migration",
                 family="persistence",
-                logical_anchor=f"file:{path}",
+                logical_anchor=f"file:{path}"[:600],
                 affected_contract="persistent-schema",
                 failure_condition="destructive schema operation added",
-                root_anchor=f"file:{path}",
+                root_anchor=f"file:{path}"[:600],
                 after=Anchor(revision=facts.comparison.head.identifier, path=path),
-                triggering="Added operations: " + ", ".join(sorted(added)),
+                triggering="Added operations: " + ", ".join(added),
                 expected="Schema changes preserve retained data",
-                observed="A destructive schema operation is introduced",
-                introduced=_introduced(facts),
-                severity="high",
+                observed="A statement run outside a migration removes a table or its rows"
+                if not migration
+                else "The upgrade removes stored data"
+                if data
+                else "The upgrade removes a constraint without replacing it",
+                introduced=introduced(facts),
+                severity="high" if data and migration else "medium",
                 proposed_class="supported_risk",
                 match_confidence="exact",
-                premises=(_baseline_premise(facts),),
+                premises=(baseline_premise(facts),),
                 evidence=(
-                    _link(
+                    link(
                         "snapshot_fact",
                         f"operations:{path}",
                         head.fingerprint,
                         proof=False,
-                        detail={"operations": sorted(added)},
+                        detail={"operations": list(added)},
                     ),
                 ),
                 uncertainty=("DATA_LOSS_NOT_ESTABLISHED", "DEPLOYMENT_ORDER_UNASSESSED"),
@@ -575,37 +299,51 @@ def detect_persistence(
         )
     report.evaluated["persistence.destructive_migration"] = "evaluated"
 
+
+def _is_setting(item: Declaration) -> bool:
+    words = set((item.parent or "").lower().replace(".", " ").replace("_", " ").split())
+    if item.parent and any(item.parent.lower().endswith(name) for name in _CONFIG):
+        return True
+    parts = {part.lower() for part in PurePosixPath(item.path).with_suffix("").parts[-2:]}
+    return bool((words | parts) & _CONFIG)
+
+
+def detect_values(facts: ReviewFacts, report: DetectorReport) -> None:
+    """Changed defaults of settings, and changed values of module constants."""
     for base_key, head_key in facts.matches.head_for_base.items():
         before, after = facts.base_decls[base_key], facts.head_decls[head_key]
-        if before.role != "value" or before.value == after.value:
+        if before.role != "value" or before.value == after.value or is_test(after.path):
             continue
-        parent = (after.parent or "").lower()
-        config = before.kind == "constant" or any(
-            token in parent or token in after.path.lower() for token in _CONFIG_PARENTS
-        )
-        if not config:
+        if before.value is None or after.value is None or after.name.endswith("VERSION"):
+            continue
+        setting = _is_setting(after)
+        if not setting and before.kind != "constant":
             continue
         readers = len(facts.head_graph.callers.get(head_key, set()))
         report.drafts.append(
             FindingDraft(
-                rule="configuration.default_changed",
-                family="configuration",
-                logical_anchor=f"{after.language}:{after.qualified_name}",
-                affected_contract=f"default:{after.qualified_name}",
-                failure_condition="configuration default changed",
+                rule="configuration.default_changed" if setting else "behavior.constant_changed",
+                family="configuration" if setting else "behavior",
+                logical_anchor=logical(after),
+                affected_contract=f"default:{after.qualified_name}"[:300],
+                failure_condition="configuration default changed"
+                if setting
+                else "constant value changed",
                 root_anchor=f"declaration:{base_key}",
-                before=_anchor(before, facts.comparison.base.identifier),
-                after=_anchor(after, facts.comparison.head.identifier),
-                triggering="Default value changed",
-                expected="Deployments relying on the previous default are unaffected",
-                observed=f"{(before.value or 'unset')[:120]} -> {(after.value or 'unset')[:120]}",
-                introduced=_introduced(facts),
-                severity="medium",
+                before=anchor(before, facts.comparison.base.identifier),
+                after=anchor(after, facts.comparison.head.identifier),
+                triggering="Default value changed" if setting else "Constant value changed",
+                expected="Deployments relying on the previous default are unaffected"
+                if setting
+                else "Behavior bound to the previous value is intended to change",
+                observed=f"{before.value[:120]} -> {after.value[:120]}",
+                introduced=introduced(facts),
+                severity="medium" if setting else "low",
                 proposed_class="supported_risk",
-                match_confidence=_confidence(facts.kind(base_key)),
-                premises=(_baseline_premise(facts),),
+                match_confidence=confidence(facts.kind(base_key)),
+                premises=(baseline_premise(facts),),
                 evidence=(
-                    _link(
+                    link(
                         "snapshot_fact",
                         f"default:{base_key}->{head_key}",
                         before.exact_digest,
@@ -615,8 +353,8 @@ def detect_persistence(
                     ),
                 ),
                 uncertainty=("DOWNSTREAM_READERS_UNASSESSED",),
-                correction="Document the new default or keep the previous one",
-                verification="Check every reader of this setting under the new default",
+                correction="Document the new value or keep the previous one",
+                verification="Check every reader of this value",
             )
         )
     report.evaluated["configuration.default_changed"] = "evaluated"
@@ -625,159 +363,168 @@ def detect_persistence(
 # ------------------------------------------------------------------ security and behavior
 
 
-def _guard_elsewhere(facts: ReviewFacts, head_key: str, guards: set[str]) -> list[str]:
-    """Counterevidence: a removed guard condition still enforced by a caller or callee."""
-    found: list[str] = []
-    neighbours = set(facts.head_graph.callers.get(head_key, set()))
-    item = facts.head_decls.get(head_key)
-    if item is not None:
-        for callee, callers in facts.head_graph.callers.items():
-            if head_key in callers:
-                neighbours.add(callee)
-    for node in sorted(neighbours):
-        other = facts.head_decls.get(node)
-        if other is not None and guards & set(other.guards):
-            found.append(node)
-    return found
+def _covered(check: GuardFact, others: Iterable[GuardFact]) -> bool:
+    """Every reason for rejection still rejects: present, or implied by a wider reason."""
+    remaining = list(others)
+    for field in ("atoms", "positional"):
+        old = [set(item) for item in getattr(check, field)]
+        new = [set(item) for other in remaining for item in getattr(other, field)]
+        if old and all(any(wider <= item for wider in new) for item in old):
+            return True
+    return False
 
 
-def detect_security_behavior(facts: ReviewFacts, report: DetectorReport) -> None:
+def _neighbours(facts: ReviewFacts, head_key: str) -> list[str]:
+    found = set(facts.head_graph.callers.get(head_key, set()))
+    found |= {callee for callee, callers in facts.head_graph.callers.items() if head_key in callers}
+    return sorted(node for node in found if node in facts.head_decls)
+
+
+def _security_decorators(item: Declaration) -> set[str]:
+    words = ("auth", "login", "permission", "role", "admin", "csrf", "valid", "scope")
+    return {name for name in item.decorators if any(word in name.lower() for word in words)}
+
+
+def detect_security(facts: ReviewFacts, report: DetectorReport) -> None:
     for base_key, head_key in facts.matches.head_for_base.items():
         kind = facts.kind(base_key)
-        if kind in _STABLE:
-            continue
         before, after = facts.base_decls[base_key], facts.head_decls[head_key]
-        if before.role != "callable":
+        if kind in STABLE or before.role != "callable" or is_test(after.path):
             continue
-        confidence = _confidence(kind)
-        heuristic = confidence != "exact"
-        removed_guards = set(before.guards) - set(after.guards)
-        removed_decorators = set(before.decorators) - set(after.decorators)
-        if removed_guards or removed_decorators:
-            elsewhere = _guard_elsewhere(facts, head_key, removed_guards)
-            exposure = len(facts.head_graph.callers.get(head_key, set()))
-            severity: Severity = "high" if (after.exported or exposure) else "medium"
-            report.drafts.append(
-                FindingDraft(
-                    rule="security.guard_removed",
-                    family="security",
-                    logical_anchor=f"{after.language}:{after.qualified_name}",
-                    affected_contract=f"guard:{after.qualified_name}",
-                    failure_condition="guard removed" if removed_guards else "decorator removed",
-                    root_anchor=f"declaration:{base_key}",
-                    before=_anchor(before, facts.comparison.base.identifier),
-                    after=_anchor(after, facts.comparison.head.identifier),
-                    triggering=f"{len(removed_guards)} guard condition(s) and "
-                    f"{len(removed_decorators)} decorator(s) removed",
-                    expected="Inputs reaching this declaration stay checked",
-                    observed="The local check is absent in the candidate",
-                    introduced=_introduced(facts),
-                    severity=severity,
-                    proposed_class="supported_risk",
-                    match_confidence=confidence,
-                    premises=(
-                        _baseline_premise(facts),
-                        Premise(
-                            name="not_enforced_elsewhere",
-                            status="contradicted" if elsewhere else "unresolved",
-                            reason="GUARD_FOUND_NEARBY" if elsewhere else "ENFORCEMENT_UNSEARCHED",
-                        ),
+        removed = [item for item in before.checks if not _covered(item, after.checks)]
+        decorators = _security_decorators(before) - _security_decorators(after)
+        if not removed and not decorators:
+            continue
+        elsewhere = [
+            node
+            for node in _neighbours(facts, head_key)
+            if removed and all(_covered(item, facts.head_decls[node].checks) for item in removed)
+        ]
+        topics = sorted({item.topic for item in removed} | ({"decorator"} if decorators else set()))
+        heuristic = confidence(kind) != "exact"
+        report.drafts.append(
+            FindingDraft(
+                rule="security.guard_removed",
+                family="security",
+                logical_anchor=logical(after),
+                affected_contract=f"guard:{after.qualified_name}"[:300],
+                failure_condition="guard removed" if removed else "decorator removed",
+                root_anchor=f"declaration:{base_key}",
+                before=anchor(before, facts.comparison.base.identifier),
+                after=anchor(after, facts.comparison.head.identifier),
+                triggering=f"Removed checks: {', '.join(topics)}",
+                expected="Inputs reaching this declaration stay checked",
+                observed="The local check is absent in the candidate",
+                introduced=introduced(facts),
+                severity="medium",
+                proposed_class="supported_risk",
+                match_confidence=confidence(kind),
+                premises=(
+                    baseline_premise(facts),
+                    Premise(
+                        name="not_enforced_elsewhere",
+                        status="contradicted" if elsewhere else "unresolved",
+                        reason="GUARD_FOUND_NEARBY" if elsewhere else "ENFORCEMENT_UNSEARCHED",
                     ),
-                    contrary=tuple(
-                        _link("counterevidence", f"head:guard:{node}", facts.project, proof=True)
-                        for node in elsewhere[:8]
+                ),
+                contrary=tuple(
+                    link("counterevidence", f"head:guard:{node}", facts.project, proof=True)
+                    for node in elsewhere[:8]
+                ),
+                evidence=(
+                    link(
+                        "snapshot_fact",
+                        f"guards:{base_key}->{head_key}",
+                        before.exact_digest,
+                        after.exact_digest,
+                        proof=False,
+                        detail={"topics": list(topics), "decorators": sorted(decorators)[:16]},
                     ),
-                    evidence=(
-                        _link(
-                            "snapshot_fact",
-                            f"guards:{base_key}->{head_key}",
-                            before.exact_digest,
-                            after.exact_digest,
-                            proof=False,
-                            detail={"decorators": sorted(removed_decorators)[:16]},
-                        ),
-                    ),
-                    uncertainty=("CHECK_MAY_BE_ENFORCED_ELSEWHERE",)
-                    + (("EDITED_MOVE_HEURISTIC",) if heuristic else ()),
-                    correction="Restore the check or show where it is enforced",
-                    verification="Exercise the declaration with invalid input on both sides",
-                )
+                ),
+                uncertainty=("CHECK_MAY_BE_ENFORCED_ELSEWHERE",)
+                + (("EDITED_MOVE_HEURISTIC",) if heuristic else ()),
+                correction="Restore the check or show where it is enforced",
+                verification="Exercise the declaration with a rejected input on both sides",
             )
-        removed_raises = set(before.raises) - set(after.raises)
-        added_raises = set(after.raises) - set(before.raises)
-        if removed_raises or added_raises:
+        )
+    report.evaluated["security.guard_removed"] = "evaluated"
+
+
+def _telling(literal: str) -> bool:
+    """A literal that can change behavior by itself: a number, a flag or a short token."""
+    return len(literal) <= 40 and " " not in literal and literal not in {"None", "''", '""'}
+
+
+def detect_behavior(facts: ReviewFacts, report: DetectorReport) -> None:
+    for base_key, head_key in facts.matches.head_for_base.items():
+        kind = facts.kind(base_key)
+        before, after = facts.base_decls[base_key], facts.head_decls[head_key]
+        if kind in STABLE or before.role != "callable" or is_test(after.path):
+            continue
+        removed = sorted(set(before.raises) - set(after.raises))
+        added = sorted(set(after.raises) - set(before.raises))
+        old, new = Counter(before.literals), Counter(after.literals)
+        dropped = [item for item in (old - new).elements() if _telling(item)]
+        gained = [item for item in (new - old).elements() if _telling(item)]
+        common = {
+            "logical_anchor": logical(after),
+            "root_anchor": f"declaration:{base_key}",
+            "before": anchor(before, facts.comparison.base.identifier),
+            "after": anchor(after, facts.comparison.head.identifier),
+            "introduced": introduced(facts),
+            "proposed_class": "supported_risk",
+            "match_confidence": confidence(kind),
+            "premises": (baseline_premise(facts),),
+        }
+        digests = (before.exact_digest, after.exact_digest)
+        if removed or added:
             report.drafts.append(
                 FindingDraft(
                     rule="behavior.error_path_changed",
                     family="behavior",
-                    logical_anchor=f"{after.language}:{after.qualified_name}",
-                    affected_contract=f"errors:{after.qualified_name}",
+                    affected_contract=f"errors:{after.qualified_name}"[:300],
                     failure_condition="raised error types changed",
-                    root_anchor=f"declaration:{base_key}",
-                    before=_anchor(before, facts.comparison.base.identifier),
-                    after=_anchor(after, facts.comparison.head.identifier),
-                    triggering="Raised types: -"
-                    + ",".join(sorted(removed_raises))[:150]
-                    + " +"
-                    + ",".join(sorted(added_raises))[:150],
+                    triggering=f"Raised types: -{','.join(removed)[:150]} +{','.join(added)[:150]}",
                     expected="Callers handle every raised type",
                     observed="The error path differs from the baseline",
-                    introduced=_introduced(facts),
                     severity="medium",
-                    proposed_class="supported_risk",
-                    match_confidence=confidence,
-                    premises=(_baseline_premise(facts),),
                     evidence=(
-                        _link(
-                            "snapshot_fact",
-                            f"raises:{base_key}->{head_key}",
-                            before.exact_digest,
-                            after.exact_digest,
-                            proof=False,
+                        link(
+                            "snapshot_fact", f"raises:{base_key}->{head_key}", *digests, proof=False
                         ),
                     ),
                     uncertainty=("HANDLERS_UNASSESSED",),
                     correction="Confirm callers handle the new error path",
                     verification="Test the failing input against each caller",
+                    **common,
                 )
             )
-        before_literals, after_literals = Counter(before.literals), Counter(after.literals)
-        dropped = list((before_literals - after_literals).elements())
-        gained = list((after_literals - before_literals).elements())
-        if dropped and gained and len(dropped) <= 4 and len(gained) <= 4:
+        # One value replaced by one other; anything wider is an edited function, not a constant.
+        if len(dropped) == len(gained) == 1:
             report.drafts.append(
                 FindingDraft(
                     rule="behavior.constant_changed",
                     family="behavior",
-                    logical_anchor=f"{after.language}:{after.qualified_name}",
-                    affected_contract=f"constants:{after.qualified_name}",
+                    affected_contract=f"constants:{after.qualified_name}"[:300],
                     failure_condition="literal value changed",
-                    root_anchor=f"declaration:{base_key}",
-                    before=_anchor(before, facts.comparison.base.identifier),
-                    after=_anchor(after, facts.comparison.head.identifier),
-                    triggering="Literal values changed",
-                    expected="Behavior bound to the previous constants is intended to change",
-                    observed=(", ".join(dropped)[:180] + " -> " + ", ".join(gained)[:180]),
-                    introduced=_introduced(facts),
+                    triggering="A literal value changed",
+                    expected="Behavior bound to the previous value is intended to change",
+                    observed=f"{dropped[0]} -> {gained[0]}",
                     severity="low",
-                    proposed_class="supported_risk",
-                    match_confidence=confidence,
-                    premises=(_baseline_premise(facts),),
                     evidence=(
-                        _link(
+                        link(
                             "snapshot_fact",
                             f"literals:{base_key}->{head_key}",
-                            before.exact_digest,
-                            after.exact_digest,
+                            *digests,
                             proof=False,
                         ),
                     ),
                     uncertainty=("BEHAVIORAL_EFFECT_UNPROVEN",),
-                    correction="Confirm the new constant is intended",
+                    correction="Confirm the new value is intended",
                     verification="Test behavior that depends on the changed value",
+                    **common,
                 )
             )
-    report.evaluated["security.guard_removed"] = "evaluated"
     report.evaluated["behavior.error_path_changed"] = "evaluated"
     report.evaluated["behavior.constant_changed"] = "evaluated"
 
@@ -821,7 +568,7 @@ def detect_tests(facts: ReviewFacts, report: DetectorReport) -> None:
                 proposed_class=proposed,
                 match_confidence="exact",
                 premises=(
-                    _baseline_premise(facts),
+                    baseline_premise(facts),
                     Premise(
                         name="comparable_conditions",
                         status="satisfied" if comparable else "unresolved",
@@ -829,11 +576,11 @@ def detect_tests(facts: ReviewFacts, report: DetectorReport) -> None:
                     ),
                 ),
                 evidence=(
-                    _link(
+                    link(
                         "paired_check" if check.baseline != "unavailable" else "observed_failure",
                         check.receipt,
                         check.environment,
-                        proof=check.baseline != "unavailable",
+                        proof=comparable,
                     ),
                 ),
                 uncertainty=() if comparable else ("OBSERVED_FAILURE_DOES_NOT_PROVE_INTRODUCTION",),
@@ -841,7 +588,14 @@ def detect_tests(facts: ReviewFacts, report: DetectorReport) -> None:
                 verification="Repeat the paired check under the same environment",
             )
         )
-    report.evaluated["tests.paired_regression"] = "evaluated"
+    report.evaluated["tests.paired_regression"] = (
+        "evaluated"
+        if all(
+            item.comparable and "unavailable" not in (item.baseline, item.candidate)
+            for item in facts.paired
+        )
+        else "NOT_DETERMINABLE:INCOMPLETE_OR_CONFLICTING_PAIR"
+    )
 
 
 # ------------------------------------------------------------------ history and conventions
@@ -862,7 +616,7 @@ def annotate_history(
             result.append(draft)
             continue
         links = tuple(
-            _link(
+            link(
                 "memory_note",
                 note.reference,
                 note.summary[:200],
@@ -875,12 +629,17 @@ def annotate_history(
     return result
 
 
-def run_detectors(facts: ReviewFacts, renames: Mapping[str, str]) -> DetectorReport:
+def run_detectors(facts: ReviewFacts, renames: Mapping[str, str] | None = None) -> DetectorReport:
+    """``renames`` is for callers that build ``ReviewFacts`` without it."""
+    if renames and not facts.renames:
+        facts.renames = dict(renames)
     report = DetectorReport()
     detect_api(facts, report)
-    detect_architecture(facts, report, renames)
-    detect_persistence(facts, report, renames)
-    detect_security_behavior(facts, report)
+    detect_architecture(facts, report)
+    detect_persistence(facts, report)
+    detect_values(facts, report)
+    detect_security(facts, report)
+    detect_behavior(facts, report)
     detect_tests(facts, report)
     report.drafts = annotate_history(report.drafts, facts.notes)
     return report
@@ -920,11 +679,16 @@ def adjudicate(draft: FindingDraft) -> tuple[EvidenceClass, int, tuple[str, ...]
     ):
         return "unsupported", 0, tuple(uncertainty), "ONLY_NON_PROOF_TEXT"
     if draft.proposed_class == "demonstrated":
-        if roots >= 1 and not unresolved and draft.match_confidence == "exact":
+        paired = draft.basis == "binding" or draft.match_confidence == "exact"
+        if roots >= 1 and not unresolved and paired:
             return "demonstrated", roots, tuple(uncertainty), None
         reasons = ["PREMISE_UNRESOLVED:" + p.name for p in unresolved]
-        if draft.match_confidence != "exact":
-            reasons.append("EDITED_MOVE_NEVER_SOLE_PROOF")
+        if not paired:
+            reasons.append(
+                "EDITED_MOVE_NEVER_SOLE_PROOF"
+                if draft.match_confidence == "heuristic"
+                else "CORRESPONDENCE_UNPROVEN"
+            )
         if roots < 1:
             reasons.append("NO_NATIVE_WITNESS")
         return "supported_risk", roots, tuple(uncertainty + reasons), None
@@ -937,7 +701,7 @@ def adjudicate(draft: FindingDraft) -> tuple[EvidenceClass, int, tuple[str, ...]
 def screened_context(facts: ReviewFacts, drafts: Sequence[FindingDraft]) -> ScreenedContext:
     """Contracts and minimal paths only: no source text, no secrets, no remote prose."""
     changed = [
-        key for key in (*facts.base_decls, *facts.head_decls) if facts.kind(key) not in _STABLE
+        key for key in (*facts.base_decls, *facts.head_decls) if facts.kind(key) not in STABLE
     ][:64]
     contracts: list[Json] = []
     for key in changed:
@@ -1001,7 +765,7 @@ def validate_hypotheses(
             item.get("disconfirming_check"),
             item.get("remediation"),
         )
-        anchor = item.get("anchor")
+        cited_anchor = item.get("anchor")
         if not (
             isinstance(references, list)
             and references
@@ -1011,15 +775,15 @@ def validate_hypotheses(
                 isinstance(text, str) and 1 <= len(text) <= 400
                 for text in (mechanism, check, remedy)
             )
-            and isinstance(anchor, str)
+            and isinstance(cited_anchor, str)
         ):
             rejected.append({"index": index, "reason": "HYPOTHESIS_MALFORMED"})
             continue
-        cited = [*references, anchor]
+        cited = [*references, cited_anchor]
         if any(ref not in context.references for ref in cited):
             rejected.append({"index": index, "reason": "FALSE_CITATION"})
             continue
-        target = facts.head_decls.get(anchor) or facts.base_decls.get(anchor)
+        target = facts.head_decls.get(cited_anchor) or facts.base_decls.get(cited_anchor)
         if target is None:
             rejected.append({"index": index, "reason": "ANCHOR_NOT_REACQUIRED"})
             continue
@@ -1031,7 +795,7 @@ def validate_hypotheses(
                 affected_contract=f"hypothesis:{target.qualified_name}",
                 failure_condition="model hypothesis",
                 root_anchor=f"declaration:{target.key}",
-                after=_anchor(target, facts.comparison.head.identifier),
+                after=anchor(target, facts.comparison.head.identifier),
                 triggering="Model hypothesis (validated citations)",
                 expected=str(check)[:400],
                 observed=str(mechanism)[:400],
@@ -1040,9 +804,9 @@ def validate_hypotheses(
                 proposed_class="supported_risk",
                 match_confidence="none",
                 evidence=(
-                    _link("model_hypothesis", f"hypothesis:{index}", mechanism, proof=False),
+                    link("model_hypothesis", f"hypothesis:{index}", mechanism, proof=False),
                     *(
-                        _link("snapshot_fact", f"reacquired:{ref}", ref, proof=False)
+                        link("snapshot_fact", f"reacquired:{ref}", ref, proof=False)
                         for ref in references[:8]
                     ),
                 ),

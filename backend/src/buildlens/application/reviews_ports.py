@@ -9,8 +9,11 @@
 * :class:`PullRequestReads` - completed Stage 35 GitHub reads and governed publication
   through the Wave 1 :class:`~buildlens.application.external_actions.ExternalService`.
 * :class:`RuleSource` - the owner's immutable architecture rule revision.
-* :class:`ExecutionEvidence` and :class:`ModelHypotheses` - optional. Without them the full
-  local route still works (execution coverage ``none``, model pass ``not_configured``).
+* :class:`MergeBases` - optional. Without it a pull request review never claims that a
+  difference was introduced.
+* :class:`ExecutionEvidence`, :class:`DecisionMemory` and :class:`ModelHypotheses` - optional.
+  Without them the full local route still works (execution coverage ``none``, no decision notes,
+  model pass ``not_configured``).
 """
 
 from __future__ import annotations
@@ -25,10 +28,12 @@ from buildlens.application.external_actions import Actor
 from buildlens.application.external_ports import Page
 from buildlens.domain.architecture_rules import RuleSet
 from buildlens.domain.reviews import (
+    ComparisonOrigin,
     Declaration,
     DeclarationMatch,
     FileFacts,
     Finding,
+    FrozenComparison,
     HistoryEntry,
     PathRow,
     Publication,
@@ -81,6 +86,13 @@ class SnapshotSource(Protocol):
     def tree(self, project: UUID, snapshot: UUID, limit: int) -> SideTree: ...
 
     def read(self, project: UUID, snapshot: UUID, path: str, limit: int) -> SourceBytes: ...
+
+
+class MergeBases(Protocol):
+    def merge_base(self, project: UUID, snapshot: UUID, base: str, head: str) -> str | None:
+        """The single common ancestor of two commits, read from the snapshot's local clone.
+        ``None`` when a commit is missing there or there are several ancestors."""
+        ...
 
 
 class BuildSource(Protocol):
@@ -168,7 +180,8 @@ class RuleSource(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class PairedCheck:
-    """A trusted native paired check of one requirement on both sides."""
+    """One check that a trusted runner executed on the candidate and, when ``baseline`` is not
+    ``unavailable``, on the exact baseline of the comparison under the same conditions."""
 
     requirement: str
     rule: str
@@ -181,7 +194,12 @@ class PairedCheck:
 
 
 class ExecutionEvidence(Protocol):
-    def paired_checks(self, project: UUID, comparison: str) -> Sequence[PairedCheck]: ...
+    def paired_checks(
+        self, project: UUID, comparison: FrozenComparison, origin: ComparisonOrigin
+    ) -> Sequence[PairedCheck]:
+        """Only receipts bound to exactly this baseline and candidate. Evidence that cannot be
+        authenticated is left out, never returned as a passing check."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)

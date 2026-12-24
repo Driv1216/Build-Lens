@@ -13,10 +13,11 @@ from dataclasses import replace
 from typing import Any, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, insert, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from buildlens.application.fact_renderer import rendered_fact
+from buildlens.application.module_resolution import config_text, is_module_config
 from buildlens.application.processing import dependency_fingerprint, processing_freshness
 from buildlens.application.semantic_catalog import (
     ArtifactInput,
@@ -39,6 +40,7 @@ from buildlens.domain.semantic import (
 )
 from buildlens.domain.source import digest
 from buildlens.domain.structural import StructuralAnalysis
+from buildlens.infrastructure.persistence.bulk import bulk_insert
 from buildlens.infrastructure.persistence.models import (
     ArtifactAnalysisRecord,
     ArtifactExtractionRecord,
@@ -345,6 +347,38 @@ def _run_record(
     )
 
 
+def module_config_texts(session: Session, processing_run_id: UUID) -> dict[str, str | None]:
+    """Text of every module-resolution file, from the chunks of one processing run.
+
+    ``None`` marks a file without usable chunks (rejected, invalid or unsupported), which the
+    resolver reports as a gap. No repository file is read.
+    """
+    owners = {
+        identity: locator
+        for identity, locator in session.execute(
+            select(ArtifactProcessingRecord.id, ArtifactProcessingRecord.locator).where(
+                ArtifactProcessingRecord.processing_run_id == processing_run_id
+            )
+        )
+        if is_module_config(locator)
+    }
+    chunks: dict[UUID, list[Row]] = defaultdict(list)
+    for record in session.scalars(
+        select(ChunkRecord).where(ChunkRecord.artifact_processing_id.in_(list(owners)))
+    ):
+        chunks[record.artifact_processing_id].append(
+            {
+                "unit_anchor": record.unit_anchor,
+                "part_index": record.part_index,
+                "content": record.content,
+                "content_hash": record.content_hash,
+                "start_offset": record.start_offset,
+                "end_offset": record.end_offset,
+            }
+        )
+    return {locator: config_text(chunks[identity]) for identity, locator in owners.items()}
+
+
 class SqlAlchemySemanticCatalogStore:
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self._session_factory = session_factory
@@ -476,6 +510,8 @@ class SqlAlchemySemanticCatalogStore:
                 tuple(_artifact_row(record) for record in inventory_records),
                 tuple(artifacts),
                 cast(dict[str, str], contract["extractors"]),
+                module_config_texts(session, processing.id),
+                structural.coverage,
             )
 
     # ----------------------------------------------------------------- runs
@@ -711,8 +747,7 @@ class SqlAlchemySemanticCatalogStore:
             (SemanticEntityRecord, entities),
             (SemanticRelationRecord, relations),
         ):
-            for start in range(0, len(values), 1000):
-                session.execute(insert(model), values[start : start + 1000])
+            bulk_insert(session, model, values)
 
     def save_failure(self, run: SemanticCatalogRun) -> SemanticCatalogRun:
         with self._session_factory.begin() as session:

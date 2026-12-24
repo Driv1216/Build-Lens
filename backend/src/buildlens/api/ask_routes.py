@@ -18,6 +18,7 @@ from buildlens.api.context_schemas import (
 from buildlens.api.dependencies import get_ask_service
 from buildlens.api.retrieval_schemas import RetrievalFiltersRequest
 from buildlens.application.ask import AskService
+from buildlens.application.grounded_prompt import PROMPT_VERSION
 from buildlens.domain.ask import AskRequest, GroundedAskResult, ResolvedCitation
 from buildlens.domain.retrieval import RetrievalFilters
 
@@ -77,7 +78,7 @@ class AskResponse(BaseModel):
     generation_state: Literal["completed", "skipped_no_evidence"]
     original_context_digest: str
     evidence_digest: str
-    prompt_version: str = "stage10.grounded-prompt.v1"
+    prompt_version: str = PROMPT_VERSION
     output_version: str = "stage10.cited-statements.v1"
     packing_version: str = "stage10.generation-packing.v1"
     fixed_tokens: int | None

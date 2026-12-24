@@ -3,8 +3,10 @@
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
+from buildlens.api.incidents import Incidents, frames, record, response, route_of
 from buildlens.application.architecture import (
     ArchitectureBudgetError,
     ArchitectureBusyError,
@@ -21,6 +23,7 @@ from buildlens.application.architecture_rules import RulesNotFoundError
 from buildlens.application.ask import (
     AskBudgetExceededError,
     AskInputError,
+    AskSensitiveContentError,
     AskTimeoutError,
     GenerationCitationInvalidError,
     GenerationConfigurationInvalidError,
@@ -47,8 +50,11 @@ from buildlens.application.embeddings import (
     EmbeddingLimitError,
     EmbeddingNotFoundError,
     EmbeddingPreparationRequiredError,
+    EmbeddingPreparationTimeoutError,
     EmbeddingUnavailableError,
+    SearchTimeoutError,
 )
+from buildlens.application.errors import PrerequisiteError
 from buildlens.application.flow import (
     FlowBusyError,
     FlowConflictError,
@@ -151,6 +157,58 @@ def _lab_status(code: str) -> int:
     return 422
 
 
+PREREQUISITE_INVALID = (422, "PREREQUISITE_INVALID", "Operation prerequisites are invalid.")
+# Functions that still reject a request with a bare ``ValueError``. They should raise
+# ``PrerequisiteError``; remove an entry when its function does. Do not add entries.
+_LEGACY_REJECTIONS: frozenset[tuple[str, str]] = frozenset()
+
+DATABASE_UNAVAILABLE = (
+    503,
+    "PERSISTENCE_UNAVAILABLE",
+    "Database operation could not be completed.",
+)
+DATABASE_BUSY = (503, "DATABASE_BUSY", "The database is busy with other work; try again.")
+# SQLSTATE: lock timeout, deadlock, serialization failure, statement timeout, too many connections,
+# and a table or column this version expects but the database does not have.
+DATABASE_STATES = {
+    "55P03": DATABASE_BUSY,
+    "40P01": DATABASE_BUSY,
+    "40001": DATABASE_BUSY,
+    "53300": DATABASE_BUSY,
+    "57014": (504, "DATABASE_TIMEOUT", "A database statement passed its time limit."),
+    "42P01": (503, "DATABASE_SCHEMA_MISMATCH", "Run `buildlens db status`, then `db upgrade`."),
+    "42703": (503, "DATABASE_SCHEMA_MISMATCH", "Run `buildlens db status`, then `db upgrade`."),
+}
+
+
+def _rejects_request(error: ValueError) -> bool:
+    """Whether a listed function itself raised this bare ``ValueError``."""
+    called = frames(error)
+    return type(error) is ValueError and bool(called) and called[-1][:2] in _LEGACY_REJECTIONS
+
+
+def _database_status(error: SQLAlchemyError) -> tuple[int, str, str] | None:
+    """The operational condition behind a database error, or None when it is a defect."""
+    if isinstance(error, PoolTimeoutError):
+        return DATABASE_BUSY
+    if isinstance(error, DBAPIError):
+        state = getattr(error.orig, "sqlstate", None)
+        if state in DATABASE_STATES:
+            return DATABASE_STATES[state]
+        if isinstance(error, (OperationalError, InterfaceError)):
+            return DATABASE_UNAVAILABLE
+    return None
+
+
+def _internal(request: Request, error: Exception) -> JSONResponse:
+    incident = record(error, request.method, route_of(request.scope))
+    return response(500, "INTERNAL_ERROR", "Operation failed unexpectedly.", incident)
+
+
+def _answer(status: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"detail": {"code": code, "message": message}})
+
+
 def register_errors(app: FastAPI) -> None:
     mapping: dict[type[Exception], tuple[int, str, str]] = {
         GenerationNotConfiguredError: (
@@ -206,6 +264,11 @@ def register_errors(app: FastAPI) -> None:
             "Generation provider refused the request.",
         ),
         AskInputError: (422, "ASK_INPUT_INVALID", "Ask question is invalid."),
+        AskSensitiveContentError: (
+            422,
+            "ASK_SENSITIVE_CONTENT",
+            "Question or evidence contains a recognizable credential; nothing was sent.",
+        ),
         AnalysisNotFoundError: (404, "ANALYSIS_NOT_FOUND", "Structural run was not found."),
         AnalysisContentUnavailableError: (
             409,
@@ -269,6 +332,12 @@ def register_errors(app: FastAPI) -> None:
             "EMBEDDING_PREPARATION_REQUIRED",
             "Prepare embeddings for the current snapshot before searching.",
         ),
+        EmbeddingPreparationTimeoutError: (
+            504,
+            "EMBEDDING_PREPARATION_TIMEOUT",
+            "Preparation ran out of time. Finished vectors are kept; run it again to continue.",
+        ),
+        SearchTimeoutError: (504, "SEARCH_TIMEOUT", "The search passed its time limit."),
         EmbeddingNotFoundError: (404, "EMBEDDING_RUN_NOT_FOUND", "Embedding run was not found."),
         EmbeddingInputError: (422, "SEMANTIC_QUERY_INVALID", "Semantic-search input is invalid."),
         EmbeddingLimitError: (
@@ -287,11 +356,6 @@ def register_errors(app: FastAPI) -> None:
             "CONTEXT_UNAVAILABLE",
             "Context construction is unavailable. Inspect GET /api/v1/reranker; acquire the "
             "pinned model with 'buildlens reranking download-model' when learned ranking is used.",
-        ),
-        SQLAlchemyError: (
-            503,
-            "PERSISTENCE_UNAVAILABLE",
-            "Database operation could not be completed.",
         ),
         ArchitectureRequiredError: (
             409,
@@ -400,7 +464,7 @@ def register_errors(app: FastAPI) -> None:
             "OPERATION_UNAVAILABLE",
             "Operation infrastructure is unavailable.",
         ),
-        ValueError: (422, "PREREQUISITE_INVALID", "Operation prerequisites are invalid."),
+        PrerequisiteError: PREREQUISITE_INVALID,
     }
     error: type[Exception]
     for error in (
@@ -443,12 +507,30 @@ def register_errors(app: FastAPI) -> None:
             (value for cls, value in mapping.items() if isinstance(error, cls)),
             (500, "INTERNAL_ERROR", "Operation failed."),
         )
-        return JSONResponse(
-            status_code=status, content={"detail": {"code": code, "message": message}}
-        )
+        return _answer(status, code, message)
 
     for error in mapping:
         app.add_exception_handler(error, handler)
+
+    async def value_handler(request: Request, error: Exception) -> JSONResponse:
+        """A ``ValueError`` nobody declared is a defect, not a statement about the request."""
+        if isinstance(error, ValueError) and _rejects_request(error):
+            return _answer(*PREREQUISITE_INVALID)
+        return _internal(request, error)
+
+    app.add_exception_handler(ValueError, value_handler)
+
+    async def database_handler(request: Request, error: Exception) -> JSONResponse:
+        assert isinstance(error, SQLAlchemyError)
+        known = _database_status(error)
+        if known is None:
+            return _internal(request, error)
+        if known in (DATABASE_UNAVAILABLE, DATABASE_BUSY):
+            return _answer(*known)
+        return response(*known, record(error, request.method, route_of(request.scope)))
+
+    app.add_exception_handler(SQLAlchemyError, database_handler)
+    app.add_middleware(Incidents)
 
     async def validation_handler(request: Request, error: Exception) -> JSONResponse:
         return JSONResponse(

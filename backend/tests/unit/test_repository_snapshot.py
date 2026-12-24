@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from buildlens.application.fingerprinting import SnapshotFingerprinter
-from buildlens.application.snapshots import SnapshotService
+from buildlens.application.snapshots import FileEvidence, SnapshotItem, SnapshotService
 from buildlens.domain.entities import Artifact, Project, ProjectVersion
 from buildlens.infrastructure.discovery.filesystem import LocalRepositoryInspector
 from buildlens.infrastructure.structural.supervisor import SupervisedSourceReader
@@ -53,6 +53,14 @@ class MemorySnapshotStore:
         self.versions.append(version)
         self.saved_artifacts.append(artifacts)
         return version
+
+    def file_evidence(self, snapshot_id: UUID) -> dict[str, FileEvidence]:
+        return {}
+
+    def page(
+        self, project_id: UUID, limit: int, before: tuple[int, UUID] | None
+    ) -> list[SnapshotItem]:
+        return []
 
 
 def test_inspector_is_metadata_only_and_preserves_editor_directories(tmp_path: Path) -> None:

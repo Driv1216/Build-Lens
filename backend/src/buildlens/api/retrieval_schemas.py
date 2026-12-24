@@ -5,6 +5,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from buildlens.api.embedding_schemas import EmbeddingContractResponse, EmbeddingRunResponse
 from buildlens.api.processing_schemas import ProcessingSpanResponse
+from buildlens.domain.embeddings import EmbeddingExecutionMode
+from buildlens.domain.retrieval import LexicalField, RetrievalPolicy
 
 
 class RetrievalFiltersRequest(BaseModel):
@@ -22,6 +24,8 @@ class RetrievalRequest(BaseModel):
     query: str
     top_k: int = Field(default=10, ge=1, le=50)
     filters: RetrievalFiltersRequest | None = None
+    # Omitted: the configured policy. The response always names the policy that ran.
+    policy: RetrievalPolicy | None = None
 
 
 class RetrievalPolicyResponse(BaseModel):
@@ -46,7 +50,7 @@ class ExactMatchResponse(BaseModel):
 class LexicalProvenanceResponse(BaseModel):
     rank: int
     score: float
-    field_scores: dict[Literal["content", "symbol", "path", "metadata"], float]
+    field_scores: dict[LexicalField, float]
 
 
 class SemanticProvenanceResponse(BaseModel):
@@ -58,7 +62,7 @@ class SemanticProvenanceResponse(BaseModel):
     input_hash: str
     contract_digest: str
     window_count: int
-    execution_mode: Literal["generated", "reused"]
+    execution_mode: EmbeddingExecutionMode
     reuse_source_embedding_id: UUID | None
 
 

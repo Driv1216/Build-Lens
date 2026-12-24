@@ -1,0 +1,395 @@
+{
+ "action_ready": {
+  "fingerprint": "3803054d7a67e960ac09a5d3641130b96aea8fbfa4fd02653cc98886310af025",
+  "payload": {
+   "active_task": null,
+   "agent": {
+    "action_generation": null,
+    "action_request": "7e989929-8095-5962-80b9-4fd06c60746b",
+    "decision": {
+     "action": {
+      "batch": {
+       "checkpoint": "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa",
+       "operations": [
+        {
+         "effect": "replace",
+         "expected_blob": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         "old": "1",
+         "path": "src/main.py",
+         "start": 4,
+         "symbol": null,
+         "text": "2"
+        }
+       ]
+      },
+      "kind": "edit_candidate",
+      "task": "source"
+     },
+     "rationale": "v1 edit"
+    },
+    "failures": {
+     "no_progress": 1
+    },
+    "observations": [
+     {
+      "checkpoint": "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa",
+      "kind": "read_candidate",
+      "payload": {
+       "files": [],
+       "outbound_allowed": true
+      }
+     }
+    ],
+    "pending": null,
+    "phase": "action_ready",
+    "steps": 1,
+    "stop_reason": null,
+    "version": "build-agent.v1"
+   },
+   "checkpoint": "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa",
+   "checkpoints": [
+    "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa"
+   ],
+   "diagnostics": [],
+   "execution": null,
+   "generation": 5,
+   "grant": {
+    "baseline": "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa",
+    "budget": {
+     "profile": "small",
+     "vm": {
+      "memory_mib": 2048,
+      "vcpus": 2,
+      "writable_disk_mib": 8192
+     },
+     "work": {
+      "active_seconds": 1200,
+      "diagnostic_jobs": 5,
+      "edit_batches": 6,
+      "graph_pages": 32,
+      "model_admissions": 6,
+      "model_tokens": 40000,
+      "output_bytes": 1048576,
+      "repair_attempts_per_failure": 2,
+      "source_bytes": 16777216,
+      "verification_jobs": 8
+     }
+    },
+    "plan": "05ba310b-1485-4640-9cdc-d9f963065036",
+    "project": "89a3c010-688a-4454-a2d5-227e52d1a14c",
+    "revision": "498933df-d5cd-4e59-ab22-9db351c9a0d1",
+    "revision_digest": "240c31a56f279fa10adf1c9381c664caa1450a46dc412316851a47ad2207b535",
+    "run": "db949d40-f3cd-41cb-bb97-021fcd81e71f",
+    "scope": {
+     "directories": [
+      "src"
+     ],
+     "effects": [
+      "replace"
+     ],
+     "paths": [],
+     "protected": []
+    },
+    "strategy": "chosen"
+   },
+   "pending_request": null,
+   "status": "ready",
+   "tasks": [
+    {
+     "checkpoint": null,
+     "id": "source",
+     "prerequisites": [],
+     "status": "pending"
+    },
+    {
+     "checkpoint": null,
+     "id": "consumer",
+     "prerequisites": [
+      "source"
+     ],
+     "status": "pending"
+    }
+   ],
+   "used": {
+    "active_seconds": 1,
+    "output_bytes": 0,
+    "verification_jobs": 1
+   },
+   "version": "build-run.v1"
+  }
+ },
+ "awaiting_outbound": {
+  "fingerprint": "154e2eaaf52611687b14e1e069ee11546c8bee1dc284be1af74ca7e410d3e049",
+  "payload": {
+   "active_task": null,
+   "agent": {
+    "action_generation": null,
+    "action_request": null,
+    "decision": null,
+    "failures": {},
+    "observations": [
+     {
+      "checkpoint": "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa",
+      "kind": "read_candidate",
+      "payload": {
+       "files": [],
+       "outbound_allowed": true
+      }
+     }
+    ],
+    "pending": {
+     "body": {
+      "x": 1
+     },
+     "checkpoint": "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa",
+     "configuration": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "expires": 1.5,
+     "id": "7e989929-8095-5962-80b9-4fd06c60746b",
+     "model": "scripted",
+     "provider": "local",
+     "request_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "settings": {},
+     "token_reservation": 9
+    },
+    "phase": "awaiting_outbound",
+    "steps": 0,
+    "stop_reason": null,
+    "version": "build-agent.v1"
+   },
+   "checkpoint": "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa",
+   "checkpoints": [
+    "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa"
+   ],
+   "diagnostics": [],
+   "execution": null,
+   "generation": 5,
+   "grant": {
+    "baseline": "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa",
+    "budget": {
+     "profile": "small",
+     "vm": {
+      "memory_mib": 2048,
+      "vcpus": 2,
+      "writable_disk_mib": 8192
+     },
+     "work": {
+      "active_seconds": 1200,
+      "diagnostic_jobs": 5,
+      "edit_batches": 6,
+      "graph_pages": 32,
+      "model_admissions": 6,
+      "model_tokens": 40000,
+      "output_bytes": 1048576,
+      "repair_attempts_per_failure": 2,
+      "source_bytes": 16777216,
+      "verification_jobs": 8
+     }
+    },
+    "plan": "05ba310b-1485-4640-9cdc-d9f963065036",
+    "project": "89a3c010-688a-4454-a2d5-227e52d1a14c",
+    "revision": "498933df-d5cd-4e59-ab22-9db351c9a0d1",
+    "revision_digest": "240c31a56f279fa10adf1c9381c664caa1450a46dc412316851a47ad2207b535",
+    "run": "db949d40-f3cd-41cb-bb97-021fcd81e71f",
+    "scope": {
+     "directories": [
+      "src"
+     ],
+     "effects": [
+      "replace"
+     ],
+     "paths": [],
+     "protected": []
+    },
+    "strategy": "chosen"
+   },
+   "pending_request": null,
+   "status": "ready",
+   "tasks": [
+    {
+     "checkpoint": null,
+     "id": "source",
+     "prerequisites": [],
+     "status": "pending"
+    },
+    {
+     "checkpoint": null,
+     "id": "consumer",
+     "prerequisites": [
+      "source"
+     ],
+     "status": "pending"
+    }
+   ],
+   "used": {
+    "active_seconds": 1,
+    "output_bytes": 0,
+    "verification_jobs": 1
+   },
+   "version": "build-run.v1"
+  }
+ },
+ "grant": {
+  "fingerprint": "3954cae412aada37ef17a1191fe0d6a43c1e17dd7a71f9cf96c88ea826071270",
+  "payload": {
+   "baseline": "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa",
+   "budget": {
+    "profile": "small",
+    "vm": {
+     "memory_mib": 2048,
+     "vcpus": 2,
+     "writable_disk_mib": 8192
+    },
+    "work": {
+     "active_seconds": 1200,
+     "diagnostic_jobs": 5,
+     "edit_batches": 6,
+     "graph_pages": 32,
+     "model_admissions": 6,
+     "model_tokens": 40000,
+     "output_bytes": 1048576,
+     "repair_attempts_per_failure": 2,
+     "source_bytes": 16777216,
+     "verification_jobs": 8
+    }
+   },
+   "plan": "05ba310b-1485-4640-9cdc-d9f963065036",
+   "project": "89a3c010-688a-4454-a2d5-227e52d1a14c",
+   "revision": "498933df-d5cd-4e59-ab22-9db351c9a0d1",
+   "revision_digest": "240c31a56f279fa10adf1c9381c664caa1450a46dc412316851a47ad2207b535",
+   "run": "db949d40-f3cd-41cb-bb97-021fcd81e71f",
+   "scope": {
+    "directories": [
+     "src"
+    ],
+    "effects": [
+     "replace"
+    ],
+    "paths": [],
+    "protected": []
+   },
+   "strategy": "chosen"
+  }
+ },
+ "public_key": "72c02f1ca632671d8762d841111b92adaea0192e2afc1e23320034e9bb1878a4",
+ "session": {
+  "approval_digest": "cdf3be4365cde40aa7759e0e6c090add97bbbf2419c3ce0f8d2be2b8b59e3359",
+  "fingerprint": "996d93bc049216d3a8c4f9467ed4539e0b9c71a15318d1616bc7013f54607225",
+  "payload": {
+   "build_generation": 4,
+   "checks": [
+    {
+     "assertion": "Scripted native oracle result",
+     "evidence_kind": "independent_probe",
+     "id": "fixture-check",
+     "obligation": {
+      "critical": true,
+      "expected": "Change x",
+      "id": "approved-objective",
+      "mandatory": true,
+      "minimum_tier": 2,
+      "origin": "owner_requirement",
+      "property": "Change x",
+      "property_class": "behavior",
+      "setup": "",
+      "source_requirement": null,
+      "target": ""
+     },
+     "oracle": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "parameters": {},
+     "recipe": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "required": true,
+     "selectors": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    }
+   ],
+   "generation": 5,
+   "id": "cd59433f-4403-4532-91ba-9b0e1336b33f",
+   "obligations": [
+    {
+     "critical": true,
+     "expected": "Change x",
+     "id": "approved-objective",
+     "mandatory": true,
+     "minimum_tier": 2,
+     "origin": "owner_requirement",
+     "property": "Change x",
+     "property_class": "behavior",
+     "setup": "",
+     "source_requirement": null,
+     "target": ""
+    }
+   ],
+   "pending_check": null,
+   "pending_execution": null,
+   "project": "89a3c010-688a-4454-a2d5-227e52d1a14c",
+   "receipts": [
+    {
+     "basis": {
+      "assertion_source": "host_oracle",
+      "boundary": "protocol",
+      "candidate_controls_oracle": false,
+      "observation_source": "host",
+      "oracle": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+     },
+     "check": "4056eab289bdc12e9ba7703c1930288f3192e4ba89b65357c3763467f3f7401d",
+     "evidence_kind": "independent_probe",
+     "id": "e44b34e4-28b9-4f39-8447-eff50db58b86",
+     "key_id": "30de38a82ec64df76e0fe7a38a2619292fafa21094c70b9e06a42d0a6063402f",
+     "observations": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "outcome": "satisfied",
+     "scope": {
+      "checkpoint": "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa",
+      "environment": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "input_manifest": "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa",
+      "material_impact_resolved": true,
+      "material_impact_review": null,
+      "project": "89a3c010-688a-4454-a2d5-227e52d1a14c",
+      "run": "db949d40-f3cd-41cb-bb97-021fcd81e71f",
+      "specification": "f39f5da007a351a5a52669f25d1752f3003149b46f66fc2be5c06f8243a9fc0f"
+     },
+     "signature": "af8d3ce32c18a95744b6feeaab898b34211917681c4a409530e23e4bc21a1513809a942bb839f13a872e3e4473aa60e36b35bb1da03aed91a47e5e72cb776308",
+     "termination": "completed",
+     "version": "build-execution.v1"
+    }
+   ],
+   "report": {
+    "obligations": [
+     {
+      "mandatory": true,
+      "obligation": "approved-objective",
+      "outcome": "satisfied",
+      "reason": "supported",
+      "receipts": [
+       "e44b34e4-28b9-4f39-8447-eff50db58b86"
+      ],
+      "required_tier": 3
+     }
+    ],
+    "scope": {
+     "checkpoint": "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa",
+     "environment": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "input_manifest": "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa",
+     "material_impact_resolved": true,
+     "material_impact_review": null,
+     "project": "89a3c010-688a-4454-a2d5-227e52d1a14c",
+     "run": "db949d40-f3cd-41cb-bb97-021fcd81e71f",
+     "specification": "f39f5da007a351a5a52669f25d1752f3003149b46f66fc2be5c06f8243a9fc0f"
+    },
+    "status": "verified",
+    "version": "build-verification.v1"
+   },
+   "run": "db949d40-f3cd-41cb-bb97-021fcd81e71f",
+   "scope": {
+    "checkpoint": "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa",
+    "environment": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "input_manifest": "ec6d5d6ac7a57730864f693d8e21d2be0283a9afa9fc250d3196750e73677baa",
+    "material_impact_resolved": true,
+    "material_impact_review": null,
+    "project": "89a3c010-688a-4454-a2d5-227e52d1a14c",
+    "run": "db949d40-f3cd-41cb-bb97-021fcd81e71f",
+    "specification": "f39f5da007a351a5a52669f25d1752f3003149b46f66fc2be5c06f8243a9fc0f"
+   },
+   "status": "complete"
+  }
+ },
+ "signing_payload": "buildlens/execution-receipt/v1:86baeacf80c5f9530d9133d7dd31a34b1659db9577b5672312882314d5f1686a"
+}

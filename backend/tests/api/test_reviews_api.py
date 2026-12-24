@@ -134,3 +134,33 @@ def test_reviews_disabled_json_only_and_cli_no_yes() -> None:
         res = runner.invoke(cli_app, args)
         assert res.exit_code == 0, res.output
         assert "--yes" not in res.output
+
+
+def test_review_create_exposes_advisory_limits_and_would_block() -> None:
+    from unittest.mock import Mock, patch
+
+    from tests.unit.test_reviews_correctness import CALL, FN, ORIGIN, PROJECT, REQUIRED, service
+
+    store = Mock()
+    store.stored_response.return_value = None
+    store.active_policy.return_value = None
+    store.insert_review.side_effect = lambda run, *args: run
+    store.store_response.side_effect = lambda project, response: response
+    svc = service({"app/a.py": FN, "use.py": CALL}, {"app/a.py": REQUIRED, "use.py": CALL}, store)
+    settings, token = _settings()
+    with (
+        TestClient(create_app(settings)) as client,
+        patch("buildlens.api.reviews_routes._service", return_value=svc),
+    ):
+        csrf = _pair_and_activate(client, token, str(PROJECT))
+        response = client.post(
+            f"/api/v1/projects/{PROJECT}/reviews",
+            headers={"Origin": "http://localhost:5173", "X-Build-Csrf": csrf},
+            json={"origin": ORIGIN.model_dump(mode="json"), "request_id": str(uuid4())},
+        )
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        rec = response.json()["recommendation"]
+        assert rec["enforcement"] == "advisory" and rec["clearance"] == "withheld"
+        assert len(rec["would_block"]) == 1
+        assert "PRECISION_NOT_MEASURED" in rec["limits"]

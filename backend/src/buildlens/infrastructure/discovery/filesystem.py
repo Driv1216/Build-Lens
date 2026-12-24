@@ -22,7 +22,7 @@ from buildlens.domain.repository_snapshot import (
     SnapshotWarning,
 )
 from buildlens.infrastructure.discovery.classification import classify
-from buildlens.infrastructure.discovery.git import git_output
+from buildlens.infrastructure.discovery.git import observe_repository
 from buildlens.infrastructure.discovery.policy import POLICY_VERSION, exclusion_reason
 from buildlens.infrastructure.structural.reader import (
     PosixSecureSourceReader,
@@ -35,45 +35,24 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _git(root: str, arguments: list[str], timeout: int) -> str | None:
-    result = git_output(root, arguments, timeout)
-    return result.strip() if result is not None else None
-
-
 def _git_metadata(root: str, timeout: int) -> tuple[GitMetadata, list[SnapshotWarning]]:
     observed = _now()
-    top = _git(root, ["rev-parse", "--show-toplevel"], timeout)
-    if top is None:
+    value = observe_repository(root, timeout)
+    if value.state == "not_repository" or value.top is None:
         return GitMetadata("not_repository", None, None, None, None, None, observed), []
-    branch = _git(root, ["symbolic-ref", "--short", "HEAD"], timeout)
-    head = _git(root, ["rev-parse", "HEAD"], timeout)
-    dirty_output = _git(
-        root,
-        ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all", "--", "."],
-        timeout,
-    )
-    if dirty_output is None:
-        warning = SnapshotWarning("GIT_UNAVAILABLE", "Git status could not be observed.")
-        metadata = GitMetadata(
-            "unavailable",
-            top,
-            os.path.relpath(root, top) if root != top else "",
-            branch,
-            head,
-            None,
-            observed,
-        )
-        return metadata, [warning]
-    prefix = os.path.relpath(root, top)
-    return GitMetadata(
-        "available",
-        top,
+    prefix = os.path.relpath(root, value.top)
+    metadata = GitMetadata(
+        value.state,
+        value.top,
         "" if prefix == "." else prefix.replace(os.sep, "/"),
-        branch,
-        head,
-        bool(dirty_output),
+        value.branch,
+        value.head,
+        value.dirty,
         observed,
-    ), []
+    )
+    if value.state == "unavailable":
+        return metadata, [SnapshotWarning("GIT_UNAVAILABLE", "Git status could not be observed.")]
+    return metadata, []
 
 
 class LocalRepositoryInspector:

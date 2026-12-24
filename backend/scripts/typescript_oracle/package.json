@@ -1,0 +1,6 @@
+{
+  "name": "buildlens-typescript-oracle",
+  "private": true,
+  "description": "The checker the retained flow evaluation used. Its version never follows the frontend.",
+  "dependencies": { "typescript": "5.7.3" }
+}

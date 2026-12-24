@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from buildlens.domain.build_verification import (
     CheckSpec,
+    Classification,
     EvidenceBasis,
     ExecutionReceipt,
     Observation,
@@ -105,8 +106,10 @@ class HostReceiptKey:
         termination: Literal["completed", "timeout", "cancelled", "resource_limit", "unknown"],
         observations: str,
         basis: EvidenceBasis,
+        classification: Classification | None = None,
     ) -> ExecutionReceipt:
         receipt = ExecutionReceipt(
+            version="build-execution.v2" if classification else "build-execution.v1",
             id=uuid4(),
             scope=scope,
             check=check.fingerprint,
@@ -115,6 +118,7 @@ class HostReceiptKey:
             termination=termination,
             observations=observations,
             basis=basis,
+            classification=classification,
             key_id=self.key_id,
             signature="pending",
         )

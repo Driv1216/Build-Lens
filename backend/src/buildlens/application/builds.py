@@ -3,24 +3,26 @@
 from collections.abc import Callable
 from math import ceil
 from time import monotonic
-from typing import Protocol
+from typing import Protocol, cast
 from uuid import UUID
+
+from pydantic import JsonValue
 
 from buildlens.application.tools import ToolError, Work
 from buildlens.application.tracing import traced
 from buildlens.domain.build_budget import BudgetExtension, BuildBudget, authorize_extension
-from buildlens.domain.build_run import BuildGrant, BuildRun, TaskProgress
+from buildlens.domain.build_run import Application, BuildGrant, BuildRun, NoChange, TaskProgress
 from buildlens.domain.build_workspace import (
+    AnyEditBatch,
     Checkpoint,
     CheckpointIndex,
-    EditBatch,
     EditRejected,
     File,
     SymbolResolver,
     apply_batch,
 )
 from buildlens.domain.planning import Revision
-from buildlens.domain.source import digest
+from buildlens.domain.source import ContentRejectedError, digest
 
 
 class Builds(Protocol):
@@ -92,8 +94,16 @@ class BuildService:
 
     @traced("builds.approve")
     def approve(
-        self, project: UUID, run: UUID, generation: int, request: UUID, confirmation: str
+        self,
+        project: UUID,
+        run: UUID,
+        generation: int,
+        request: UUID,
+        confirmation: str,
+        *,
+        terminal: bool = True,
     ) -> BuildRun:
+        """``terminal`` is false for a paired browser, which cannot lift default protection."""
         command = digest(["approve", generation, confirmation])
         replay = self.store.replay(project, run, request, command)
         if replay is not None:
@@ -101,6 +111,8 @@ class BuildService:
         state = self._state(project, run, generation)
         if state.status != "approval_required" or state.grant.fingerprint != confirmation:
             raise ToolError("BUILD_APPROVAL_PRECONDITION_FAILED", "conflict")
+        if state.grant.scope.unprotected and not terminal:
+            raise ToolError("BUILD_PROTECTED_PATHS_REQUIRE_TERMINAL", "denied")
         self.store.approved_revision(state.grant)
         return self.store.compare_swap(
             state, state.changed(status="ready"), request, "approved", command
@@ -158,8 +170,11 @@ class BuildService:
             payload={
                 "verification": verification,
                 "failure_digest": digest(failure),
+                "failures": cast(JsonValue, failure.get("failures", [])),
+                "excerpts": cast(JsonValue, failure.get("excerpts", [])),
                 "outbound_allowed": True,
             },
+            outcome="verification failed",
         )
         agent = AgentState(observations=(observation,))
         tasks = tuple(
@@ -183,7 +198,7 @@ class BuildService:
         generation: int,
         request: UUID,
         task: str,
-        batch: EditBatch,
+        batch: AnyEditBatch,
         work: Work,
         resolve_symbol: SymbolResolver | None = None,
     ) -> BuildRun:
@@ -229,7 +244,7 @@ class BuildService:
             if candidate.fingerprint == original.fingerprint:
                 raise EditRejected("EDIT_NO_PROGRESS")
             checkpoints.retain(candidate, work)
-        except (ValueError, ToolError, OSError):
+        except (ValueError, ToolError, OSError, ContentRejectedError):
             settled = dict(reserved.used)
             settled["active_seconds"] = prior_active + min(allowance, ceil(monotonic() - started))
             failed = reserved.changed(
@@ -258,19 +273,34 @@ class BuildService:
 
     @traced("builds.complete_task")
     def complete_task(
-        self, project: UUID, run: UUID, generation: int, request: UUID, task: str
+        self,
+        project: UUID,
+        run: UUID,
+        generation: int,
+        request: UUID,
+        task: str,
+        no_change: NoChange | None = None,
     ) -> BuildRun:
-        command = digest(["complete_task", generation, task])
+        """Mark one task implemented. ``no_change`` records why it needed no edit instead."""
+        command = digest(
+            ["complete_task", generation, task]
+            if no_change is None
+            else ["complete_task", generation, task, no_change.model_dump(mode="json")]
+        )
         replay = self.store.replay(project, run, request, command)
         if replay is not None:
             return replay
         state = self._state(project, run, generation)
         selected = next((item for item in state.tasks if item.id == task), None)
-        if state.status != "ready" or selected is None or selected.status != "implementing":
+        expected = "implementing" if no_change is None else "pending"
+        if state.status != "ready" or selected is None or selected.status != expected:
             raise ToolError("BUILD_TASK_NOT_IMPLEMENTED", "conflict")
+        update: dict[str, object] = {"status": "implemented"}
+        if no_change is not None:
+            self._admit_no_change(state, selected, no_change)
+            update |= {"no_change": no_change, "checkpoint": state.checkpoint}
         tasks = tuple(
-            item.model_copy(update={"status": "implemented"}) if item.id == task else item
-            for item in state.tasks
+            item.model_copy(update=update) if item.id == task else item for item in state.tasks
         )
         status = (
             "ready_for_verification"
@@ -281,12 +311,42 @@ class BuildService:
             state, state.changed(tasks=tasks, status=status), request, "task_implemented", command
         )
 
+    def _admit_no_change(self, state: BuildRun, task: TaskProgress, claim: NoChange) -> None:
+        completed = {item.id for item in state.tasks if item.status == "implemented"}
+        if not set(task.prerequisites) <= completed:
+            raise ToolError("BUILD_TASK_NOT_READY", "conflict")
+        index = self.checkpoints(state.grant.run).index(state.checkpoint, Work(monotonic() + 10))
+        known = set(index.files)
+        if state.agent is not None:
+            known |= {item.fingerprint for item in state.agent.observations}
+        if not set(claim.evidence) <= known:
+            raise ToolError("BUILD_NO_CHANGE_EVIDENCE_UNKNOWN", "invalid")
+
+    def mark_applied(
+        self, project: UUID, run: UUID, request: UUID, application: Application
+    ) -> BuildRun:
+        """End the run after its checkout change settled. Safe to repeat."""
+        state = self.store.get(project, run)
+        if state.status == "applied" and state.application == application:
+            return state
+        if state.status != "ready_for_verification" or state.checkpoint != application.checkpoint:
+            raise ToolError("BUILD_APPLICATION_STATE_CHANGED", "conflict")
+        return self.store.compare_swap(
+            state,
+            state.changed(status="applied", application=application),
+            request,
+            "applied",
+            digest(["applied", application.model_dump(mode="json")]),
+        )
+
     def cancel(self, project: UUID, run: UUID, generation: int, request: UUID) -> BuildRun:
         command = digest(["cancel", generation])
         replay = self.store.replay(project, run, request, command)
         if replay is not None:
             return replay
         state = self._state(project, run, generation)
+        if state.status == "applied":
+            raise ToolError("BUILD_ALREADY_APPLIED", "conflict")
         from buildlens.domain.runtime_exploration import ServiceJob
 
         if (
@@ -355,6 +415,19 @@ class BuildService:
         state = self._state(project, run, generation)
         if state.status != "ready_for_verification":
             raise ToolError("BUILD_IMPLEMENTATION_INCOMPLETE", "conflict")
+        return self.store.compare_swap(
+            state,
+            self.verification_reservation(state, allowance, jobs, output_bytes),
+            request,
+            "verification_reserved",
+            command,
+        )
+
+    @staticmethod
+    def verification_reservation(
+        state: BuildRun, allowance: int, jobs: int, output_bytes: int
+    ) -> BuildRun:
+        """The charged successor state, or a refusal. Publishing it is the caller's step."""
         used = dict(state.used)
         used["verification_jobs"] = used.get("verification_jobs", 0) + jobs
         used["output_bytes"] = used.get("output_bytes", 0) + output_bytes
@@ -368,9 +441,7 @@ class BuildService:
             or used["active_seconds"] > state.grant.budget.work.active_seconds
         ):
             raise ToolError("BUILD_VERIFICATION_BUDGET_EXHAUSTED", "denied")
-        return self.store.compare_swap(
-            state, state.changed(used=used), request, "verification_reserved", command
-        )
+        return state.changed(used=used)
 
     def settle_verification(
         self,
@@ -440,7 +511,7 @@ class BuildService:
         if replay is not None:
             return replay
         state = self._state(project, run, generation)
-        if state.status != "cancelled" or state.fingerprint != confirmation:
+        if state.status not in {"cancelled", "applied"} or state.fingerprint != confirmation:
             raise ToolError("BUILD_COLLECTION_PRECONDITION_FAILED", "conflict")
         # Every published checkpoint is retained, including all rollback history
         # and trees referenced by execution/verification evidence. Only abandoned

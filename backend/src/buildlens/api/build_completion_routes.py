@@ -1,10 +1,11 @@
 """Owner-only verification, acceptance and direct application controls."""
 
 from pathlib import Path
-from typing import Any, cast
-from uuid import UUID, uuid4
+from time import monotonic
+from typing import Annotated, Any, Literal, cast
+from uuid import UUID, uuid4, uuid5
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from pydantic import Field
 from sqlalchemy import select
 
@@ -17,14 +18,15 @@ from buildlens.api.build_routes import (
     work_for,
 )
 from buildlens.api.planning_routes import _body
+from buildlens.application.build_acceptance import acceptance
 from buildlens.application.build_obligations import compile_obligations
 from buildlens.application.build_verification import VerificationEngine
 from buildlens.application.builds import BuildService
-from buildlens.application.tools import ToolError
-from buildlens.domain.build_run import BuildRun
-from buildlens.domain.build_verification import assess
+from buildlens.application.tools import ToolError, Work
+from buildlens.domain.build_run import Application, BuildRun
 from buildlens.domain.build_verification_session import VerificationSession
 from buildlens.domain.build_workspace import Checkpoint
+from buildlens.domain.repository_policy import RepositoryPolicy
 from buildlens.domain.source import digest
 from buildlens.domain.tools import Contract
 from buildlens.infrastructure.build_checkout import CheckoutApplication
@@ -43,15 +45,34 @@ class PrepareVerification(Contract):
     reviewed_changed_paths: tuple[str, ...] = Field(default=(), max_length=5000)
     impact_review: str = Field(default="", max_length=4000)
     material_impact_resolved: bool = False
+    policy: RepositoryPolicy | None = None
 
 
-class ApplyRequest(Approval):
+class Acceptance(Contract):
+    """What the owner answers before application: failing receipts by id, and partial evidence."""
+
+    explanations: dict[UUID, Annotated[str, Field(max_length=1000)]] = Field(
+        default_factory=dict, max_length=64
+    )
+    accept_partially_verified: bool = False
+
+
+class ApplyRequest(Approval, Acceptance):
     verification: UUID
     quiescent: bool
 
 
 class ApplicationRecovery(Contract):
     confirmation: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class RecoveryPreview(Contract):
+    action: Literal["complete", "restore"]
+
+
+class RecoveryRequest(ApplicationRecovery, RecoveryPreview):
+    request: UUID
+    quiescent: bool
 
 
 def engine(
@@ -102,6 +123,7 @@ async def prepare(request: Request, project: UUID, run: UUID) -> dict[str, Any]:
             cast(NativeVerification, verification.runner).vm.environment,
             checks,
             digest(payload.model_dump(mode="json")) if reviewed else None,
+            policy=payload.policy,
         )
         return {
             "state": state.model_dump(mode="json"),
@@ -111,6 +133,21 @@ async def prepare(request: Request, project: UUID, run: UUID) -> dict[str, Any]:
         }
 
     return cast(dict[str, Any], await operation(perform))
+
+
+@router.get("/verifications")
+async def list_verifications(
+    request: Request,
+    project: UUID,
+    run: UUID,
+    cursor: str | None = Query(default=None, max_length=400),
+    limit: int = Query(default=20, ge=1, le=50),
+) -> dict[str, object]:
+    """Verification sessions of one Build, newest first, including failed and abandoned ones."""
+    service(request)
+    store = SqlAlchemyVerifications(request.app.state.session_factory)
+    page = await operation(lambda: store.page(project, run, cursor, limit))
+    return {"items": page.items, "cursor": page.cursor}
 
 
 @router.get("/verification/{session}")
@@ -149,7 +186,12 @@ async def advance(request: Request, project: UUID, run: UUID, session: UUID) -> 
     payload = await _body(request, Transition)
     return await operation(
         lambda: engine(request, builds).advance(
-            project, run, session, payload.generation, payload.request, work_for(request)
+            project,
+            run,
+            session,
+            payload.generation,
+            payload.request,
+            Work(monotonic() + request.app.state.settings.build_verification_timeout_seconds),
         )
     )
 
@@ -195,34 +237,113 @@ def checkout(request: Request, project: UUID) -> CheckoutApplication:
 
 
 def application_preview(
-    request: Request, builds: BuildService, project: UUID, run: UUID, session: UUID
-) -> tuple[BuildRun, Checkpoint, CheckoutApplication, dict[str, Any]]:
+    request: Request,
+    builds: BuildService,
+    project: UUID,
+    run: UUID,
+    session: UUID,
+    answers: Acceptance,
+) -> tuple[BuildRun, Checkpoint, CheckoutApplication, dict[str, Any], list[dict[str, Any]]]:
     state = builds.store.get(project, run)
     builds.store.approved_revision(state.grant)
     verification = engine(request, builds)
-    evidence = verification.store.get(project, run, session)
-    report = assess(
-        evidence.scope,
-        evidence.obligations,
-        evidence.checks,
-        evidence.receipts,
-        verification.authenticate,
+    journal = SqlAlchemyVerifications(request.app.state.session_factory)
+    evidence = journal.get(project, run, session)
+    basis, blockers = acceptance(
+        verification,
+        evidence,
+        journal.sessions_for(project, run),
+        answers.explanations,
+        answers.accept_partially_verified,
     )
-    if report != evidence.report or report.status != "verified":
-        raise ToolError("APPLICATION_EVIDENCE_NOT_VERIFIED", "denied")
     work = work_for(request)
     baseline = builds.checkpoints(run).open(state.grant.baseline, work)
     candidate = builds.checkpoints(run).open(state.checkpoint, work)
     application = checkout(request, project)
-    return state, candidate, application, application.preview(state, baseline, candidate, evidence)
+    preview = application.preview(state, baseline, candidate, evidence, basis)
+    return state, candidate, application, preview, blockers
+
+
+async def previewed(
+    request: Request, project: UUID, run: UUID, session: UUID, answers: Acceptance
+) -> dict[str, Any]:
+    builds = service(request)
+
+    def perform() -> dict[str, Any]:
+        *_, preview, blockers = application_preview(request, builds, project, run, session, answers)
+        # A blocked proposal is shown, but there is nothing the owner could confirm yet.
+        confirmation = None if blockers else preview["confirmation"]
+        return {**preview, "confirmation": confirmation, "blockers": blockers}
+
+    return await operation(perform)
 
 
 @router.get("/application/preview/{session}")
 async def preview_application(
     request: Request, project: UUID, run: UUID, session: UUID
 ) -> dict[str, Any]:
-    builds = service(request)
-    return await operation(lambda: application_preview(request, builds, project, run, session)[3])
+    return await previewed(request, project, run, session, Acceptance())
+
+
+@router.post("/application/preview/{session}")
+async def preview_accepted_application(
+    request: Request, project: UUID, run: UUID, session: UUID
+) -> dict[str, Any]:
+    return await previewed(request, project, run, session, await _body(request, Acceptance))
+
+
+def scoped(application: CheckoutApplication, project: UUID, run: UUID, execution: UUID) -> Any:
+    try:
+        journal = application.inspect(execution)
+    except FileNotFoundError:
+        raise ToolError("APPLICATION_NOT_FOUND") from None
+    if (
+        journal["proposal"]["project"] != str(project)
+        or journal["proposal"]["run"] != str(run)
+        or not journal["proposal"]["contract"].startswith("checkout-acceptance.")
+    ):
+        raise ToolError("APPLICATION_SCOPE_CHANGED", "denied")
+    return journal
+
+
+def settle(
+    request: Request, builds: BuildService, execution: UUID, journal: dict[str, Any]
+) -> dict[str, Any]:
+    """Close the run once its checkout change is established. The checkout is never undone here."""
+    proposal = journal["proposal"]
+    project, run = UUID(proposal["project"]), UUID(proposal["run"])
+    status, code = builds.store.get(project, run).status, None
+    if journal["status"] == "applied_under_quiescence":
+        try:
+            session = proposal.get("session")
+            if session is None:
+                # A v1 journal names the exact session state but not its id.
+                store = SqlAlchemyVerifications(request.app.state.session_factory)
+                session = next(
+                    (
+                        str(item.id)
+                        for item in store.sessions_for(project, run)
+                        if item.fingerprint == proposal["verification"]
+                    ),
+                    None,
+                )
+            if session is None:
+                raise ToolError("APPLICATION_VERIFICATION_NOT_FOUND")
+            status = builds.mark_applied(
+                project,
+                run,
+                uuid5(execution, "applied"),
+                Application(
+                    execution=execution,
+                    verification=UUID(session),
+                    checkpoint=proposal["checkpoint"],
+                    proposal=journal["confirmation"],
+                    status=journal["status"],
+                ),
+            ).status
+        except ToolError as error:
+            code = error.code
+    return {**journal, "build": {"status": status, **({"code": code} if code else {})}}
 
 
 @router.post("/application")
@@ -243,10 +364,12 @@ async def apply(request: Request, project: UUID, run: UUID) -> dict[str, Any]:
                 or retained["confirmation"] != payload.confirmation
             ):
                 raise ToolError("APPLICATION_IDEMPOTENCY_CONFLICT", "conflict")
-            return retained
-        state, candidate, application, preview = application_preview(
-            request, builds, project, run, payload.verification
+            return settle(request, builds, payload.request, retained)
+        state, candidate, application, preview, blockers = application_preview(
+            request, builds, project, run, payload.verification, payload
         )
+        if blockers:
+            raise ToolError(blockers[0]["code"], "denied")
         if state.generation != payload.generation:
             raise ToolError("APPLICATION_BUILD_CHANGED", "conflict")
 
@@ -254,12 +377,12 @@ async def apply(request: Request, project: UUID, run: UUID) -> dict[str, Any]:
             builds.store.approved_revision(state.grant)
             return bool(builds.store.get(project, run) == state)
 
-        result: dict[str, Any] = application.apply(
+        result = application.apply(
             payload.request, preview, candidate, payload.confirmation, payload.quiescent, current
         )
-        return result
+        return settle(request, builds, payload.request, result)
 
-    return cast(dict[str, Any], await operation(perform))
+    return await operation(perform)
 
 
 @router.get("/application/{execution}")
@@ -269,28 +392,31 @@ async def get_application(
     service(request)
 
     def perform() -> dict[str, Any]:
-        journal = checkout(request, project).inspect(execution)
-        if journal["proposal"]["project"] != str(project) or journal["proposal"]["run"] != str(run):
-            raise ToolError("APPLICATION_SCOPE_CHANGED", "denied")
+        journal = scoped(checkout(request, project), project, run, execution)
         return {"state": journal, "recovery_confirmation": digest(journal)}
 
-    return cast(dict[str, Any], await operation(perform))
+    return await operation(perform)
+
+
+def _applied_by(state: BuildRun, execution: UUID) -> bool:
+    return state.application is not None and state.application.execution == execution
 
 
 @router.post("/application/{execution}/recover")
 async def recover_application(
     request: Request, project: UUID, run: UUID, execution: UUID
 ) -> dict[str, Any]:
+    """Establish what an interrupted application left behind. Changes no checkout file."""
     builds = service(request)
     payload = await _body(request, ApplicationRecovery)
 
     def perform() -> dict[str, Any]:
         application = checkout(request, project)
-        journal = application.inspect(execution)
-        if journal["proposal"]["project"] != str(project) or journal["proposal"]["run"] != str(run):
-            raise ToolError("APPLICATION_SCOPE_CHANGED", "denied")
+        journal = scoped(application, project, run, execution)
         state = builds.store.get(project, run)
-        return application.recover(
+        if _applied_by(state, execution):
+            return settle(request, builds, execution, journal)
+        result = application.recover(
             execution,
             payload.confirmation,
             lambda: (
@@ -299,5 +425,71 @@ async def recover_application(
                 and state.checkpoint == journal["proposal"]["checkpoint"]
             ),
         )
+        return settle(request, builds, execution, result)
 
-    return cast(dict[str, Any], await operation(perform))
+    return await operation(perform)
+
+
+def recovery_basis(
+    request: Request, builds: BuildService, project: UUID, run: UUID, execution: UUID
+) -> tuple[CheckoutApplication, dict[str, Any], BuildRun, Checkpoint]:
+    application = checkout(request, project)
+    journal = scoped(application, project, run, execution)
+    state = builds.store.get(project, run)
+    if _applied_by(state, execution):
+        raise ToolError("APPLICATION_RECOVERY_NOT_REQUIRED", "conflict")
+    candidate = builds.checkpoints(run).open(journal["proposal"]["checkpoint"], work_for(request))
+    return application, journal, state, candidate
+
+
+@router.post("/application/{execution}/recovery/preview")
+async def preview_recovery(
+    request: Request, project: UUID, run: UUID, execution: UUID
+) -> dict[str, Any]:
+    """Show how to finish or undo a partial application from what the checkout holds now."""
+    builds = service(request)
+    payload = await _body(request, RecoveryPreview)
+
+    def perform() -> dict[str, Any]:
+        application, _, _, candidate = recovery_basis(request, builds, project, run, execution)
+        return application.recovery_preview(execution, payload.action, candidate)
+
+    return await operation(perform)
+
+
+@router.post("/application/{execution}/recovery")
+async def run_recovery(
+    request: Request, project: UUID, run: UUID, execution: UUID
+) -> dict[str, Any]:
+    builds = service(request)
+    payload = await _body(request, RecoveryRequest)
+
+    def perform() -> dict[str, Any]:
+        retained = scoped(checkout(request, project), project, run, execution)
+        if any(
+            item["execution"] == str(payload.request) for item in retained.get("recoveries", [])
+        ):
+            return settle(request, builds, execution, retained)
+        application, journal, state, candidate = recovery_basis(
+            request, builds, project, run, execution
+        )
+
+        def current() -> bool:
+            if payload.action == "restore":
+                # Undoing a partial change needs no live grant, so a cancelled run can be undone.
+                return True
+            builds.store.approved_revision(state.grant)
+            return bool(
+                builds.store.get(project, run) == state
+                and state.status == "ready_for_verification"
+                and state.generation == journal["proposal"]["generation"]
+                and state.checkpoint == journal["proposal"]["checkpoint"]
+            )
+
+        preview = application.recovery_preview(execution, payload.action, candidate)
+        result = application.recover_partial(
+            payload.request, preview, candidate, payload.confirmation, payload.quiescent, current
+        )
+        return settle(request, builds, execution, result)
+
+    return await operation(perform)

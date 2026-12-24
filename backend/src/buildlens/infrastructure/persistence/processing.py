@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from collections.abc import Sequence
 from dataclasses import replace
+from threading import Lock
 from typing import Any, cast
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
-from sqlalchemy import func, select
+from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session, defer, sessionmaker
 
 from buildlens.application.processing import ProcessingConflictError as ProcessingConflictError
-from buildlens.application.processing import dependency_fingerprint
+from buildlens.application.processing import (
+    dependencies_match,
+    dependency_contract_digest,
+    dependency_fingerprint,
+)
 from buildlens.domain.entities import Artifact, Project, ProjectVersion
 from buildlens.domain.processing import (
     ArtifactProcessing,
@@ -30,6 +36,8 @@ from buildlens.domain.structural import (
     StructuralAnalysis,
     Symbol,
 )
+from buildlens.infrastructure.persistence.bulk import bulk_insert
+from buildlens.infrastructure.persistence.lexical import write_documents
 from buildlens.infrastructure.persistence.models import (
     ArtifactAnalysisRecord,
     ArtifactExtractionRecord,
@@ -203,6 +211,103 @@ def structural_artifacts_in_session(
     }
 
 
+def _artifact_row(run: ProcessingRun, value: ArtifactProcessing) -> dict[str, Any]:
+    return {
+        "id": value.id,
+        "processing_run_id": run.id,
+        "project_version_id": run.project_version_id,
+        "artifact_id": value.artifact_id,
+        "locator": value.locator,
+        "outcome": value.outcome,
+        "processor_contract": _contract(value.processor_contract),
+        "input_fingerprint": value.input_fingerprint,
+        "encoding": value.encoding,
+        "diagnostics": [_diag(item) for item in value.diagnostics],
+        "execution_mode": value.execution_mode,
+        "reuse_source_artifact_processing_id": value.reuse_source_artifact_processing_id,
+        "structural_artifact_analysis_id": value.structural_artifact_analysis_id,
+        "result_digest": value.result_digest,
+        "dependency_fingerprint": value.dependency_fingerprint,
+        "fingerprint_scheme": value.fingerprint_scheme,
+    }
+
+
+def _chunk_row(owner: ArtifactProcessing, chunk: Chunk) -> dict[str, Any]:
+    return {
+        "structural_artifact_analysis_id": owner.structural_artifact_analysis_id,
+        "id": chunk.id,
+        "artifact_processing_id": owner.id,
+        "stable_key": chunk.stable_key,
+        "ordinal": chunk.ordinal,
+        "unit_anchor": chunk.unit_anchor,
+        "part_index": chunk.part_index,
+        "kind": chunk.kind,
+        "content": chunk.content,
+        "content_hash": chunk.content_hash,
+        "start_offset": chunk.span.start_offset,
+        "end_offset": chunk.span.end_offset,
+        "start_line": chunk.span.start_line,
+        "end_line": chunk.span.end_line,
+        "start_column": chunk.span.start_column,
+        "end_column": chunk.span.end_column,
+        "symbol_id": chunk.symbol_id,
+        "symbol_identity_id": chunk.symbol_identity_id,
+        "heading_path": list(chunk.heading_path) or None,
+        "json_path": chunk.json_path,
+    }
+
+
+_MEMO_LIMIT = 128
+_memo_lock = Lock()
+_memos: WeakKeyDictionary[Engine, OrderedDict[tuple[UUID, UUID, str], bool]] = WeakKeyDictionary()
+
+
+def dependencies_current(session: Session, run_id: UUID, analysis_id: UUID | None) -> bool:
+    """Whether ``analysis_id`` still carries every declaration ``run_id`` was cut from.
+
+    The answer is remembered per process. Both inputs are published rows that no code path
+    rewrites, so it can only change with the pair of identifiers or with a declaration contract,
+    and all three are the key. Pointers, quarantine and supersession are not covered: callers
+    read those live. Rows edited in place by hand are noticed only by a new process.
+
+    The first answer reads every symbol of the analysis. That is integrity work on control data,
+    not evidence handed to a caller, so it is not charged to a metered invocation's evidence
+    rows; the invocation's statement timeout, deadline and cancellation still apply.
+    """
+    from buildlens.application.tools import active_work
+
+    dependencies_of = select(
+        ArtifactProcessingRecord.artifact_id, ArtifactProcessingRecord.dependency_fingerprint
+    ).where(
+        ArtifactProcessingRecord.processing_run_id == run_id,
+        ArtifactProcessingRecord.dependency_fingerprint.is_not(None),
+    )
+    if analysis_id is None:
+        return session.execute(dependencies_of.limit(1)).first() is None
+    key = (run_id, analysis_id, dependency_contract_digest())
+    with _memo_lock:
+        memo = _memos.setdefault(session.get_bind().engine, OrderedDict())
+        if key in memo:
+            memo.move_to_end(key)
+            return memo[key]
+    work = active_work.get()
+    token = active_work.set(None)
+    try:
+        current = dependencies_match(
+            [(artifact, cast(str, value)) for artifact, value in session.execute(dependencies_of)],
+            structural_artifacts_in_session(session, analysis_id),
+        )
+    finally:
+        active_work.reset(token)
+    if work is not None:
+        work.remaining()
+    with _memo_lock:
+        memo[key] = current
+        if len(memo) > _MEMO_LIMIT:
+            memo.popitem(last=False)
+    return current
+
+
 class SqlAlchemyProcessingStore:
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self._session_factory = session_factory
@@ -285,20 +390,15 @@ class SqlAlchemyProcessingStore:
             ).all()
             return [self._run(session, x) for x in records], total
 
-    def dependencies(self, run_id: UUID) -> list[tuple[UUID, str]]:
+    def dependencies_current(self, project_id: UUID, snapshot_id: UUID, run_id: UUID) -> bool:
         with self._session_factory() as session:
-            return [
-                (artifact, fingerprint)
-                for artifact, fingerprint in session.execute(
-                    select(
-                        ArtifactProcessingRecord.artifact_id,
-                        ArtifactProcessingRecord.dependency_fingerprint,
-                    ).where(
-                        ArtifactProcessingRecord.processing_run_id == run_id,
-                        ArtifactProcessingRecord.dependency_fingerprint.is_not(None),
-                    )
-                ).all()
-            ]
+            analysis_id = session.scalar(
+                select(ProjectVersionRecord.active_analysis_id).where(
+                    ProjectVersionRecord.id == snapshot_id,
+                    ProjectVersionRecord.project_id == project_id,
+                )
+            )
+            return dependencies_current(session, run_id, analysis_id)
 
     def reusable(
         self, project_id: UUID, snapshot: ProjectVersion
@@ -437,54 +537,22 @@ class SqlAlchemyProcessingStore:
             )
             session.add(persisted)
             session.flush()
-            for value in run.artifact_processings:
-                session.add(
-                    ArtifactProcessingRecord(
-                        id=value.id,
-                        processing_run_id=run.id,
-                        project_version_id=snapshot_id,
-                        artifact_id=value.artifact_id,
-                        locator=value.locator,
-                        outcome=value.outcome,
-                        processor_contract=_contract(value.processor_contract),
-                        input_fingerprint=value.input_fingerprint,
-                        encoding=value.encoding,
-                        diagnostics=[_diag(x) for x in value.diagnostics],
-                        execution_mode=value.execution_mode,
-                        reuse_source_artifact_processing_id=value.reuse_source_artifact_processing_id,
-                        structural_artifact_analysis_id=value.structural_artifact_analysis_id,
-                        result_digest=value.result_digest,
-                        dependency_fingerprint=value.dependency_fingerprint,
-                        fingerprint_scheme=value.fingerprint_scheme,
-                    )
-                )
-                session.flush()
-                for chunk in value.chunks:
-                    session.add(
-                        ChunkRecord(
-                            structural_artifact_analysis_id=value.structural_artifact_analysis_id,
-                            id=chunk.id,
-                            artifact_processing_id=value.id,
-                            stable_key=chunk.stable_key,
-                            ordinal=chunk.ordinal,
-                            unit_anchor=chunk.unit_anchor,
-                            part_index=chunk.part_index,
-                            kind=chunk.kind,
-                            content=chunk.content,
-                            content_hash=chunk.content_hash,
-                            start_offset=chunk.span.start_offset,
-                            end_offset=chunk.span.end_offset,
-                            start_line=chunk.span.start_line,
-                            end_line=chunk.span.end_line,
-                            start_column=chunk.span.start_column,
-                            end_column=chunk.span.end_column,
-                            symbol_id=chunk.symbol_id,
-                            symbol_identity_id=chunk.symbol_identity_id,
-                            heading_path=list(chunk.heading_path) or None,
-                            json_path=chunk.json_path,
-                        )
-                    )
+            bulk_insert(
+                session,
+                ArtifactProcessingRecord,
+                (_artifact_row(run, value) for value in run.artifact_processings),
+            )
+            bulk_insert(
+                session,
+                ChunkRecord,
+                (
+                    _chunk_row(value, chunk)
+                    for value in run.artifact_processings
+                    for chunk in value.chunks
+                ),
+            )
             if activate and not superseded:
+                write_documents(session, run.id, version.active_processing_run_id)
                 version.active_processing_run_id = run.id
             session.flush()
             return replace(run, revision=latest + 1, superseded=superseded)

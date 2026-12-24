@@ -16,6 +16,7 @@ from buildlens.application.outbound_gate import (
     ProviderCallError,
     ProviderResult,
 )
+from buildlens.application.routing import MeasuredResult
 from buildlens.application.tracing import metered, traced
 from buildlens.domain.semantic_generation import SCHEMA_VERSION, ProviderConfig
 from buildlens.infrastructure.generation.semantic_common import (
@@ -133,7 +134,9 @@ class OpenAISemanticGenerator:
         )
         usage = getattr(result, "usage", None)
         metered("openai", result, usage)
-        return ProviderResult(
+        incoming = getattr(usage, "input_tokens", None) if usage else None
+        outgoing = getattr(usage, "output_tokens", None) if usage else None
+        return MeasuredResult(
             getattr(result, "output_text", "") or "",
             "refused"
             if refused
@@ -141,8 +144,16 @@ class OpenAISemanticGenerator:
             if getattr(result, "status", None) == "completed"
             else "incomplete",
             getattr(result, "model", None),
-            getattr(usage, "input_tokens", None) if usage else None,
-            getattr(usage, "output_tokens", None) if usage else None,
+            incoming,
+            outgoing,
+            finish_reason=getattr(result, "status", None),
+            cached_tokens=getattr(
+                getattr(usage, "input_tokens_details", None), "cached_tokens", None
+            ),
+            reasoning_tokens=getattr(
+                getattr(usage, "output_tokens_details", None), "reasoning_tokens", None
+            ),
+            billed_output_tokens=outgoing,
         )
 
     @staticmethod

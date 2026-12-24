@@ -45,6 +45,13 @@ class StructuralAnalysisResponse(BaseModel):
     producer_contract: dict[str, str] | None = None
     reuse_count: int = 0
     reparse_count: int = 0
+    coverage: dict[str, object] | None = Field(
+        None,
+        description=(
+            "What this run did not analyse, and whether it was withheld from activation. "
+            "Null for runs stored before coverage was recorded."
+        ),
+    )
     observation_note: str = (
         "Verified artifacts are tied to the named snapshot's bytes; unverified evidence is not "
         "authoritative."

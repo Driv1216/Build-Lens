@@ -18,25 +18,31 @@ from typing import Any, Literal
 from uuid import UUID
 
 from buildlens.domain.flow_evidence import flow_evidence_contract
+from buildlens.domain.semantic import RESOLUTION_VERSION
 from buildlens.domain.source import digest
 
-FLOW_MODEL_VERSION = "flow-model.v2"  # v2: entry points and scope identities (Milestone C)
+# v2: entry points and scope identities (Milestone C). v3: rendering, value, type, decorator,
+# inheritance and property-read relations; declared receiver types; router dependencies.
+FLOW_MODEL_VERSION = "flow-model.v3"
+# Runs whose stored graph this version can still check: the digest rule is the same, under the
+# run's own label.
+FLOW_MODELS_READABLE = frozenset({"flow-model.v2", FLOW_MODEL_VERSION})
 FLOW_INTEGRITY_VERSION = "flow-integrity.v1"
 RULES = {
-    "py_resolution": "py-call-resolution.v1",
-    "ts_resolution": "ts-call-resolution.v1",
+    "py_resolution": "py-call-resolution.v2",
+    "ts_resolution": "ts-call-resolution.v2",
     "py_construction": "py-construction.v1",
-    "ts_construction": "ts-construction.v1",
-    "py_async": "py-async-semantics.v2",
+    "ts_construction": "ts-construction.v2",
+    "py_async": "py-async-semantics.v3",
     "js_async": "js-async-semantics.v2",
-    "fastapi": "fastapi-semantics.v1",
+    "fastapi": "fastapi-semantics.v2",
     "fastapi_responses": "fastapi-responses.v1",
-    "react": "react-semantics.v2",
+    "react": "react-semantics.v3",
     "tanstack": "tanstack-query-semantics.v1",
     "callbacks": "external-callback-contracts.v1",
     "sqlalchemy": "sqlalchemy-ops.v2",
-    "ts_aliases": "ts-path-aliases.v1",
-    "ts_workspaces": "ts-workspace-packages.v1",
+    "modules": RESOLUTION_VERSION,
+    "references": "flow-value-references.v1",
     "descriptors": "flow-request-descriptors.v1",
     "stage14_stitching": "stage14-span-stitching.v1",
     "entry_points": "flow-entry-points.v1",
@@ -49,6 +55,8 @@ HTTP_CAVEAT = "HTTP_LINK_INDEPENDENT_EVALUATION_PENDING"
 MAX_NODES = 500_000
 MAX_EDGES = 1_500_000
 FANOUT = 8
+REFERENCE_LINES = 20  # source lines kept per reference edge; the edge also counts its sites
+UNRESOLVED_NAMES = 64  # unresolved possible uses named per scope
 
 Tier = Literal["observed", "derived", "inferred", "unknown"]
 TIERS: tuple[str, ...] = ("observed", "derived", "inferred", "unknown")
@@ -97,6 +105,13 @@ FAMILIES: dict[str, str] = {
     "binds_prop_callback": "invocation",
     "continues_with": "invocation",
     "enters": "invocation",
+    "renders": "invocation",
+    "reads_property": "invocation",
+    # Uses that are not themselves an execution of the target.
+    "references_value": "resolution",
+    "references_type": "resolution",
+    "decorated_by": "resolution",
+    "inherits": "resolution",
     # effects
     "performs": "effect",
     "on_table": "effect",
@@ -241,6 +256,60 @@ class FlowDiagnostic:
 
 
 @dataclass(frozen=True, slots=True)
+class SymbolReference:
+    """One use of a declaration by a scope (``domain/flow_references.py``)."""
+
+    source_key: str
+    target_key: str
+    kind: str
+    tier: str
+    conditions: tuple[str, ...]
+    sites: int
+    lines: tuple[int, ...]
+    edges: tuple[str, ...]  # the first ``WITNESS_EDGES`` of ``edge_count``, best tier first
+    edge_count: int
+
+    @property
+    def digest(self) -> str:
+        return str(
+            digest(
+                [
+                    self.source_key,
+                    self.target_key,
+                    self.kind,
+                    self.tier,
+                    list(self.conditions),
+                    self.sites,
+                    list(self.lines),
+                    list(self.edges),
+                    self.edge_count,
+                ]
+            )
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceIndex:
+    contract: str
+    graph_digest: str
+    references: tuple[SymbolReference, ...]
+    unresolved: dict[str, Any]
+
+    @property
+    def digest(self) -> str:
+        return str(
+            digest(
+                [
+                    self.contract,
+                    self.graph_digest,
+                    [r.digest for r in self.references],
+                    self.unresolved,
+                ]
+            )
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class FlowBuild:
     nodes: tuple[FlowNode, ...]
     edges: tuple[FlowEdge, ...]
@@ -250,6 +319,11 @@ class FlowBuild:
     graph_digest: str
     portable_digest: str
     outcome: Literal["complete", "partial"]
+    # Element and evidence digests computed once by the build, by key; the store writes these.
+    node_digests: dict[str, str] = field(default_factory=dict)
+    edge_digests: dict[str, str] = field(default_factory=dict)
+    # Projection of ``edges`` (``flow-references.v1``), published with them.
+    references: ReferenceIndex | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,21 +361,37 @@ def graph_digest_of(
     evidence: dict[str, FlowEvidenceItem],
     *,
     portable: bool = False,
+    version: str = FLOW_MODEL_VERSION,
+    digests: tuple[dict[str, str], dict[str, str]] | None = None,
 ) -> str:
-    """The run's graph digest; ``portable`` replaces evidence digests by id-free ones."""
+    """The run's graph digest; ``portable`` replaces evidence digests by id-free ones.
 
-    def ev(digests: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(sorted(evidence[d].portable_digest for d in digests)) if portable else digests
+    ``version`` is the label the run was built under, so an older run is recomputed under its own
+    contract. ``digests`` are already computed ``(node, edge)`` element digests by key.
+    """
+    portable_of: dict[str, str] = {}
 
+    def ev(digests_: tuple[str, ...]) -> tuple[str, ...]:
+        for d in digests_:
+            if d not in portable_of:
+                portable_of[d] = evidence[d].portable_digest
+        return tuple(sorted(portable_of[d] for d in digests_))
+
+    if portable:
+        node_rows = [[n.key, n.portable_digest(ev(n.evidence))] for n in nodes]
+        edge_rows = [[e.key, e.element_digest(ev(e.evidence))] for e in edges]
+    elif digests is not None:
+        node_rows = [[n.key, digests[0][n.key]] for n in nodes]
+        edge_rows = [[e.key, digests[1][e.key]] for e in edges]
+    else:
+        node_rows = [[n.key, n.element_digest()] for n in nodes]
+        edge_rows = [[e.key, e.element_digest()] for e in edges]
     return str(
         digest(
             {
-                "contract": FLOW_MODEL_VERSION,
-                "nodes": sorted(
-                    [n.key, n.portable_digest(ev(n.evidence)) if portable else n.element_digest()]
-                    for n in nodes
-                ),
-                "edges": sorted([e.key, e.element_digest(ev(e.evidence))] for e in edges),
+                "contract": version,
+                "nodes": sorted(node_rows),
+                "edges": sorted(edge_rows),
                 "diagnostics": sorted(d.digest for d in diagnostics),
             }
         )

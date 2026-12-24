@@ -49,6 +49,7 @@ from buildlens.infrastructure.discovery.tool_git import GitTools
 from buildlens.infrastructure.persistence.planning import SqlAlchemyPlans
 from buildlens.infrastructure.persistence.tool_inventory import ToolInventory
 from buildlens.infrastructure.persistence.tool_relationships import IndexedRelationships
+from buildlens.infrastructure.routing_runtime import routes
 from buildlens.infrastructure.runtime import (
     architecture_rules_service,
     architecture_service,
@@ -293,6 +294,7 @@ class PlanningRuntime:
             BoundedSemaphore(settings.plan_max_concurrency),
             active,
             Lock(),
+            routes=routes(state),
         )
 
         from buildlens.application.investigations import Investigator
@@ -314,6 +316,7 @@ class PlanningRuntime:
             )
             if settings.investigation_generation_enabled
             else None,
+            routes=routes(state),
         )
 
         self.investigator.receipt_read = self.inventory.receipt

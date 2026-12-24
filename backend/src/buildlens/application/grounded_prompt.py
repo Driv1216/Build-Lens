@@ -8,7 +8,7 @@ from typing import Any
 
 from buildlens.domain.ask import AnswerStatement
 
-PROMPT_VERSION = "stage10.grounded-prompt.v1"
+PROMPT_VERSION = "stage10.grounded-prompt.v2"
 OUTPUT_VERSION = "stage10.cited-statements.v1"
 SYSTEM_INSTRUCTIONS = (
     "Answer the question using only supplied BuildLens evidence. Every project-specific "

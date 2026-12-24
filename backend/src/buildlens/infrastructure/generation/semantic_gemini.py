@@ -18,6 +18,7 @@ from buildlens.application.outbound_gate import (
     ProviderCallError,
     ProviderResult,
 )
+from buildlens.application.routing import MeasuredResult
 from buildlens.application.tracing import metered, traced
 from buildlens.domain.semantic_generation import ProviderConfig
 from buildlens.infrastructure.generation.semantic_common import (
@@ -139,7 +140,19 @@ class GeminiSemanticGenerator:
         text = "".join(part.text for part in parts if isinstance(getattr(part, "text", None), str))
         usage = getattr(result, "usage_metadata", None)
         metered("gemini", result, usage)
-        return ProviderResult(
+        incoming = getattr(usage, "prompt_token_count", None)
+        outgoing = getattr(usage, "candidates_token_count", None)
+        thoughts = getattr(usage, "thoughts_token_count", None)
+        total = getattr(usage, "total_token_count", None)
+        # Thinking is billed as output but reported apart. If its count is missing, the output
+        # is billable as reported only when the total proves there was none.
+        billed = None
+        if isinstance(outgoing, int):
+            if isinstance(thoughts, int):
+                billed = outgoing + thoughts
+            elif isinstance(incoming, int) and total == incoming + outgoing:
+                billed = outgoing
+        return MeasuredResult(
             text,
             "completed"
             if finish == "STOP"
@@ -147,8 +160,12 @@ class GeminiSemanticGenerator:
             if finish in {"SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION"}
             else "incomplete",
             getattr(result, "model_version", None),
-            getattr(usage, "prompt_token_count", None) if usage else None,
-            getattr(usage, "candidates_token_count", None) if usage else None,
+            incoming,
+            outgoing,
+            finish_reason=finish,
+            cached_tokens=getattr(usage, "cached_content_token_count", None),
+            reasoning_tokens=thoughts,
+            billed_output_tokens=billed,
         )
 
     @staticmethod

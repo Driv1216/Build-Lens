@@ -49,6 +49,7 @@ def control(
             api,
             f"/projects/{project}/runtime/workflows/{run}/{action.value}",
             read_request(payload),
+            get_settings().runtime_invocation_seconds + 30,
         )
     )
 

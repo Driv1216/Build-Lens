@@ -4,11 +4,14 @@ Plans are persisted preflights that send nothing. ``POST /generation`` executes 
 with ``{plan_id, plan_digest, confirm: true}``. Model text is returned as plain strings only (F7).
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 
 from buildlens.api.dependencies import get_semantic_generation_service
+from buildlens.api.planning_routes import _error
 from buildlens.api.semantic_schemas import (
     AttemptResponse,
     CitationResponse,
@@ -25,6 +28,7 @@ from buildlens.api.semantic_schemas import (
     PlanResponse,
 )
 from buildlens.application.semantic_generation import PlanSelection, SemanticGenerationService
+from buildlens.application.tools import ToolError
 from buildlens.domain.semantic_generation import (
     Attempt,
     EntryView,
@@ -38,6 +42,15 @@ router = APIRouter(
     tags=["semantic-generation"],
 )
 runtime_router = APIRouter(prefix="/api/v1", tags=["semantic-generation"])
+
+
+@contextmanager
+def _routed() -> Iterator[None]:
+    """Refused and stale routes have a stable code and sent nothing."""
+    try:
+        yield
+    except ToolError as error:
+        raise _error(error) from None
 
 
 def plan(x: GenerationPlan) -> PlanResponse:
@@ -229,7 +242,8 @@ def create_plan(
         if isinstance(body.accept_profiles, list)
         else body.accept_profiles,
     )
-    return plan(service.plan(project_id, snapshot_id, selection))
+    with _routed():
+        return plan(service.plan(project_id, snapshot_id, selection))
 
 
 @router.get("/generation/plans/{plan_id}", response_model=PlanResponse)
@@ -249,7 +263,10 @@ def execute(
     body: ExecuteRequest,
     service: SemanticGenerationService = Depends(get_semantic_generation_service),
 ) -> GenerationRunResponse:
-    value = service.execute(project_id, snapshot_id, body.plan_id, body.plan_digest, body.confirm)
+    with _routed():
+        value = service.execute(
+            project_id, snapshot_id, body.plan_id, body.plan_digest, body.confirm
+        )
     selected, attempts = service.run(project_id, snapshot_id, value.id)
     return run(selected, attempts)
 

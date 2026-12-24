@@ -1,11 +1,18 @@
 from dataclasses import replace
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
-from buildlens.api.dependencies import get_embedding_service
+from buildlens.api.dependencies import get_embedding_service, get_retrieval_service
 from buildlens.api.main import create_app
-from buildlens.application.embeddings import EmbeddingStatus, ModelCacheStatus
+from buildlens.application.embeddings import (
+    EmbeddingPreparationTimeoutError,
+    EmbeddingStatus,
+    EmbeddingUnavailableError,
+    ModelCacheStatus,
+    SearchTimeoutError,
+)
 from buildlens.domain.embeddings import EmbeddingContract
 
 
@@ -88,3 +95,27 @@ def test_embedding_posts_require_json_and_validation_never_echoes_query() -> Non
         "detail": {"code": "REQUEST_INVALID", "message": "Request validation failed."}
     }
     assert "private query text" not in invalid.text
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [
+        (SearchTimeoutError, 504, "SEARCH_TIMEOUT"),
+        (EmbeddingPreparationTimeoutError, 504, "EMBEDDING_PREPARATION_TIMEOUT"),
+        (EmbeddingUnavailableError, 503, "OPERATION_UNAVAILABLE"),
+    ],
+)
+def test_a_time_limit_is_not_reported_as_an_unavailable_component(
+    error: type[Exception], status: int, code: str
+) -> None:
+    class Failing:
+        def search(self, *_: object, **__: object) -> None:
+            raise error("internal detail")
+
+    app = create_app()
+    app.dependency_overrides[get_retrieval_service] = Failing
+    base = f"/api/v1/projects/{uuid4()}/snapshots/{uuid4()}"
+    with TestClient(app) as client:
+        response = client.post(f"{base}/search", json={"mode": "lexical", "query": "words"})
+    assert response.status_code == status
+    assert code in response.text and "internal detail" not in response.text

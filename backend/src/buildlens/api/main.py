@@ -1,17 +1,22 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from threading import Thread
+from typing import cast
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.datastructures import State
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from buildlens import __version__
 from buildlens.api.errors import register_errors
 from buildlens.api.http_policy import ALLOWED_HOSTS, ALLOWED_ORIGINS, enforce
+from buildlens.api.incidents import Incidents
 from buildlens.api.registry import routers
 from buildlens.api.schemas import HealthResponse
 from buildlens.api.trace_capture import Capture
 from buildlens.core.config import Settings, get_settings
+from buildlens.infrastructure.database_admin import warn_on_schema_mismatch
 from buildlens.infrastructure.runtime import LocalRuntime
 
 
@@ -21,15 +26,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # One object, never copies: workers created lazily through ``app.state`` belong to the
+        # runtime, so ``close`` sees them.
         runtime = LocalRuntime(active_settings)
-        for name, value in vars(runtime).items():
-            setattr(app.state, name, value)
+        app.state = cast(State, runtime)
+        Thread(target=warn_on_schema_mismatch, args=(active_settings,), daemon=True).start()
         try:
             yield
         finally:
             await runtime.close()
 
     app = FastAPI(title="BuildLens API", version=__version__, lifespan=lifespan)
+    # Middleware added later wraps the earlier ones. The error layer goes in first, so its
+    # responses still get CORS and no-store headers.
+    register_errors(app)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(ALLOWED_ORIGINS),
@@ -44,9 +54,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health() -> HealthResponse:
         return HealthResponse(status="ok", environment=active_settings.environment)
 
-    register_errors(app)
     if active_settings.observability_enabled:
         app.add_middleware(Capture)
+    app.add_middleware(Incidents)
     for router in routers():
         app.include_router(router)
     return app

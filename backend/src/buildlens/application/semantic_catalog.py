@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import posixpath
+import re
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from threading import Lock
@@ -20,10 +20,20 @@ from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
 
 from buildlens.application.fact_renderer import rendered_fact
+from buildlens.application.module_resolution import (
+    ExportResolver,
+    ImportResolution,
+    ModuleConfigs,
+    ModuleResolver,
+    ModuleSurface,
+    SymbolResolution,
+    is_module_config,
+    surface_from_rows,
+)
 from buildlens.application.processing import ProcessingService
 from buildlens.application.recognizers import ArtifactView, Match, recognize
 from buildlens.application.tracing import traced
-from buildlens.domain.extractors import PYTHON_FACTS
+from buildlens.domain.extractors import PYTHON_FACTS, SYNTAX_ONLY_LANGUAGES
 from buildlens.domain.processing import ProcessingRun
 from buildlens.domain.semantic import (
     NEIGHBOR_FACT_LIMIT,
@@ -108,108 +118,52 @@ class CatalogInput:
     inventory: tuple[Row, ...]
     artifacts: tuple[ArtifactInput, ...]
     extractor_digests: dict[str, str]
+    # Text of the inventoried module-resolution files (``is_module_config``), read from stored
+    # chunks. A file that is missing here counts as unreadable, never as absent.
+    module_configs: Mapping[str, str | None] = field(default_factory=dict)
+    # ``structural_analyses.coverage``; ``None`` for runs that predate it, never "complete".
+    structural_coverage: Mapping[str, Any] | None = None
+
+
+def structural_gaps(coverage: Mapping[str, Any] | None) -> Row:
+    """What the structural run did not establish per language, as the runs built on it repeat it."""
+    if coverage is None:
+        return {"recorded": False}
+    keys = (
+        "unsupported_source_artifacts",
+        "unsupported_by_language",
+        "syntax_only_artifacts",
+        "syntax_only_by_language",
+    )
+    return {"recorded": True, **{key: coverage.get(key) for key in keys}}
+
+
+def module_resolver(inventory: Iterable[str], configs: Mapping[str, str | None]) -> ModuleResolver:
+    """The resolver of one snapshot; the catalog and the architecture graph must share it."""
+    locators = tuple(inventory)
+    return ModuleResolver(
+        locators,
+        ModuleConfigs.from_texts({v: configs.get(v) for v in locators if is_module_config(v)}),
+    )
+
+
+def resolution_detail(resolved: ImportResolution | SymbolResolution) -> Row:
+    """Why an import has its status: recorded in the relation fact and rendered with it."""
+    codes = set(resolved.conditions)
+    if resolved.status != "resolved":
+        codes.add(resolved.reason)
+    detail: Row = {"codes": sorted(codes)} if codes else {}
+    if isinstance(resolved, ImportResolution):
+        if resolved.basis:
+            detail["basis"] = list(resolved.basis)
+        if resolved.candidates:
+            detail["candidates"] = list(resolved.candidates)
+    elif len(resolved.hops) > 2:
+        detail["via"] = list(resolved.hops[1:-1])
+    return detail
 
 
 # --------------------------------------------------------------------------- import resolution
-
-_TS_EXTENSIONS = (".ts", ".tsx", ".d.ts", ".js", ".jsx")
-_PY_ROOT_MARKERS = {"pyproject.toml", "setup.py", "setup.cfg"}
-
-
-@dataclass(frozen=True, slots=True)
-class Resolved:
-    status: Resolution
-    locator: str | None = None
-    submodule: bool = False
-
-
-class ImportResolver:
-    """``import-resolution.v1`` against the snapshot inventory only (no filesystem)."""
-
-    def __init__(self, locators: Iterable[str]) -> None:
-        self.locators = set(locators)
-        roots = {""}
-        for locator in self.locators:
-            directory, name = posixpath.split(locator)
-            if name in _PY_ROOT_MARKERS:
-                roots.add(directory)
-        roots |= {posixpath.join(root, "src") if root else "src" for root in set(roots)}
-        self.roots = sorted(roots)
-
-    def _python_module(self, base: str, dotted: str) -> list[str]:
-        path = posixpath.join(base, *dotted.split(".")) if dotted else base
-        return [
-            candidate
-            for candidate in (f"{path}.py", posixpath.join(path, "__init__.py"))
-            if candidate in self.locators
-        ]
-
-    def _python_known(self, head: str) -> bool:
-        """The top-level name is a repository module or *regular* package. A directory without
-        ``__init__.py`` (for example an Alembic ``alembic/`` folder) does not shadow an installed
-        package, so imports of that name stay ``external``."""
-        for root in self.roots:
-            prefix = posixpath.join(root, head) if root else head
-            if f"{prefix}.py" in self.locators or f"{prefix}/__init__.py" in self.locators:
-                return True
-        return False
-
-    def python(self, locator: str, row: Row) -> Resolved:
-        level = int(row.get("level") or 0)
-        form = row["form"]
-        module = str(row.get("from_module") or "") if form == "from" else str(row["name"])
-        name = str(row["name"]) if form == "from" else ""
-        if level:
-            base = posixpath.dirname(locator)
-            for _ in range(level - 1):
-                if not base:
-                    return Resolved("not_found")
-                base = posixpath.dirname(base)
-            if name and name != "*":
-                found = self._python_module(base, f"{module}.{name}" if module else name)
-                if len(found) == 1:
-                    return Resolved("resolved", found[0], True)
-            found = self._python_module(base, module)
-            if not module and not found:
-                found = [p for p in [posixpath.join(base, "__init__.py")] if p in self.locators]
-            return Resolved("resolved", found[0]) if len(found) == 1 else Resolved("not_found")
-        if name and name != "*":
-            sub = sorted(
-                {
-                    item
-                    for root in self.roots
-                    for item in self._python_module(root, f"{module}.{name}")
-                }
-            )
-            if len(sub) == 1:
-                return Resolved("resolved", sub[0], True)
-            if len(sub) > 1:
-                return Resolved("ambiguous")
-        found = sorted({item for root in self.roots for item in self._python_module(root, module)})
-        if len(found) == 1:
-            return Resolved("resolved", found[0])
-        if len(found) > 1:
-            return Resolved("ambiguous")
-        return Resolved("not_found" if self._python_known(module.split(".")[0]) else "external")
-
-    def specifier(self, locator: str, specifier: str | None) -> Resolved:
-        if not specifier:
-            return Resolved("not_attempted")
-        if specifier.startswith(("@/", "~/", "#")) or specifier.startswith("/"):
-            return Resolved("not_attempted")
-        if not specifier.startswith((".", "..")):
-            return Resolved("external")
-        base = posixpath.normpath(posixpath.join(posixpath.dirname(locator), specifier))
-        if base == ".." or base.startswith("../"):
-            return Resolved("not_found")
-        candidates = [base, *(base + ext for ext in _TS_EXTENSIONS)]
-        stem, extension = posixpath.splitext(base)
-        if extension in {".js", ".jsx", ".mjs", ".cjs"}:
-            candidates += [stem + ".ts", stem + ".tsx"]
-        candidates += [posixpath.join(base, "index" + ext) for ext in _TS_EXTENSIONS]
-        found = next((item for item in candidates if item in self.locators), None)
-        return Resolved("resolved", found) if found else Resolved("not_found")
-
 
 # --------------------------------------------------------------------------- builder
 
@@ -276,15 +230,50 @@ class _File:
     exports: list[Row] = field(default_factory=list)
     extraction_digest: dict[str, str] = field(default_factory=dict)
     bad_chunks: set[str] = field(default_factory=set)
-    bindings: dict[str, tuple[Row, str | None]] = field(default_factory=dict)
-    resolutions: dict[str, Resolved] = field(default_factory=dict)
+    bindings: dict[str, list[_Binding]] = field(default_factory=dict)
+    stars: list[Row] = field(default_factory=list)
+    resolutions: dict[str, ImportResolution] = field(default_factory=dict)
     roles: dict[tuple[str, str], str] = field(default_factory=dict)
 
+    def child(self, parent: str | None, name: str) -> Row | None:
+        """The declaration a name refers to in one scope.
+
+        Python keeps the last of several definitions. TypeScript merges overloads, and a type and
+        a value may share a name: the value is what calls, JSX and ``extends`` refer to.
+        """
+        found = [row for row in self.children.get(parent, []) if row["name"] == name]
+        if self.python:
+            return found[-1] if found else None
+        values = [row for row in found if row.get("declaration_space") == "value"]
+        return next(iter(values or found), None)
+
     def top(self, name: str) -> Row | None:
-        return next((row for row in self.children.get(None, []) if row["name"] == name), None)
+        return self.child(None, name)
 
 
-_RelationKey = tuple[str, str, str | None, str | None]
+@dataclass(frozen=True, slots=True)
+class _Binding:
+    """A name bound by an import; ``exported`` is ``None`` when it names a module."""
+
+    row: Row
+    exported: str | None
+
+    @property
+    def owner(self) -> str | None:
+        return self.row.get("owner_symbol_id")
+
+
+@dataclass(frozen=True, slots=True)
+class _Bound:
+    status: Resolution
+    file: _File | None = None
+    row: Row | None = None
+    evidence: Row | None = None
+    detail: Row = field(default_factory=dict)
+
+
+_IDENTIFIERS = re.compile(r"[^\W\d]\w*")
+_RelationKey = tuple[str, str, str | None, str | None, str | None]
 
 
 @dataclass(slots=True)
@@ -297,6 +286,11 @@ class _PendingRelation:
     rows: list[tuple[str, Row, _File]]
     target_row: tuple[str, Row, _File] | None
     count: int = 1
+    detail: dict[str, set[str]] = field(default_factory=dict)
+
+    def add(self, detail: Row) -> None:
+        for key, values in detail.items():
+            self.detail.setdefault(key, set()).update(values)
 
 
 class _Builder:
@@ -311,7 +305,9 @@ class _Builder:
         self.inventory = {
             str(row["locator"]): row for row in source.inventory if row.get("locator")
         }
-        self.resolver = ImportResolver(self.inventory)
+        self.resolver = module_resolver(self.inventory, source.module_configs)
+        self.surfaces: dict[str, ModuleSurface] = {}
+        self.exports = ExportResolver(self.resolver, self.surfaces)
         self.skipped = 0
         self.matches: dict[str, int] = defaultdict(int)
         self.relation_facts: dict[str, list[SemanticRelation]] = defaultdict(list)
@@ -372,14 +368,17 @@ class _Builder:
         resolution: Resolution | None,
         evidence: Sequence[tuple[str, Row, _File]] = (),
         target_row: tuple[str, Row, _File] | None = None,
+        detail: Row | None = None,
     ) -> None:
-        key = (kind, source, target, None if target else text)
+        key = (kind, source, target, None if target else text, resolution)
         pending = self.relations.get(key)
         if pending is None:
-            self.relations[key] = _PendingRelation(
+            pending = self.relations[key] = _PendingRelation(
                 kind, source, target, text, resolution, [source_row, *evidence], target_row
             )
+            pending.add(detail or {})
             return
+        pending.add(detail or {})
         pending.count += 1
         if len(pending.rows) < RELATION_ROW_LIMIT:
             pending.rows.extend(evidence[: RELATION_ROW_LIMIT - len(pending.rows)])
@@ -398,6 +397,7 @@ class _Builder:
                 "target_text": pending.text,
                 "layout": layout,
                 "count": pending.count,
+                **{key: sorted(values) for key, values in sorted(pending.detail.items())},
             }
             fact = self._fact("relation", pending.source, rows, derived, attach=False)
             values.append(
@@ -476,6 +476,8 @@ class _Builder:
             file.usable = True
             file.facts_usable = True
             file.facts_extraction = declaration
+            if language in SYNTAX_ONLY_LANGUAGES:
+                file.limitations.append("SYNTAX_ONLY")
             if declaration["outcome"] == "partial":
                 file.partial = True
                 file.limitations.append("PARTIAL_PARSE_ARTIFACT")
@@ -599,9 +601,53 @@ class _Builder:
                 )
             self._same_file_references(file, row, refs)
 
+    # ----------------------------------------------------------------- lexical scope
+
+    def _parameter_names(self, file: _File, row: Row) -> set[str]:
+        """Names a declaration's parameters bind (every identifier of a destructuring pattern)."""
+        if file.python:
+            signature = row.get("signature")
+            items = signature.get("parameters", []) if isinstance(signature, dict) else []
+            return {str(item.get("name")) for item in items}
+        facts = (file.facts_by_symbol.get(str(row["id"])) or {}).get("facts") or {}
+        return {
+            name
+            for item in facts.get("parameters") or []
+            for name in _IDENTIFIERS.findall(str(item.get("name")))
+        }
+
+    def _lookup(
+        self, file: _File, owner: Row | None, name: str
+    ) -> tuple[Row | None, list[_Binding], bool]:
+        """(declaration, imports, shadowed) of a name as seen from inside ``owner``.
+
+        ``shadowed`` means a parameter binds it, so no declaration is named. Local assignments
+        are not recorded by the structural pass and stay invisible here.
+        """
+        bindings = file.bindings.get(name, [])
+        scope, innermost = owner, True
+        while scope is not None:
+            key = str(scope["id"])
+            # A class body's names are not visible inside its methods.
+            if scope["kind"] != "class" or innermost:
+                if scope["kind"] != "class" and name in self._parameter_names(file, scope):
+                    return None, [], True
+                local = [item for item in bindings if str(item.owner) == key]
+                declared = file.child(key, name) if scope["kind"] != "class" else None
+                if local or declared is not None:
+                    return declared, local, False
+            scope, innermost = file.by_id.get(str(scope.get("parent_id") or "")), False
+        return file.top(name), [item for item in bindings if item.owner is None], False
+
+    def _enclosing_class(self, file: _File, row: Row) -> Row | None:
+        scope = file.by_id.get(str(row.get("parent_id") or ""))
+        while scope is not None and scope["kind"] != "class":
+            scope = file.by_id.get(str(scope.get("parent_id") or ""))
+        return scope
+
     def _same_file_references(self, file: _File, row: Row, refs: list[Row]) -> None:
         key = file.keys[str(row["id"])]
-        parent = file.by_id.get(str(row.get("parent_id") or ""))
+        parent = self._enclosing_class(file, row)
         for ref in refs:
             if ref["kind"] != "call":
                 continue
@@ -609,16 +655,11 @@ class _Builder:
             head, _, rest = target.partition(".")
             found: Row | None = None
             if not rest:
-                found = file.top(head)
+                found, imported, _ = self._lookup(file, row, head)
+                if imported:  # an import and a declaration compete: neither is certain
+                    continue
             elif head in {"self", "this", "cls"} and parent is not None and "." not in rest:
-                found = next(
-                    (
-                        child
-                        for child in file.children.get(str(parent["id"]), [])
-                        if child["name"] == rest
-                    ),
-                    None,
-                )
+                found = file.child(str(parent["id"]), rest)
             if found is None or found["id"] == row["id"]:
                 continue
             self._relate(
@@ -708,45 +749,47 @@ class _Builder:
         for row in file.source.imports:
             form, name, alias = row["form"], str(row["name"]), row.get("alias")
             if form == "import":
-                local = alias or name.split(".")[0]
-                file.bindings.setdefault(str(local), (row, None))
+                local, exported = alias or name.split(".")[0], None
+            elif form == "from" and name == "*":
+                file.stars.append(row)
+                continue
             elif form == "from":
-                if name != "*":
-                    file.bindings.setdefault(str(alias or name), (row, name))
+                local, exported = alias or name, name
             elif form in {"es_import", "es_import_type"} and name:
-                local = alias or name
-                file.bindings.setdefault(str(local), (row, None if name == "*" else name))
+                local, exported = alias or name, None if name == "*" else name
+            else:
+                continue
+            file.bindings.setdefault(str(local), []).append(_Binding(row, exported))
+        self.surfaces[file.locator] = surface_from_rows(
+            python=file.python,
+            declarations=(str(row["name"]) for row in file.children.get(None, [])),
+            imports=file.source.imports,
+            exports=file.exports,
+        )
 
     # ----------------------------------------------------------------- pass 2: cross-file
 
-    def _resolve(self, file: _File, row: Row) -> Resolved:
+    def _resolve(self, file: _File, row: Row) -> ImportResolution:
         value = file.resolutions.get(str(row["id"]))
         if value is None:
-            if file.python:
-                value = self.resolver.python(file.locator, row)
-            else:
-                value = self.resolver.specifier(file.locator, row.get("from_module"))
+            value = self.resolver.row(file.locator, row, python=file.python)
             file.resolutions[str(row["id"])] = value
         return value
 
-    def _target_file(self, resolved: Resolved) -> _File | None:
+    def _target_file(self, resolved: ImportResolution) -> _File | None:
         return (
             self.by_locator.get(resolved.locator or "") if resolved.status == "resolved" else None
         )
 
-    def _exported(self, target: _File, name: str) -> Row | None:
-        if not target.usable:
-            return None
-        if name == "default":
-            local = next(
-                (row.get("local_name") for row in target.exports if row["kind"] == "default"), None
-            )
-            found = next(
-                (row for row in target.children.get(None, []) if row.get("exported") == "default"),
-                None,
-            )
-            return found or (target.top(str(local)) if local else None)
-        return target.top(name)
+    def _member(self, locator: str, parts: Sequence[str]) -> SymbolResolution:
+        """Follow ``package.module.Name`` until a name that is not a module."""
+        value = SymbolResolution("unresolved", "NAME_NOT_FOUND")
+        for part in parts:
+            value = self.exports.symbol(locator, part)
+            if value.status != "resolved" or value.name is not None or value.locator is None:
+                return value
+            locator = value.locator
+        return value
 
     def _imports(self, file: _File, entity: _Entity) -> None:
         analysis_row = ("artifact_analyses", file.source.analysis, file)
@@ -757,25 +800,26 @@ class _Builder:
             if file.python and int(row.get("level") or 0):
                 module = "." * int(row["level"]) + str(module or "")
             target = self._target_file(resolved)
-            if resolved.status == "not_attempted" and module:
+            detail = resolution_detail(resolved)
+            if resolved.stored_status == "not_attempted" and module:
                 aliases = True
             if target is not None:
                 inventory = self.inventory.get(target.locator)
                 self._relate(
                     "imports", entity.key, analysis_row, target.key, None, "resolved",
                     [("import_references", row, file)],
-                    ("artifacts", inventory, target) if inventory else None,
+                    ("artifacts", inventory, target) if inventory else None, detail,
                 )  # fmt: skip
             elif resolved.status == "resolved" and resolved.locator in self.inventory:
                 self._relate(
                     "imports", entity.key, analysis_row, None, resolved.locator, "resolved",
                     [("import_references", row, file)],
-                    ("artifacts", self.inventory[resolved.locator], file),
+                    ("artifacts", self.inventory[resolved.locator], file), detail,
                 )  # fmt: skip
             else:
                 self._relate(
                     "imports", entity.key, analysis_row, None, str(module or row["name"]),
-                    resolved.status, [("import_references", row, file)],
+                    resolved.stored_status, [("import_references", row, file)], detail=detail,
                 )  # fmt: skip
         if aliases:
             self._limit(entity, "UNRESOLVED_ALIAS_IMPORTS", analysis_row)
@@ -783,17 +827,18 @@ class _Builder:
             kind = row["kind"]
             export_row = ("export_references", row, file)
             if kind in {"reexport", "reexport_all"}:
-                resolved = self.resolver.specifier(file.locator, row.get("source_module"))
+                resolved = self.resolver.typescript(file.locator, row.get("source_module"))
+                detail = resolution_detail(resolved)
                 target = self._target_file(resolved)
                 if target is not None:
                     self._relate(
                         "exports", entity.key, analysis_row, target.key, None, "resolved",
-                        [export_row],
+                        [export_row], detail=detail,
                     )  # fmt: skip
                 else:
                     self._relate(
                         "exports", entity.key, analysis_row, None, str(row.get("source_module")),
-                        resolved.status, [export_row],
+                        resolved.stored_status, [export_row], detail=detail,
                     )  # fmt: skip
                 continue
             owner = file.by_id.get(str(row.get("owner_symbol_id") or ""))
@@ -810,40 +855,58 @@ class _Builder:
                     [export_row],
                 )  # fmt: skip
 
-    def _bind(
-        self, file: _File, target: str
-    ) -> tuple[_File | None, Row | None, Resolution, Row | None]:
-        """One-hop name binding: a same-file declaration or an imported declaration."""
-        head, _, rest = target.partition(".")
-        local = file.top(head)
-        if local is not None:
-            return file, local, "same_file", None
-        binding = file.bindings.get(head)
-        if binding is None:
-            return None, None, "unresolved", None
-        row, exported = binding
+    def _imported(self, file: _File, binding: _Binding, target: str) -> _Bound:
+        """The declaration an imported name refers to, through initialisers and barrels."""
+        row, rest = binding.row, target.split(".")[1:]
         resolved = self._resolve(file, row)
-        destination = self._target_file(resolved)
-        if destination is None:
-            return (
-                None,
-                None,
-                resolved.status if resolved.status != "resolved" else "unresolved",
-                row,
-            )
-        if exported is None or resolved.submodule:
-            member = rest.split(".")[0] if rest else None
+        if resolved.status != "resolved" or resolved.locator is None:
+            return _Bound(resolved.stored_status, evidence=row, detail=resolution_detail(resolved))
+        if binding.exported is not None and not resolved.submodule:
+            symbol = self.exports.symbol(resolved.locator, binding.exported)
+            if symbol.status == "resolved" and symbol.name is None and symbol.locator and rest:
+                symbol, rest = self._member(symbol.locator, rest), []
+            elif rest:  # a member of an imported object is not the object
+                return _Bound("unresolved", evidence=row)
+        else:
             if row["form"] == "import" and not row.get("alias"):
                 dotted = str(row["name"])
-                member = (
-                    target[len(dotted) + 1 :].split(".")[0]
-                    if target.startswith(dotted + ".")
-                    else None
-                )
-        else:
-            member = exported
-        found = self._exported(destination, member) if member else None
-        return (destination, found, "imported", row) if found else (None, None, "unresolved", row)
+                if not target.startswith(dotted + "."):
+                    return _Bound("unresolved", evidence=row)
+                rest = target[len(dotted) + 1 :].split(".")
+            if not rest:
+                return _Bound("unresolved", evidence=row)
+            symbol = self._member(resolved.locator, rest)
+        destination = self.by_locator.get(symbol.locator or "")
+        found = destination.top(symbol.name) if destination and symbol.name else None
+        detail = resolution_detail(symbol)
+        if symbol.status == "resolved" and destination is not None and found is not None:
+            codes = {*detail.get("codes", ()), *resolved.conditions}
+            return _Bound(
+                "imported", destination, found, row,
+                {**detail, "codes": sorted(codes)} if codes else detail,
+            )  # fmt: skip
+        status: Resolution = symbol.status if symbol.status != "resolved" else "unresolved"
+        return _Bound(status, evidence=row, detail=detail)
+
+    def _bind(self, file: _File, owner: Row | None, target: str) -> _Bound:
+        """The declaration a dotted name in ``owner`` refers to."""
+        head, _, rest = target.partition(".")
+        local, bindings, shadowed = self._lookup(file, owner, head)
+        if shadowed:
+            return _Bound("unresolved")
+        if local is not None:
+            if bindings and file.python:
+                return _Bound("ambiguous", evidence=bindings[0].row)
+            return _Bound("unresolved") if rest else _Bound("same_file", file, local)
+        if not bindings:
+            starred = [_Binding(row, head) for row in file.stars if not head.startswith("_")]
+            values = [self._imported(file, item, target) for item in starred]
+            found = [value for value in values if value.row is not None]
+            return found[0] if len(found) == 1 else _Bound("unresolved")
+        values = [self._imported(file, item, target) for item in bindings]
+        if len({(value.status, id(value.row)) for value in values}) > 1:
+            return _Bound("ambiguous", evidence=bindings[0].row)
+        return values[0]
 
     def _bound_relations(self, file: _File) -> None:
         for ref in file.references:
@@ -860,11 +923,14 @@ class _Builder:
             target = str(ref["target"])
             if kind == "jsx_element" and not target[:1].isupper() and "." not in target:
                 continue
-            destination, found, status, import_row = self._bind(file, target)
+            # A base class is evaluated outside the class that names it.
+            scope = file.by_id.get(str(owner.get("parent_id") or "")) if kind == "base" else owner
+            bound = self._bind(file, scope, target)
+            destination, found, status = bound.file, bound.row, bound.status
             source_key = file.keys[str(owner["id"])]
             evidence = [("symbol_references", ref, file)]
-            if import_row is not None:
-                evidence.append(("import_references", import_row, file))
+            if bound.evidence is not None:
+                evidence.append(("import_references", bound.evidence, file))
             if destination is not None and found is not None:
                 found_key = destination.keys[str(found["id"])]
                 role = (
@@ -881,24 +947,28 @@ class _Builder:
                     continue
                 self._relate(
                     relation, source_key, ("symbols", owner, file), target_key, None, status,
-                    evidence, ("symbols", found, destination),
+                    evidence, ("symbols", found, destination), bound.detail,
                 )  # fmt: skip
             else:
                 self._relate(
-                    relation, source_key, ("symbols", owner, file), None, target, status, evidence
-                )
+                    relation, source_key, ("symbols", owner, file), None, target, status, evidence,
+                    detail=bound.detail,
+                )  # fmt: skip
 
     def _neighbors(self, file: _File) -> dict[str, list[str]]:
         """Signature facts of resolved import targets, per local binding name."""
         values: dict[str, list[str]] = {}
-        for name, (row, exported) in sorted(file.bindings.items()):
-            resolved = self._resolve(file, row)
+        for name, bindings in sorted(file.bindings.items()):
+            binding = bindings[0]
+            resolved = self._resolve(file, binding.row)
             destination = self._target_file(resolved)
             if destination is None:
                 continue
-            if exported is not None and not resolved.submodule:
-                found = self._exported(destination, exported)
-                rows = [found] if found else []
+            if binding.exported is not None and not resolved.submodule:
+                bound = self._imported(file, binding, name)
+                if bound.file is None or bound.row is None:
+                    continue
+                destination, rows = bound.file, [bound.row]
             else:
                 rows = [
                     item
@@ -1317,6 +1387,7 @@ class _Builder:
                 item.resolution_status for item in relations if item.kind == "imports"
             ),
             "recognizer_matches": dict(sorted(self.matches.items())),
+            "structure": structural_gaps(self.source.structural_coverage),
         }
 
     def _outcome(self, entities: Sequence[SemanticEntity]) -> CatalogOutcome:

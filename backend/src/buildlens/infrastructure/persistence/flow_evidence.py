@@ -13,7 +13,7 @@ from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, insert, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from buildlens.application.flow_evidence import (
@@ -40,6 +40,7 @@ from buildlens.domain.flow_evidence import (
 )
 from buildlens.domain.source import digest, structural_contract
 from buildlens.domain.structural import ParseDiagnostic, SourceSpan
+from buildlens.infrastructure.persistence.bulk import bulk_insert
 from buildlens.infrastructure.persistence.models import (
     ArtifactAnalysisRecord,
     ArtifactRecord,
@@ -56,8 +57,6 @@ from buildlens.infrastructure.persistence.models import (
     SymbolRecord,
 )
 from buildlens.infrastructure.structural.framework_versions import is_manifest_file
-
-_BATCH = 1000
 
 
 def _run(record: FlowEvidenceRunRecord) -> FlowEvidenceRun:
@@ -448,14 +447,9 @@ class SqlAlchemyFlowEvidenceStore:
             session.flush()
             return _run(record)
 
-    @staticmethod
-    def _rows(session: Session, model: Any, rows: list[dict[str, Any]]) -> None:
-        for start in range(0, len(rows), _BATCH):
-            session.execute(insert(model), rows[start : start + _BATCH])
-
     def _insert(self, session: Session, run: FlowEvidenceRun, payload: FlowEvidencePayload) -> None:
         run_id = run.id
-        self._rows(
+        bulk_insert(
             session,
             FlowArtifactCoverageRecord,
             [
@@ -547,11 +541,11 @@ class SqlAlchemyFlowEvidenceStore:
                         "flags": list(text.flags),
                     }
                 )
-        self._rows(session, FlowScopeRecord, scopes)
-        self._rows(session, FlowCallsiteRecord, callsites)
-        self._rows(session, FlowJsxBindingRecord, jsx)
-        self._rows(session, FlowDisplayTextRecord, texts)
-        self._rows(
+        bulk_insert(session, FlowScopeRecord, scopes)
+        bulk_insert(session, FlowCallsiteRecord, callsites)
+        bulk_insert(session, FlowJsxBindingRecord, jsx)
+        bulk_insert(session, FlowDisplayTextRecord, texts)
+        bulk_insert(
             session,
             FlowFrameworkFactRecord,
             [
@@ -570,7 +564,7 @@ class SqlAlchemyFlowEvidenceStore:
                 for ordinal, f in enumerate(payload.facts)
             ],
         )
-        self._rows(
+        bulk_insert(
             session,
             FlowModuleFactRecord,
             [

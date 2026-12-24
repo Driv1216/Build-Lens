@@ -30,7 +30,12 @@ class Provider:
         self.calls = 0
         self.body = {
             "rationale": "Read the current candidate before proposing an edit",
-            "action": {"kind": "read_candidate", "paths": ["src/main.py"]},
+            "action": {
+                "kind": "read_ranges",
+                "ranges": [
+                    {"path": "src/main.py", "start_line": 1, "max_lines": 400, "segment": 0}
+                ],
+            },
         }
         self.before_return = lambda: None
 
@@ -62,11 +67,13 @@ class Provider:
 class Returns:
     def __init__(self) -> None:
         self.responses: list[ProviderResult] = []
+        self.requests: list[str] = []
 
     def retain(
         self, project: UUID, run: UUID, attempt: UUID, request: str, result: ProviderResult
     ) -> None:
         self.responses.append(result)
+        self.requests.append(request)
 
 
 def prepared(tmp_path: Path):  # type: ignore[no-untyped-def]
@@ -141,7 +148,8 @@ def test_exact_preview_is_required_and_a_model_decision_has_no_write_authority(
         assert decided.agent and decided.agent.phase == "action_ready"
         assert decided.checkpoint == initial.checkpoint
         assert decided.used["model_admissions"] == 1
-        assert decided.used["model_tokens"] == pending.token_reservation
+        # The provider reported 100 input and 100 output tokens, so the rest is returned.
+        assert decided.used["model_tokens"] == 200 < pending.token_reservation
         assert generate(agent, state, request) == decided
         assert provider.calls == 1
         advanced = agent.advance(
@@ -191,10 +199,13 @@ def test_invalid_or_scope_expanding_model_actions_cannot_gain_authority(tmp_path
             "action": {"kind": "verified", "apply": True},
         }
         state = preview(agent, initial)
-        with pytest.raises(ToolError, match="INVALID_DECISION"):
-            generate(agent, state)
-        current = agent.builds.store.get(state.grant.project, state.grant.run)
-        assert current.agent and current.agent.phase == "model_running"
+        rejected = generate(agent, state)
+        assert rejected.agent and rejected.agent.phase == "idle"
+        assert rejected.agent.observations[-1].payload["code"] == "BUILD_AGENT_INVALID_DECISION"
+        assert rejected.checkpoint == initial.checkpoint and rejected.status == "ready"
+        # Only a stopped process leaves a round running.
+        current = rejected.changed(agent=rejected.agent.model_copy(update={"phase": "preparing"}))
+        agent.builds.store.compare_swap(rejected, current, uuid4(), "fixture", "fixture")
         recovered = agent.recover(
             current.grant.project,
             current.grant.run,
@@ -252,15 +263,16 @@ def test_repeated_scope_violation_stops_and_requires_owner_resumption(tmp_path: 
                 "kind": "edit_candidate",
                 "task": "source",
                 "batch": {
+                    "contract": "build-edit.v2",
                     "checkpoint": initial.checkpoint,
                     "operations": [
                         {
-                            "effect": "replace",
+                            "effect": "replace_text",
                             "path": "../outside.py",
-                            "start": 4,
                             "expected_blob": sha256(b"x = 1\n").hexdigest(),
                             "old": "1",
-                            "text": "2",
+                            "new": "2",
+                            "start_line": None,
                         }
                     ],
                 },

@@ -14,7 +14,7 @@ from buildlens.application.tool_policy import Disclosure, combine
 from buildlens.application.tools import ToolError
 from buildlens.application.trace_export import Dispatch, Preview, experiment_runs, native_runs, otlp
 from buildlens.core.config import Settings
-from buildlens.domain.source import digest
+from buildlens.domain.source import ContentRejectedError, digest, screen_value
 from buildlens.infrastructure.evaluation.platform import Platform
 from buildlens.infrastructure.persistence import observability_schema as db
 from buildlens.infrastructure.persistence.observatory import Data
@@ -36,6 +36,14 @@ def destination(settings: Settings) -> Data:
         workspace=str(UUID(settings.langsmith_workspace)),
         project=settings.langsmith_project,
     )
+
+
+def sensitive(value: object) -> bool:
+    try:
+        screen_value(value)
+    except ContentRejectedError:
+        return True
+    return False
 
 
 def preview(store: Platform, settings: Settings, request: Preview) -> Data:
@@ -111,6 +119,8 @@ def preview(store: Platform, settings: Settings, request: Preview) -> Data:
         basis = trace.fingerprint
     if not calls or len(calls) > 2048 or len(json.dumps(calls)) > 1_500_000:
         raise ToolError("EXPORT_SIZE_LIMIT", "invalid")
+    if sensitive(calls):
+        raise ToolError("SENSITIVE_CONTENT", "denied")
     # Independent operational facts only. Source content and derived evidence are ineligible.
     policy = combine(
         [
@@ -250,6 +260,9 @@ def exchange(settings: Settings, job: Data, action: str) -> Data:
     body = call["body"]
     if target != destination(settings) or settings.langsmith_api_key is None:
         raise ToolError("INVALID_DESTINATION", "denied")
+    # An approved proposal may predate the current detector; a refusal here is final and unsent.
+    if action == "send" and sensitive(body):
+        return {"result": "rejected", "reason": "SENSITIVE_CONTENT_NOT_SENT"}
     headers = {
         "x-api-key": settings.langsmith_api_key.get_secret_value(),
         "x-tenant-id": target["workspace"],

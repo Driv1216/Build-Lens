@@ -9,6 +9,7 @@
   ``github.pull_request`` and ``github.pull_request_files`` reads, and governed
   ``github.create_review`` previews, approvals and attempts. Nothing here contacts a provider
   on its own; every remote effect goes through Wave 1 permits and approvals.
+* Build receipts, project decisions and local merge bases come from ``reviews_evidence``.
 
 No model pass is composed: without a separately approved hypothesis port the model stage
 reports ``not_configured`` and the complete local route still runs.
@@ -40,6 +41,11 @@ from buildlens.domain.architecture_rules import RuleSet
 from buildlens.domain.external import ContentSource, Json, PreviewRequest
 from buildlens.domain.reviews import DEFAULT_LIMITS, review_digest, review_error
 from buildlens.infrastructure.persistence.reviews import SqlAlchemyReviewStore
+from buildlens.infrastructure.reviews_evidence import (
+    BuildReceipts,
+    LocalMergeBases,
+    ProjectDecisions,
+)
 from buildlens.infrastructure.reviews_parser import ReviewSourceParser
 
 _PAGE = 500
@@ -204,6 +210,7 @@ class CheckpointBuilds:
             raise review_error("not_found", "REVIEW_BUILD_NOT_FOUND") from None
         if checkpoint != record.checkpoint and checkpoint not in record.checkpoints:
             raise review_error("invalid", "REVIEW_BUILD_CHECKPOINT_NOT_RETAINED")
+        # The run pins its baseline; a run without one cannot be compared.
         return self._tree(run, record.grant.baseline), self._tree(run, checkpoint)
 
     def read(self, project: UUID, run: UUID, checkpoint: str, path: str, limit: int) -> SourceBytes:
@@ -333,7 +340,7 @@ class ExternalPullRequests:
             connection=connection,
             operation="github.create_review",
             arguments=arguments,
-            content_sources=(ContentSource(kind="operator_input", field="body"),),
+            content_sources=(ContentSource(kind="generated_review", field="body"),),
             evidence_refs=tuple(str(item)[:200] for item in evidence)[:32],
             expected_connection_revision=connection_revision,
         )
@@ -383,6 +390,9 @@ def build_reviews_runtime(state: Any) -> ReviewsRuntime:
         review_settings(settings),
         builds=CheckpointBuilds(state),
         pull_requests=ExternalPullRequests(state),
+        execution=BuildReceipts(state),
+        memory=ProjectDecisions(state),
+        merge_bases=LocalMergeBases(state),
     )
     return ReviewsRuntime(service, snapshots)
 

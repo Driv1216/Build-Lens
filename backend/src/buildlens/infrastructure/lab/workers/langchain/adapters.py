@@ -110,25 +110,34 @@ class BM25Retriever(BaseRetriever):
 
 
 class CrossEncoderCompressor(BaseDocumentCompressor):
-    """Reranks documents with the BuildLens cross-encoder via the bridge."""
+    """Cross-encoder reranking through the bridge; native chunks use their real ids."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
     session: Any
     top_n: int = 32
+    native: bool = False
 
     def compress_documents(
         self, documents: Sequence[Document], query: str, callbacks: Any = None
     ) -> Sequence[Document]:
-        refs = [str(d.id or d.metadata.get("ref") or i) for i, d in enumerate(documents)]
-        items = [
-            {"ref": ref, "text": d.page_content} for ref, d in zip(refs, documents, strict=True)
-        ]
         scores: dict[str, float | None] = {}
-        for start in range(0, len(items), 32):
-            result = self.session.call(
-                "rerank", {"query": query, "items": items[start : start + 32]}
-            )
-            scores.update({row["ref"]: row["score"] for row in result["scores"]})
+        if self.native:
+            refs = [str(d.metadata["chunk_id"]) for d in documents]
+            for start in range(0, len(refs), 32):
+                result = self.session.call(
+                    "rerank_chunks", {"query": query, "chunk_ids": refs[start : start + 32]}
+                )
+                scores.update({row["chunk_id"]: row["score"] for row in result["scores"]})
+        else:
+            refs = [str(d.id or d.metadata.get("ref") or i) for i, d in enumerate(documents)]
+            items = [
+                {"ref": ref, "text": d.page_content} for ref, d in zip(refs, documents, strict=True)
+            ]
+            for start in range(0, len(items), 32):
+                result = self.session.call(
+                    "rerank", {"query": query, "items": items[start : start + 32]}
+                )
+                scores.update({row["ref"]: row["score"] for row in result["scores"]})
         ranked = sorted(
             zip(refs, documents, strict=True),
             key=lambda pair: (scores.get(pair[0]) is None, -(scores.get(pair[0]) or 0.0)),

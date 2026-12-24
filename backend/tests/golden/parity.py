@@ -6,6 +6,10 @@ failing test pass: a difference means an existing producer changed and retained 
 evidence would silently lose currency. Regeneration is only legitimate together with an
 explicit contract version bump.
 
+Re-captured once, for ``secret-screen.v3``. Against the original capture only the screening
+version and the keys and fingerprints derived from it differ; declarations, spans, chunk text and
+chunk boundaries are byte-identical.
+
 Runtime-independent results (declarations, spans, chunk boundaries, stable chunk keys) are
 compared on every interpreter with the same minor version. ``state_fingerprint`` and
 ``dependency_fingerprint`` embed the exact interpreter patch version, so they are compared
@@ -37,7 +41,7 @@ ROOT = Path(__file__).parent
 CORPUS = ROOT / "corpus"
 NAMESPACE = UUID("6f1d3c55-7d0e-4c55-9a43-5ad7d1f3c113")
 PROCESSING_ID = UUID(int=1)
-CAPTURED_FROM = "816b136"
+CAPTURED_FROM = "816b136 (re-captured for secret-screen.v3)"
 # The pre-Stage-13 ``Symbol`` fields. Stage 13 adds optional fields that the frozen Python
 # producer must leave at their defaults (asserted separately), so they are not projected here.
 LEGACY_SYMBOL_FIELDS = (
@@ -213,7 +217,9 @@ def golden_path(minor: str | None = None) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--write", action="store_true", help="capture (pre-Stage-13 only)")
+    parser.add_argument(
+        "--write", action="store_true", help="capture after an explicit contract bump"
+    )
     args = parser.parse_args()
     value = compute()
     if args.write:

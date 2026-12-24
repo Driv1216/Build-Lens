@@ -20,10 +20,22 @@ dependencies = [
   "sqlalchemy>=2.0,<3",
   # Stage 13: parse-only TS/TSX/JS declaration extraction in the supervised worker.
   "tree-sitter==0.26.0",
+  "tree-sitter-bash==0.25.1",
+  "tree-sitter-c==0.24.2",
+  "tree-sitter-c-sharp==0.25.0",
+  "tree-sitter-cpp==0.23.4",
+  "tree-sitter-go==0.25.0",
+  "tree-sitter-java==0.23.5",
   "tree-sitter-javascript==0.25.0",
+  "tree-sitter-php==0.25.2",
+  "tree-sitter-ruby==0.23.1",
+  "tree-sitter-rust==0.24.2",
+  "tree-sitter-sql==0.3.13",
   "tree-sitter-typescript==0.23.2",
   "typer>=0.15,<1",
   "uvicorn[standard]>=0.32,<1",
+  # The API imports the guarded external transport at startup.
+  "httpx2==2.16.0",
   "langgraph==1.2.25",
   "langgraph-checkpoint==4.3.0",
   "langgraph-checkpoint-postgres==3.2.1",
@@ -59,7 +71,6 @@ generation = [
 # schemas (supported dialects only, remote references refused).
 integrations = [
   "mcp==2.4.0",
-  "httpx2==2.16.0",
   "jsonschema==4.26.0",
 ]
 lab-langchain = [
@@ -92,6 +103,10 @@ buildlens = "buildlens.cli.main:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/buildlens"]
+
+# An installed wheel upgrades its own database (`buildlens db`), so it carries the migrations.
+[tool.hatch.build.targets.wheel.force-include]
+"alembic" = "buildlens/_alembic"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

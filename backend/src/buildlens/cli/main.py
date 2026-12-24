@@ -7,21 +7,29 @@ from sqlalchemy.exc import SQLAlchemyError
 from buildlens import __version__
 from buildlens.cli.architecture import app as architecture_app
 from buildlens.cli.build import app as build_app
+from buildlens.cli.db import app as db_app
 from buildlens.cli.evaluation import app as evaluation_app
 from buildlens.cli.external_cli import app as integrations_app
 from buildlens.cli.flow import app as flow_app
 from buildlens.cli.impact import app as impact_app
 from buildlens.cli.investigate import app as investigate_app
+from buildlens.cli.jobs import app as jobs_app
+from buildlens.cli.jobs import worker
 from buildlens.cli.knowledge import app as knowledge_app
 from buildlens.cli.lab import app as lab_app
 from buildlens.cli.observability import app as observe_app
+from buildlens.cli.onboard import onboard
 from buildlens.cli.planning import app as plan_app
 from buildlens.cli.planning import tools as tools_app
 from buildlens.cli.reviews_cli import app as review_app
+from buildlens.cli.routing import models as models_app
+from buildlens.cli.routing import route as route_app
 from buildlens.cli.runtime import app as runtime_app
 from buildlens.cli.semantic import app as semantic_app
 from buildlens.cli.skills_cli import app as skills_app
+from buildlens.cli.storage import app as storage_app
 from buildlens.core.config import get_settings
+from buildlens.infrastructure.database_admin import schema_state
 from buildlens.infrastructure.embeddings.model_cache import download_snapshot
 from buildlens.infrastructure.persistence.database import create_database_engine
 from buildlens.infrastructure.reranking.model_cache import download_snapshot as download_reranker
@@ -43,6 +51,13 @@ app.add_typer(tools_app, name="tools")
 app.add_typer(integrations_app, name="integrations")
 app.add_typer(skills_app, name="skills")
 app.add_typer(review_app, name="review")
+app.add_typer(jobs_app, name="jobs")
+app.add_typer(models_app, name="models")
+app.add_typer(route_app, name="route")
+app.add_typer(db_app, name="db")
+app.add_typer(storage_app, name="storage")
+app.command()(onboard)
+app.command()(worker)
 embeddings_app = typer.Typer(help="Manage the pinned local embedding model.")
 app.add_typer(embeddings_app, name="embeddings")
 reranking_app = typer.Typer(help="Manage the pinned local cross-encoder reranker.")
@@ -106,6 +121,10 @@ def doctor() -> None:
         engine.dispose()
     typer.echo("database: reachable")
     typer.echo("pgvector: public 0.8.6; cosine probe ok")
+    schema = schema_state(settings)
+    typer.echo(f"schema: {schema.message}")
+    if schema.state != "current":
+        raise typer.Exit(code=1)
 
 
 @app.command()

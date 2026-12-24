@@ -33,7 +33,7 @@ from buildlens.cli.external_cli import _confirm, call
 from buildlens.cli.investigate import output
 from buildlens.domain.impact_patch import MAX_PATCH_BYTES
 
-app = typer.Typer(help="Semantic review of a frozen comparison and project policy enforcement.")
+app = typer.Typer(help="Advisory semantic review of a frozen comparison. Precision is unmeasured.")
 policy_app = typer.Typer(help="Propose, preview and (terminal-only) activate review policies.")
 exception_app = typer.Typer(help="Propose and (terminal-only) approve scoped exceptions.")
 publication_app = typer.Typer(help="Preview and approve commit-pinned GitHub publications.")
@@ -407,7 +407,7 @@ def approve_exception(
 def preview_publication(
     project: UUID,
     review: UUID,
-    event: str | None = typer.Option(None, help="COMMENT | REQUEST_CHANGES (default: policy)."),
+    event: str | None = typer.Option(None, help="COMMENT only while reviews are advisory."),
     select: list[UUID] = typer.Option([], "--finding", help="Publish only these findings."),
     api: str = API,
 ) -> None:

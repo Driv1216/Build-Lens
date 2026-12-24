@@ -59,6 +59,8 @@ def runtime(request: Request, project: UUID, workflow: Workflow | None = None) -
 
         builds = service(request)
         verification = engine(request, builds)
+    # Leave time inside the invocation for the journal and checkpoint writes around a step.
+    seconds = max(5, request.app.state.settings.runtime_invocation_seconds - 10)
     repair = None
     if workflow and workflow.spec.repair is not None:
         if not request.app.state.settings.build_generation_enabled:
@@ -81,7 +83,7 @@ def runtime(request: Request, project: UUID, workflow: Workflow | None = None) -
             finally:
                 worker.close()
 
-        repair = RepairServices(builds, verification, records, agents)
+        repair = RepairServices(builds, verification, records, agents, seconds=seconds)
     investigator = planning_runtime(request.app.state).investigator
     episodes = None
     if workflow and workflow.spec.exploration is not None:
@@ -91,7 +93,7 @@ def runtime(request: Request, project: UUID, workflow: Workflow | None = None) -
         if builds is None:
             raise HTTPException(409, {"code": "BUILD_REQUIRED"})
         episodes = InvestigationEpisodes(investigator, diagnostic_service(request, builds))
-    native = NativeServices(investigator, builds, verification, repair, episodes)
+    native = NativeServices(investigator, builds, verification, repair, episodes, seconds=seconds)
     settings = request.app.state.settings
 
     def dsn(value: str) -> str:

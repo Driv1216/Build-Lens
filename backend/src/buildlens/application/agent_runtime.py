@@ -16,8 +16,10 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command, RetryPolicy, interrupt
 from langsmith import tracing_context
 
+from buildlens.application.tools import ToolError
 from buildlens.application.tracing import traced
 from buildlens.domain.agent_runtime import (
+    TERMINAL_PHASES,
     GraphState,
     RuntimeConflict,
     Workflow,
@@ -27,6 +29,15 @@ from buildlens.domain.agent_runtime import (
     validate_update,
 )
 from buildlens.domain.source import digest
+
+# The decision was never consumed, so the operator can simply be asked again.
+STALE_DECISIONS = frozenset(
+    {
+        "RUNTIME_DECISION_STALE",
+        "RUNTIME_DECISION_UNKNOWN",
+        "RUNTIME_REPAIR_MATERIAL_REVIEW_REQUIRED",
+    }
+)
 
 
 class AgentRuntime(Protocol):
@@ -104,12 +115,25 @@ def construct_graph(saver: Any, definition: str, version: str = "runtime.v1") ->
                 validate_update(result, ctx.workflow.version)
                 await asyncio.to_thread(ctx.store.record, ctx.workflow, prior["id"], result)
         else:
-            inputs = await ctx.native.plan(ctx.workflow, state)
-            await ctx.guard(state)
-            decision = UUID(state["decision_ref"]) if inputs.get("confirmation") else None
-            operation = await asyncio.to_thread(
-                ctx.store.dispatch, ctx.workflow, step, inputs, decision
-            )
+            # Native work may have moved on outside this graph, for example in a verification job.
+            current = await ctx.native.inspect(ctx.workflow)
+            validate_update(current, ctx.workflow.version)
+            if current["phase"] in TERMINAL_PHASES or (
+                current["phase"] == "approval_required" and not state["decision_ref"]
+            ):
+                await asyncio.to_thread(ctx.store.progress, ctx.workflow, current)
+                return {**current, "decision_ref": ""}
+            try:
+                inputs = await ctx.native.plan(ctx.workflow, state)
+                await ctx.guard(state)
+                decision = UUID(state["decision_ref"]) if inputs.get("confirmation") else None
+                operation = await asyncio.to_thread(
+                    ctx.store.dispatch, ctx.workflow, step, inputs, decision
+                )
+            except ToolError as error:
+                if error.code not in STALE_DECISIONS:
+                    raise
+                return {**current, "decision_ref": ""}
             result = await ctx.native.execute(ctx.workflow, operation, inputs)
             validate_update(result, ctx.workflow.version)
             await asyncio.to_thread(ctx.store.record, ctx.workflow, operation, result)
@@ -138,13 +162,7 @@ def construct_graph(saver: Any, definition: str, version: str = "runtime.v1") ->
     def route(state: GraphState) -> str:
         if state["phase"] == "approval_required":
             return "approval"
-        if state["phase"] in {
-            "complete",
-            "verified",
-            "scope_changed",
-            "budget_exhausted",
-            "failed",
-        }:
+        if state["phase"] in TERMINAL_PHASES:
             return "__end__"
         if state["phase"] == "recovery_required":
             raise RuntimeConflict("RUNTIME_NATIVE_RECOVERY_REQUIRED")
@@ -179,11 +197,7 @@ def construct_graph(saver: Any, definition: str, version: str = "runtime.v1") ->
     graph.add_conditional_edges("resolve", route)
     graph.add_conditional_edges(
         "acquire",
-        lambda s: (
-            END
-            if s["phase"] in {"complete", "verified", "failed", "scope_changed", "budget_exhausted"}
-            else "pace"
-        ),
+        lambda s: END if s["phase"] in TERMINAL_PHASES else "pace",
     )
     graph.add_edge("approval", "acquire")
     graph.add_edge("pace", "resolve")

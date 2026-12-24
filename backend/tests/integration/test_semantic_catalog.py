@@ -104,7 +104,8 @@ def test_catalog_entities_recognizers_relations_and_reproduction(
     assert inherits.target_entity_key == entities["symbol:app/db.py:User"].entity_key
     resolution = run.coverage["import_resolution"]
     assert isinstance(resolution, dict)
-    assert resolution == {"external": 6, "not_attempted": 1, "resolved": 2}
+    # The fixture's manifest declares no dependency, so no package import is provably external.
+    assert resolution == {"not_attempted": 1, "not_found": 6, "resolved": 2}
 
     # Unchanged inputs short-circuit; an explicit reprocess stales the catalog (409 path).
     assert stack.catalog.build(stack.project.id, snapshot.id).id == run.id

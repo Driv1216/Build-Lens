@@ -9,6 +9,7 @@ cached and never enforced: there is no CI integration, no blocking and no inferr
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID
@@ -16,9 +17,11 @@ from uuid import UUID
 from buildlens.application.architecture import Assertion, LoadedGraph
 from buildlens.application.architecture_queries import ArchitectureQueries
 from buildlens.domain.architecture import (
+    EXTERNAL_NOT_PROVEN,
     MODULE_EDGE_KINDS,
     ArchitectureEdge,
     ArchitectureRun,
+    import_family,
 )
 from buildlens.domain.architecture_rules import (
     MAX_WITNESSES,
@@ -28,6 +31,7 @@ from buildlens.domain.architecture_rules import (
     glob_expression,
     validate_rules,
 )
+from buildlens.domain.extractors import SYNTAX_ONLY_LANGUAGES, UNSUPPORTED_SOURCE_LANGUAGES
 from buildlens.domain.source import digest
 
 TIER_ORDER = ("unknown", "inferred", "derived", "observed")
@@ -90,7 +94,8 @@ class ArchitectureRulesService:
     ) -> RuleResults:
         rule_set = self.rule_set(project_id, version)
         run, reasons, loaded, deadline = self._queries._open(project_id, snapshot_id, run_id)
-        results = [_evaluate(loaded, rule) for rule in rule_set.rules]
+        proven = "resolution" in run.architecture_contract
+        results = [_evaluate(loaded, rule, proven) for rule in rule_set.rules]
         self._queries._verify(
             run,
             loaded,
@@ -132,19 +137,50 @@ def _match(loaded: LoadedGraph, selectors: tuple[str, ...]) -> tuple[set[str], d
     return matched, counts
 
 
-def _gaps(loaded: LoadedGraph, sources: set[str], classes: frozenset[str]) -> list[str]:
+def _may_reach(edge: ArchitectureEdge, forbidden: set[str]) -> bool:
+    """Whether an import without a known target could still be one of the forbidden modules."""
+    if edge.attributes.get("candidates_complete") is not True:
+        return True
+    return any(f"module:{item}" in forbidden for item in edge.attributes.get("candidates", ()))
+
+
+def _gaps(
+    loaded: LoadedGraph,
+    sources: set[str],
+    classes: frozenset[str],
+    forbidden: Callable[[str], set[str]],
+    external_proven: bool,
+) -> list[str]:
+    """Reasons the observed graph cannot show conformance for these source modules."""
     gaps: set[str] = set()
     for key in sources:
         node = loaded.nodes[key]
-        if node.coverage_state not in {"analysed", "not_code"}:
+        language = node.language or ""
+        if language in SYNTAX_ONLY_LANGUAGES | UNSUPPORTED_SOURCE_LANGUAGES:
+            reachable = import_family(language)
+            if any(loaded.nodes[item].language in reachable for item in forbidden(key) - {key}):
+                gaps.add(
+                    "FILE_SYNTAX_ONLY"
+                    if language in SYNTAX_ONLY_LANGUAGES
+                    else "FILE_UNSUPPORTED_LANGUAGE"
+                )
+        elif node.coverage_state not in {"analysed", "not_code"}:
             gaps.add(f"FILE_{node.coverage_state.upper()}")
         if node.attributes.get("literals") in {"not_extracted", "failed", "not_current"}:
             gaps.add("LITERALS_NOT_EXTRACTED")
     for edge in loaded.edges.values():
         if edge.kind not in MODULE_EDGE_KINDS or edge.source_key not in sources:
             continue
-        if edge.tier == "unknown" and edge.import_class in classes:
-            gaps.add("UNRESOLVED_IMPORTS")
+        if edge.import_class in classes:
+            targets = forbidden(edge.source_key)
+            if edge.target_key is None:
+                if _may_reach(edge, targets):
+                    gaps.add("UNRESOLVED_IMPORTS")
+            elif edge.target_key.startswith("external:"):
+                if not external_proven:
+                    gaps.add(EXTERNAL_NOT_PROVEN)
+            elif any(f"module:{v}" in targets for v in edge.attributes.get("candidates", ())):
+                gaps.add("INFERRED_IMPORT_TARGET")
         if (
             edge.import_class == "presumed_unconditional"
             and "unconditional" in classes
@@ -163,6 +199,8 @@ def _result(
     loaded: LoadedGraph,
     sources: set[str],
     matched: dict[str, int],
+    forbidden: Callable[[str], set[str]],
+    external_proven: bool,
 ) -> ConformanceResult:
     classes = frozenset(rule.classes)
     violations.sort(key=lambda edge: edge.key)
@@ -177,7 +215,7 @@ def _result(
             (),
             matched,
         )
-    gaps = _gaps(loaded, sources, classes)
+    gaps = _gaps(loaded, sources, classes, forbidden, external_proven)
     return ConformanceResult(
         rule,
         "not_determinable" if gaps else "satisfied_in_observed_graph",
@@ -190,7 +228,7 @@ def _result(
     )
 
 
-def _evaluate(loaded: LoadedGraph, rule: Rule) -> ConformanceResult:
+def _evaluate(loaded: LoadedGraph, rule: Rule, external_proven: bool = True) -> ConformanceResult:
     classes = frozenset(rule.classes)
     edges = [
         edge
@@ -210,7 +248,9 @@ def _evaluate(loaded: LoadedGraph, rule: Rule) -> ConformanceResult:
                 rule, "selector_matches_nothing", (), 0, None, rule.classes, (), matched
             )
         violations = [e for e in edges if e.source_key in sources and e.target_key in targets]
-        return _result(rule, violations, loaded, sources, matched)
+        return _result(
+            rule, violations, loaded, sources, matched, lambda _: targets, external_proven
+        )
     layers: list[set[str]] = []
     matched = {}
     for index, selectors in enumerate(rule.layers):
@@ -237,4 +277,13 @@ def _evaluate(loaded: LoadedGraph, rule: Rule) -> ConformanceResult:
         and edge.target_key in position
         and position[edge.target_key] < position[edge.source_key]
     ]
-    return _result(rule, violations, loaded, set(position), matched)
+    earlier = [set().union(*layers[:index]) for index in range(len(layers))]
+    return _result(
+        rule,
+        violations,
+        loaded,
+        set(position),
+        matched,
+        lambda source: earlier[position[source]],
+        external_proven,
+    )

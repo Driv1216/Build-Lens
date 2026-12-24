@@ -11,9 +11,8 @@ import math
 import re
 
 from buildlens.application.embeddings import ModelCacheStatus
-from buildlens.domain.context import RerankerContract, RerankResult
+from buildlens.domain.context import RerankerContract, RerankPassage, RerankResult
 from buildlens.domain.embeddings import EmbeddingContract, EmbeddingVector
-from buildlens.domain.processing import Chunk
 
 HASH_DIMENSIONS = 384
 _TOKEN = re.compile(r"[A-Za-z][a-z]+|[A-Z]+(?![a-z])|\d+")
@@ -120,7 +119,7 @@ class OverlapReranker:
         return ModelCacheStatus(True, "deterministic-overlap")
 
     def score(
-        self, query: str, candidates: list[Chunk], timeout_seconds: float
+        self, query: str, candidates: list[RerankPassage], timeout_seconds: float
     ) -> list[RerankResult]:
         self.calls += 1
         terms = set(_tokens(query))

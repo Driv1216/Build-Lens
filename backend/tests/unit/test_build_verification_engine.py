@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from buildlens.application.build_obligations import compile_obligations
-from buildlens.application.build_verification import VerificationEngine
+from buildlens.application.build_verification import RetainedReceipt, VerificationEngine
 from buildlens.application.tools import ToolError, Work
 from buildlens.domain.build_verification import (
     CheckSpec,
@@ -25,6 +25,7 @@ class Journal:
         self.states: dict[UUID, VerificationSession] = {}
         self.events: list[tuple[UUID, str, VerificationSession]] = []
         self.captured: list[ExecutionReceipt] = []
+        self.elapsed: dict[UUID, int | None] = {}
 
     def create(self, state: VerificationSession) -> VerificationSession:
         self.states[state.id] = state
@@ -71,9 +72,38 @@ class Journal:
             return state
         return None
 
-    def record_return(self, state: VerificationSession, receipt: ExecutionReceipt) -> None:
+    def pending_operation(
+        self, project: UUID, run: UUID, request: UUID, command: str
+    ) -> VerificationSession | None:
+        for identifier, expected, state in reversed(self.events):
+            if identifier == request:
+                if expected != command:
+                    raise ToolError("VERIFICATION_IDEMPOTENCY_CONFLICT", "conflict")
+                return state
+        return None
+
+    def record_return(
+        self,
+        state: VerificationSession,
+        receipt: ExecutionReceipt,
+        elapsed_ms: int | None = None,
+    ) -> None:
         assert state.scope == receipt.scope
-        self.captured.append(receipt)
+        if receipt not in self.captured:
+            self.captured.append(receipt)
+            self.elapsed[receipt.id] = elapsed_ms
+
+    def receipts(self, project: UUID, run: UUID, session: UUID) -> tuple[RetainedReceipt, ...]:
+        return tuple(RetainedReceipt(item, self.elapsed[item.id]) for item in self.captured)
+
+    def swap_with_build(  # type: ignore[no-untyped-def]
+        self, before, after, build_before, build_after, request, action, command, publish=None
+    ) -> VerificationSession:
+        self.builds.compare_swap(build_before, build_after, request, action, command)
+        state = self.compare_swap(before, after, request, command)
+        if publish is not None:
+            publish(None, state)
+        return state
 
 
 class Runner:
@@ -84,6 +114,7 @@ class Runner:
         self.fail = False
         self.before_return = lambda: None
         self.fenced: set[UUID] = set()
+        self.outcomes: dict[str, tuple[str, str]] = {}
 
     def admit(self, scope: VerificationScope, check: CheckSpec) -> bool:
         return scope.environment == "b" * 64 and check.recipe == "a" * 64
@@ -98,10 +129,11 @@ class Runner:
         if self.fail:
             raise ToolError("SCRIPTED_RUNNER_INTERRUPTION", "timeout")
         self.before_return()
+        outcome, classification = self.outcomes.get(check.id, ("satisfied", "fail_to_pass"))
         return self.key.issue(
             scope,
             check,
-            "satisfied",
+            outcome,  # type: ignore[arg-type]
             "completed",
             "c" * 64,
             EvidenceBasis(
@@ -111,6 +143,7 @@ class Runner:
                 candidate_controls_oracle=False,
                 boundary="protocol",
             ),
+            classification,  # type: ignore[arg-type]
         )
 
     def fence(self, scope: VerificationScope, execution: UUID) -> bool:

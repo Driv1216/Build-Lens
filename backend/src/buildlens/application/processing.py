@@ -5,20 +5,21 @@ from __future__ import annotations
 import hashlib
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from pathlib import PurePosixPath
 from threading import Lock
 from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
+from buildlens.application.errors import PrerequisiteError
+from buildlens.application.processors import PROCESSORS, processor_route
 from buildlens.application.projects import ProjectNotFoundError
 from buildlens.application.snapshots import SnapshotNotFoundError
 from buildlens.application.source_ports import ProcessingWorker, SourceReadError
-from buildlens.domain.eligibility import exclusion_reason
+from buildlens.domain.eligibility import exclusion_reason, generated_reason
 from buildlens.domain.entities import Artifact, Project, ProjectVersion
-from buildlens.domain.extractors import extractor_contract_digest, language_for
+from buildlens.domain.extractors import current_declaration_digests, extractor_contract_digest
 from buildlens.domain.processing import (
     ArtifactProcessing,
     ArtifactProcessingOutcome,
@@ -35,6 +36,9 @@ from buildlens.domain.source import (
     structural_contract,
 )
 from buildlens.domain.structural import ArtifactAnalysis, StructuralAnalysis
+
+# The loader experiment in infrastructure/lab compares against exactly these plain-text formats.
+_TEXT_EXT = {"txt", "rst", "xml", "ini", "cfg", "conf"}
 
 
 class ProcessingBusyError(Exception):
@@ -74,7 +78,10 @@ class ProcessingStore(Protocol):
     def reusable(
         self, project_id: UUID, snapshot: ProjectVersion
     ) -> dict[UUID, ArtifactProcessing]: ...
-    def dependencies(self, run_id: UUID) -> list[tuple[UUID, str]]: ...
+    def dependencies_current(self, project_id: UUID, snapshot_id: UUID, run_id: UUID) -> bool:
+        """Whether the active structure still carries every declaration the run was cut from."""
+        ...
+
     def page_artifacts(
         self, project_id: UUID, snapshot_id: UUID, run_id: UUID, limit: int, offset: int
     ) -> tuple[list[ArtifactProcessing], int]: ...
@@ -116,18 +123,35 @@ def processing_freshness(
     observed: dict[UUID, ArtifactAnalysis],
 ) -> tuple[str, ...]:
     """Pure Stage 5 freshness rule shared by later evidence publication gates."""
+    return freshness_reasons(run, lambda: dependencies_match(dependencies, observed))
+
+
+def freshness_reasons(
+    run: ProcessingRun, dependencies_current: Callable[[], bool]
+) -> tuple[str, ...]:
     if run.quarantined:
         return ("EVIDENCE_QUARANTINED",)
     if run.processing_contract != processing_contract():
         return ("PROCESSOR_CONTRACT_CHANGED",)
-    if any(
-        artifact_id not in observed
-        or observed[artifact_id].outcome != "parsed"
-        or dependency_fingerprint(observed[artifact_id]) != expected
-        for artifact_id, expected in dependencies
-    ):
+    if not dependencies_current():
         return ("STRUCTURAL_DEPENDENCY_CHANGED",)
     return ()
+
+
+def dependencies_match(
+    dependencies: list[tuple[UUID, str]], observed: dict[UUID, ArtifactAnalysis]
+) -> bool:
+    return all(
+        artifact_id in observed
+        and observed[artifact_id].outcome == "parsed"
+        and dependency_fingerprint(observed[artifact_id]) == expected
+        for artifact_id, expected in dependencies
+    )
+
+
+def dependency_contract_digest() -> str:
+    """Everything outside the database that ``dependency_fingerprint`` depends on."""
+    return digest([structural_contract(), current_declaration_digests()])
 
 
 TS_DEPENDENCY_SCHEME = "ts-declarations-dependency.v1"
@@ -189,20 +213,6 @@ def _python_dependency_fingerprint(artifact: ArtifactAnalysis) -> str:
     )
 
 
-_TEXT_EXT = {"txt", "rst", "xml", "ini", "cfg", "conf"}
-_DECLARATION_EXT = {"ts", "tsx", "js", "jsx"}
-PROCESSOR_SET = (
-    "python",
-    "markdown",
-    "json",
-    "toml",
-    "yaml",
-    "generic",
-    "typescript",
-    "javascript",
-)
-
-
 def _structure_ready(structure: ArtifactAnalysis | None) -> bool:
     """Structural prerequisite, including per-language declaration authority (M4)."""
     if not structure or not structure.snapshot_verified or structure.outcome != "parsed":
@@ -215,6 +225,12 @@ def _structure_ready(structure: ArtifactAnalysis | None) -> bool:
         and declaration.outcome in {"extracted", "partial"}
         and declaration.contract_digest == extractor_contract_digest(declaration.extractor)
     )
+
+
+def _same_processor(cached: ArtifactProcessing, processor: str) -> bool:
+    """An empty file records the generic processor whatever its route, and is always reusable."""
+    contract = cached.processor_contract
+    return not cached.chunks or (contract is not None and contract.processor == processor)
 
 
 class ProcessingService:
@@ -268,7 +284,7 @@ class ProcessingService:
     def process(self, project_id: UUID, snapshot_id: UUID) -> ProcessingRun:
         snapshot = self.require_snapshot(project_id, snapshot_id)
         if snapshot.legacy_unverified or not snapshot.canonical_root:
-            raise ValueError("Snapshot has no authoritative source evidence.")
+            raise PrerequisiteError("Snapshot has no authoritative source evidence.")
         if os.name != "posix":
             raise ProcessingUnavailableError("No secure reader is available on this platform.")
         if not self._lock.acquire(False):
@@ -301,32 +317,15 @@ class ProcessingService:
                         self._outcome(snapshot_id, artifact, "excluded", "SNAPSHOT_INELIGIBLE")
                     )
                     continue
-                suffix = PurePosixPath(artifact.locator).suffix.lstrip(".").lower()
-                declaration_code = suffix in _DECLARATION_EXT and language_for(
-                    metadata.language, artifact.locator
-                )
-                if (
-                    not declaration_code
-                    and suffix
-                    not in {
-                        "py",
-                        "md",
-                        "json",
-                        "toml",
-                        "yaml",
-                        "yml",
-                        *_TEXT_EXT,
-                    }
-                    and PurePosixPath(artifact.locator).name.upper()
-                    not in {
-                        "README",
-                        "LICENSE",
-                        "NOTICE",
-                        "CHANGELOG",
-                    }
-                ):
+                route = processor_route(artifact.locator, metadata.language)
+                if route is None:
                     results.append(
-                        self._outcome(snapshot_id, artifact, "unsupported", "UNSUPPORTED_ARTIFACT")
+                        self._outcome(
+                            snapshot_id,
+                            artifact,
+                            "unsupported",
+                            generated_reason(artifact.locator) or "UNSUPPORTED_ARTIFACT",
+                        )
                     )
                     continue
                 eligible += 1
@@ -345,9 +344,8 @@ class ProcessingService:
                         )
                     )
                     continue
-                code = suffix == "py" or bool(declaration_code)
-                structure = structures.get(artifact.id) if code else None
-                if code and not _structure_ready(structure):
+                structure = structures.get(artifact.id) if route.needs_structure else None
+                if route.needs_structure and not _structure_ready(structure):
                     results.append(
                         self._outcome(
                             snapshot_id, artifact, "failed", "STRUCTURAL_PREREQUISITE_MISSING"
@@ -376,6 +374,7 @@ class ProcessingService:
                     cached
                     and cached.input_fingerprint == artifact.content_fingerprint.digest
                     and cached.dependency_fingerprint == dependency
+                    and _same_processor(cached, route.processor)
                     and len(cached.chunks) <= remaining_chunks
                 ):
                     symbols = (
@@ -437,11 +436,11 @@ class ProcessingService:
                             )
                         )
                         continue
-                    source, encoding = decode_source(raw, suffix == "py")
+                    source, encoding = decode_source(raw, route.python)
                     screen_content(source)
                     chunks, diagnostics, contract = self._reader.process(
                         source,
-                        suffix,
+                        route.token,
                         processing_id,
                         str(artifact.stable_identity_id or artifact.id),
                         structure.symbols if structure else (),
@@ -536,7 +535,7 @@ class ProcessingService:
                 owned,
                 captured_active_processing_run_id=active.id if active else None,
                 captured_latest_revision=latest.revision if latest else 0,
-                processor_set=PROCESSOR_SET,
+                processor_set=PROCESSORS,
             )
             return self._store.save(project_id, snapshot_id, run, successful > 0)
         finally:
@@ -567,10 +566,9 @@ class ProcessingService:
         )
 
     def freshness(self, project_id: UUID, snapshot_id: UUID, run: ProcessingRun) -> tuple[str, ...]:
-        dependencies = self._store.dependencies(run.id)
-        structural = self._store.active_structural(project_id, snapshot_id)
-        observed = self._store.structural_artifacts(structural.id) if structural else {}
-        return processing_freshness(run, dependencies, observed)
+        return freshness_reasons(
+            run, lambda: self._store.dependencies_current(project_id, snapshot_id, run.id)
+        )
 
     def status(self, project_id: UUID, snapshot_id: UUID) -> ProcessingStatus:
         self.require_snapshot(project_id, snapshot_id)
@@ -662,7 +660,7 @@ class ProcessingService:
         offset: int,
     ) -> list[Chunk]:
         if limit < 1 or offset < 0:
-            raise ValueError("Content page bounds are invalid.")
+            raise PrerequisiteError("Content page bounds are invalid.")
         run = self.current_authority(project_id, snapshot_id)
         self._require_same_authority(run, expected_run)
         return self._store.page_chunk_content(project_id, snapshot_id, run.id, limit, offset)
@@ -677,7 +675,7 @@ class ProcessingService:
         run = self.current_authority(project_id, snapshot_id)
         self._require_same_authority(run, expected_run)
         if len(chunk_ids) > 50:
-            raise ValueError("At most 50 current chunks may be read at once.")
+            raise PrerequisiteError("At most 50 current chunks may be read at once.")
         return self._store.chunks_by_id(project_id, snapshot_id, run.id, chunk_ids)
 
     @staticmethod

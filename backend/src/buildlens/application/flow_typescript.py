@@ -1,16 +1,17 @@
 """Stage 15 Milestone B: TS/TSX/JS call resolution, module resolution and framework semantics.
 
-Module resolution: Stage 13 relative specifiers (``import-resolution.v1``), then
-``ts-path-aliases.v1`` (tsconfig ``baseUrl``/``paths`` with an ``extends`` chain ≤ 3, read as
-data) and ``ts-workspace-packages.v1`` (in-repository ``package.json`` names, dist → source
-only through literal tsconfig ``outDir``/``rootDir``). React, TanStack Query, react-hook-form
-and request-descriptor semantics follow the source-verified contracts recorded for Milestone B.
+Imports, re-exports and barrels resolve through the shared ``import-resolution.v2`` resolver.
+Receivers are typed by construction, declared field and parameter types, and return types;
+interfaces have no body here, so a call through one stays a stated gap. React, TanStack Query,
+react-hook-form and request-descriptor semantics follow the source-verified contracts recorded
+for Milestone B.
 """
 
 from __future__ import annotations
 
-import posixpath
-from dataclasses import dataclass, field
+import hashlib
+import json
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID
 
@@ -19,15 +20,18 @@ from buildlens.application.flow_inputs import (
     FlowInput,
     ImportInput,
     ScopeView,
+    anonymous_values,
     call_key,
     jsx_key,
     scope_key,
 )
-from buildlens.application.semantic_catalog import ImportResolver
-from buildlens.domain.flow import FANOUT, HTTP_CAVEAT, RULES
-from buildlens.domain.flow_evidence import FlowCallsite, ModuleFact
+from buildlens.domain.flow import FANOUT, HTTP_CAVEAT, RULES, UNRESOLVED_NAMES
+from buildlens.domain.flow_evidence import FlowCallsite
 
-_EXTENSIONS = (".ts", ".tsx", ".d.ts", ".js", ".jsx")
+_DEPTH = 24  # links followed from one use: names, imports, re-exports, calls and fields
+_WRAPPERS = {"memo", "forwardRef"}
+_PLAIN = {"lit", "none", "name", "scope"}
+_VALUES = {"instance", "class", "scope", "special", "object", "module"}
 _GLOBALS = {
     "console",
     "window",
@@ -93,6 +97,11 @@ class TsTarget:
     tier: str = "derived"
     conditions: tuple[str, ...] = ()
     data: tuple[tuple[str, Any], ...] = ()
+    # The class a member was looked up on, and whether the object is exactly that class (it was
+    # constructed here) rather than possibly a subclass. ``after`` marks a ``super.m()`` lookup.
+    receiver: str | None = None
+    exact: bool = False
+    after: bool = False
 
     def get(self, key: str) -> Any:
         return dict(self.data).get(key)
@@ -100,14 +109,8 @@ class TsTarget:
     def weaker(self, tier: str, *conditions: str) -> TsTarget:
         order = ("observed", "derived", "inferred", "unknown")
         new = tier if order.index(tier) > order.index(self.tier) else self.tier
-        return TsTarget(
-            self.kind,
-            self.locator,
-            self.scope,
-            self.name,
-            new,
-            tuple(sorted(set(self.conditions) | set(conditions))),
-            self.data,
+        return replace(
+            self, tier=new, conditions=tuple(sorted(set(self.conditions) | set(conditions)))
         )
 
 
@@ -126,181 +129,20 @@ def _special(name: str, tier: str = "derived", *conditions: str, **data: Any) ->
 
 
 @dataclass(slots=True)
-class _Modules:
-    """Module resolution facts: tsconfig ``paths`` per directory and workspace packages."""
+class _Class:
+    """A class declaration: its members by name and the scope that declares it."""
 
-    resolver: ImportResolver
-    locators: frozenset[str]
-    tsconfigs: dict[str, ModuleFact] = field(default_factory=dict)
-    packages: dict[str, ModuleFact] = field(default_factory=dict)  # package name -> fact
-
-    def resolve(
-        self, locator: str, specifier: str | None
-    ) -> tuple[str | None, str, tuple[str, ...]]:
-        """(target locator, status, conditions) for an import specifier."""
-        base = self.resolver.specifier(locator, specifier)
-        if base.status == "resolved":
-            return base.locator, "resolved", ()
-        if base.status == "not_found" or not specifier:
-            return None, base.status, ()
-        aliased = self._alias(locator, specifier)
-        if aliased is not None:
-            return aliased
-        workspace = self._workspace(specifier)
-        if workspace is not None:
-            return workspace
-        return None, base.status, ("ALIAS_NOT_RESOLVED",) if base.status == "not_attempted" else ()
-
-    def _probe(self, path: str) -> str | None:
-        path = posixpath.normpath(path)
-        candidates = [path, *(path + ext for ext in _EXTENSIONS)]
-        stem, extension = posixpath.splitext(path)
-        if extension in {".js", ".jsx", ".mjs", ".cjs"}:
-            candidates += [stem + ".ts", stem + ".tsx"]
-        candidates += [posixpath.join(path, "index" + ext) for ext in _EXTENSIONS]
-        return next((c for c in candidates if c in self.locators), None)
-
-    def _config(
-        self, fact: ModuleFact, depth: int = 0
-    ) -> tuple[str | None, dict[str, list[str]] | None, str]:
-        """(baseUrl directory, paths, the directory paths are relative to) after ``extends``."""
-        directory = posixpath.dirname(fact.locator)
-        base_url, paths, paths_dir = None, None, directory
-        extends = fact.facts.get("extends")
-        if depth < 3 and isinstance(extends, str):
-            parent = self._extends(directory, extends)
-            if parent is not None:
-                base_url, paths, paths_dir = self._config(parent, depth + 1)
-        if fact.facts.get("baseUrl") is not None:
-            base_url = posixpath.normpath(posixpath.join(directory, fact.facts["baseUrl"]))
-        if fact.facts.get("paths") is not None:
-            paths, paths_dir = fact.facts["paths"], directory
-        return base_url, paths, paths_dir
-
-    def _extends(self, directory: str, extends: str) -> ModuleFact | None:
-        if extends.startswith("."):
-            target = posixpath.normpath(posixpath.join(directory, extends))
-            for candidate in (target, target + ".json"):
-                if candidate in self.tsconfigs:
-                    return self.tsconfigs[candidate]
-            return None
-        for name, package in self.packages.items():  # a workspace package's tsconfig file
-            if extends.startswith(name + "/"):
-                target = posixpath.join(
-                    posixpath.dirname(package.locator), extends[len(name) + 1 :]
-                )
-                for candidate in (target, target + ".json"):
-                    if candidate in self.tsconfigs:
-                        return self.tsconfigs[candidate]
-        return None
-
-    def _nearest(self, locator: str) -> ModuleFact | None:
-        directory = posixpath.dirname(locator)
-        while True:
-            for name in ("tsconfig.json", "tsconfig.app.json", "jsconfig.json"):
-                key = posixpath.join(directory, name) if directory else name
-                if key in self.tsconfigs:
-                    return self.tsconfigs[key]
-            if not directory:
-                return None
-            directory = posixpath.dirname(directory)
-
-    def _alias(
-        self, locator: str, specifier: str
-    ) -> tuple[str | None, str, tuple[str, ...]] | None:
-        fact = self._nearest(locator)
-        if fact is None:
-            return None
-        base_url, paths, paths_dir = self._config(fact)
-        root = base_url or paths_dir
-        for pattern, targets in sorted((paths or {}).items(), key=lambda item: -len(item[0])):
-            if pattern.endswith("*"):
-                prefix = pattern[:-1]
-                if not specifier.startswith(prefix):
-                    continue
-                rest = specifier[len(prefix) :]
-            elif pattern == specifier:
-                rest = ""
-            else:
-                continue
-            for target in targets:
-                found = self._probe(posixpath.join(root, target.replace("*", rest)))
-                if found:
-                    return found, "resolved", ("TSCONFIG_PATHS_TRUSTED",)
-            return None, "not_found", ("TSCONFIG_PATHS_TRUSTED",)
-        if base_url and not specifier.startswith((".", "/")):
-            found = self._probe(posixpath.join(base_url, specifier))
-            if found:
-                return found, "resolved", ("TSCONFIG_BASEURL_TRUSTED",)
-        return None
-
-    def _workspace(self, specifier: str) -> tuple[str | None, str, tuple[str, ...]] | None:
-        for name, fact in sorted(self.packages.items(), key=lambda item: -len(item[0])):
-            if specifier != name and not specifier.startswith(name + "/"):
-                continue
-            directory = posixpath.dirname(fact.locator)
-            subpath = specifier[len(name) :].lstrip("/")
-            targets = _export_targets(fact.facts, subpath)
-            config = self.tsconfigs.get(posixpath.join(directory, "tsconfig.json"))
-            for target in targets:
-                path = posixpath.normpath(posixpath.join(directory, target))
-                found = (
-                    self._probe(path) if path in self.locators or not path.endswith(".js") else None
-                )
-                if found:
-                    return found, "resolved", ("WORKSPACE_PACKAGE_SOURCE",)
-                if config is not None:
-                    out = config.facts.get("outDir")
-                    src = config.facts.get("rootDir")
-                    if out and src:
-                        out_dir = posixpath.normpath(posixpath.join(directory, out))
-                        src_dir = posixpath.normpath(posixpath.join(directory, src))
-                        if path.startswith(out_dir + "/"):
-                            mapped = src_dir + path[len(out_dir) :]
-                            stem = posixpath.splitext(mapped)[0]
-                            if stem.endswith(".d"):
-                                stem = stem[:-2]
-                            found = self._probe(stem)
-                            if found:
-                                return found, "resolved", ("WORKSPACE_DIST_TO_SOURCE_MAPPED",)
-            if subpath:
-                found = self._probe(posixpath.join(directory, subpath))
-                if found:
-                    return found, "resolved", ("WORKSPACE_PACKAGE_SOURCE",)
-            return None, "not_found", ("WORKSPACE_PACKAGE_NOT_RESOLVED",)
-        return None
-
-
-def _export_targets(facts: dict[str, Any], subpath: str) -> list[str]:
-    exports = facts.get("exports")
-    key = "." if not subpath else "./" + subpath
-    values: list[str] = []
-    entry: Any = None
-    if isinstance(exports, str) and key == ".":
-        entry = exports
-    elif isinstance(exports, dict):
-        entry = (
-            exports.get(key)
-            if any(k.startswith(".") for k in exports)
-            else (exports if key == "." else None)
-        )
-    for value in _conditional(entry):
-        values.append(value)
-    if key == ".":
-        values += [facts[k] for k in ("types", "module", "main") if isinstance(facts.get(k), str)]
-    return values
-
-
-def _conditional(entry: Any) -> list[str]:
-    """``exports`` conditions in priority import > default > types > require (D13)."""
-    if isinstance(entry, str):
-        return [entry]
-    if isinstance(entry, dict):
-        values: list[str] = []
-        for condition in ("import", "default", "types", "require", "node", "browser"):
-            values += _conditional(entry.get(condition))
-        return values
-    return []
+    key: str  # node key, ``tsclass:{locator}#{name}``
+    locator: str
+    name: str
+    defining: str
+    symbol: Any
+    extends: dict[str, Any] | None
+    line: int | None
+    fields: dict[str, dict[str, Any]] = field(default_factory=dict)
+    methods: dict[str, tuple[str, frozenset[str]]] = field(default_factory=dict)
+    parameters: dict[str, dict[str, Any]] = field(default_factory=dict)
+    initialisers: int = 0
 
 
 class TypeScriptFlow:
@@ -312,12 +154,14 @@ class TypeScriptFlow:
                 self.views[(sc.locator, sc.scope.key)] = ScopeView.of(sc)
         self.imports: dict[str, dict[str, ImportInput]] = {}
         for row in inp.imports:
-            if row.locator.endswith((".ts", ".tsx", ".js", ".jsx")) and row.form in {
-                "es_import",
-                "es_import_type",
-                "require",
-            }:
+            if row.form in {"es_import", "es_import_type", "require"}:
                 self.imports.setdefault(row.locator, {})[row.local_name] = row
+        # CommonJS: ``require`` calls by the digest their specifier literal carries.
+        self.requires: dict[tuple[str, str], ImportInput] = {
+            (row.locator, hashlib.sha256(str(row.from_module).encode()).hexdigest()): row
+            for row in inp.imports
+            if row.form == "require" and row.from_module
+        }
         self.exports: dict[str, list[Any]] = {}
         for export in inp.exports:
             self.exports.setdefault(export.locator, []).append(export)
@@ -327,21 +171,86 @@ class TypeScriptFlow:
             for v in self.views.values()
             if v.input.scope.owner_symbol_id is not None
         }
-        self.modules = _Modules(ImportResolver(inp.locators), inp.locators)
-        for fact in inp.module_facts:
-            if fact.kind == "tsconfig":
-                self.modules.tsconfigs[fact.locator] = fact
-            elif isinstance(fact.facts.get("name"), str):
-                self.modules.packages[fact.facts["name"]] = fact
+        self.modules, self.resolved_exports = facts.modules, facts.exports
         self.prop_bindings: dict[tuple[str, str, str], list[tuple[str, str]]] = {}
         # Effects per component (effect scope, deps or None, evidence) and state-setter calls
         # (callsite, component, state name, evidence), joined after all callsites.
         self.effects: dict[str, list[tuple[str, list[str] | None, str]]] = {}
         self.setters: list[tuple[str, str, str, str]] = []
-        self.class_symbols: dict[tuple[str, str], list[Any]] = {}
+        self.top: dict[tuple[str, str], list[Any]] = {}
+        self.defaults: dict[str, list[Any]] = {}
+        class_symbols: dict[tuple[str, str], list[Any]] = {}
+        members: dict[UUID, list[Any]] = {}
         for symbol in inp.symbols:
             if symbol.kind == "class":
-                self.class_symbols.setdefault((symbol.locator, symbol.name), []).append(symbol)
+                class_symbols.setdefault((symbol.locator, symbol.name), []).append(symbol)
+            if symbol.parent_id is None:
+                self.top.setdefault((symbol.locator, symbol.name), []).append(symbol)
+                if symbol.exported == "default":
+                    self.defaults.setdefault(symbol.locator, []).append(symbol)
+            elif symbol.kind == "method":
+                members.setdefault(symbol.parent_id, []).append(symbol)
+        self.classes: dict[str, _Class] = {}
+        self.class_of: dict[UUID, str] = {}  # class symbol -> class key
+        self.field_owner: dict[tuple[str, str], str] = {}  # scope of an arrow field -> class key
+        for (locator, scope), view in sorted(self.views.items()):
+            for binding in view.bindings:
+                if binding["kind"] == "class":
+                    symbols = class_symbols.get((locator, binding["name"]), [])
+                    self._class(
+                        locator, scope, binding, symbols[0] if len(symbols) == 1 else None, members
+                    )
+        self._chains: dict[str, tuple[list[str], bool]] = {}
+        self._subclasses: dict[str, list[str]] | None = None
+        self._active: set[tuple[Any, ...]] = set()
+        self._found: dict[tuple[Any, ...], list[TsTarget]] = {}
+        self._cuts = 0
+        self.known = {
+            s.name
+            for s in inp.symbols
+            if s.locator in self.imports or s.locator in {loc for loc, _ in self.views}
+        }
+
+    def _class(
+        self,
+        locator: str,
+        scope: str,
+        binding: dict[str, Any],
+        symbol: Any,
+        members: dict[UUID, list[Any]],
+    ) -> None:
+        value = binding.get("value") or {}
+        key = f"tsclass:{locator}#{binding['name']}"
+        if key in self.classes:  # the same name declared again in another scope
+            key = f"{key}@{scope}"
+        found = _Class(
+            key,
+            locator,
+            binding["name"],
+            scope,
+            symbol,
+            value.get("extends"),
+            (value.get("span") or [None])[0],
+            {str(f["name"]): f for f in value.get("fields") or []},
+            initialisers=int(value.get("instance_fields") or 0),
+        )
+        for member in members.get(symbol.id, []) if symbol is not None else []:
+            view = self.by_owner.get(member.id)
+            if view is None:
+                continue
+            modifiers = frozenset(view.input.scope.summary.get("modifiers") or [])
+            if "set" not in modifiers:
+                found.methods[member.name] = (view.input.scope.key, modifiers)
+            if member.name == "constructor":
+                found.parameters = {str(p["name"]): p for p in view.parameters if p.get("property")}
+        for name, declared in found.fields.items():
+            made = declared.get("value") or {}
+            if made.get("k") == "scope" and made.get("key"):
+                self.field_owner[(locator, made["key"])] = key
+                found.methods.setdefault(name, (made["key"], frozenset()))
+        self.classes[key] = found
+        if symbol is not None:
+            self.class_of[symbol.id] = key
 
     # ----------------------------------------------------------------- lookup
 
@@ -349,11 +258,34 @@ class TypeScriptFlow:
         key = view.input.scope.parent_key
         return self.views.get((view.input.locator, key)) if key else None
 
+    def _cut(self, code: str) -> list[TsTarget]:
+        """A search given up by a limit or a cycle: the answer depends on where it started, so
+        no enclosing lookup may be remembered."""
+        self._cuts += 1
+        return [_unknown(code)]
+
     def lookup(
         self, view: ScopeView, name: str, node: int | None, depth: int = 0
     ) -> list[TsTarget]:
-        if depth > 6:
-            return [_unknown("RESOLUTION_DEPTH")]
+        """What a name may be at a point of its scope. Whole answers are remembered."""
+        key = ("lookup", view.input.locator, view.input.scope.key, name, node)
+        if key in self._found:
+            return self._found[key]
+        if key in self._active:
+            return self._cut("RESOLUTION_CYCLE")
+        if depth > _DEPTH:
+            return self._cut("RESOLUTION_DEPTH")
+        before = self._cuts
+        self._active.add(key)
+        try:
+            found = self._lookup(view, name, node, depth)
+        finally:
+            self._active.discard(key)
+        if self._cuts == before:
+            self._found[key] = found
+        return found
+
+    def _lookup(self, view: ScopeView, name: str, node: int | None, depth: int) -> list[TsTarget]:
         if name in view.by_name:
             bindings = view.reaching_at(name, node) if node is not None else view.by_name[name]
             if not bindings:
@@ -394,90 +326,105 @@ class TypeScriptFlow:
         return values[: FANOUT + 1]
 
     def import_target(self, row: ImportInput, depth: int) -> list[TsTarget]:
-        specifier = row.from_module
-        target, status, conditions = self.modules.resolve(row.locator, specifier)
+        specifier = str(row.from_module or "")
+        resolved = self.modules.typescript(row.locator, row.from_module)
         evidence = (("import", row.row_digest),)
-        if target is None:
-            if status == "external":
-                qual = f"{specifier}.{row.name}" if row.name not in {"*", ""} else str(specifier)
-                return [
-                    TsTarget(
-                        "external",
-                        name=qual,
-                        tier="derived",
-                        conditions=(f"EXTERNAL_PACKAGE:{_package(specifier or '')}",),
-                        data=evidence,
-                    )
-                ]
-            return [_unknown(conditions[0] if conditions else f"IMPORT_{status.upper()}")]
-        tier = (
-            "inferred"
-            if any(c in {"WORKSPACE_DIST_TO_SOURCE_MAPPED"} for c in conditions)
-            else "derived"
-        )
+        undeclared = resolved.reason == "PACKAGE_NOT_DECLARED"
+        if resolved.status == "external" or undeclared:
+            # A package no manifest declares is outside the repository all the same; the missing
+            # declaration is stated.
+            qual = f"{specifier}.{row.name}" if row.name not in {"*", ""} else specifier
+            return [
+                TsTarget(
+                    "external",
+                    name=qual,
+                    tier="inferred" if undeclared else "derived",
+                    conditions=(
+                        f"EXTERNAL_PACKAGE:{_package(specifier)}",
+                        *((resolved.reason,) if undeclared else resolved.conditions),
+                    ),
+                    data=evidence,
+                )
+            ]
+        if resolved.status != "resolved" or resolved.locator is None:
+            code = "AMBIGUOUS" if resolved.status == "ambiguous" else "NOT_FOUND"
+            return [
+                TsTarget(
+                    "unknown",
+                    name=f"IMPORT_{code}",
+                    tier="unknown",
+                    conditions=(f"IMPORT_{code}", resolved.reason),
+                )
+            ]
         if row.name == "*":
-            return [TsTarget("module", target, tier=tier, conditions=conditions, data=evidence)]
-        return [t.weaker(tier, *conditions) for t in self.exported(target, row.name, depth + 1)]
+            found = [TsTarget("module", resolved.locator, data=evidence)]
+        else:
+            found = self.exported(resolved.locator, row.name, depth + 1)
+        return [t.weaker(resolved.tier, *resolved.conditions) for t in found]
 
     def exported(self, locator: str, name: str, depth: int) -> list[TsTarget]:
-        if depth > 6:
-            return [_unknown("RESOLUTION_DEPTH")]
-        for symbol in self.inp.symbols:
-            if symbol.locator != locator or symbol.parent_id is not None:
-                continue
-            if (name == "default" and symbol.exported == "default") or (
-                symbol.exported == "named" and symbol.name == name
-            ):
-                view = self.by_owner.get(symbol.id)
-                if symbol.kind == "class":
-                    module_view = self.views.get((locator, "m"))
-                    for binding in module_view.by_name.get(symbol.name, []) if module_view else []:
-                        if binding["kind"] == "class" and module_view is not None:
-                            return self.interpret(module_view, binding, depth + 1)
+        """What a module exports under ``name``, followed to the module that defines it."""
+        if depth > _DEPTH:
+            return self._cut("RESOLUTION_DEPTH")
+        found = self.resolved_exports.symbol(locator, name)
+        if found.status == "resolved" and found.locator:
+            targets = (
+                [TsTarget("module", found.locator)]
+                if found.name is None
+                else self._defined(found.locator, found.name, depth + 1)
+            )
+            return [t.weaker(found.tier, *found.conditions) for t in targets]
+        if found.status == "external":
+            for row in self.exports.get(found.hops[-1] if found.hops else locator, []):
+                if row.kind == "reexport" and row.name == name and row.source_module:
+                    package = _package(row.source_module)
                     return [
                         TsTarget(
-                            "class", locator, name=symbol.name, data=(("symbol", str(symbol.id)),)
+                            "external",
+                            name=f"{row.source_module}.{row.local_name or name}",
+                            conditions=(f"EXTERNAL_PACKAGE:{package}",),
                         )
                     ]
-                if view is not None:
-                    return [TsTarget("scope", locator, view.input.scope.key)]
+        # A name the export rows do not explain may still be a module-level binding.
         module = self.views.get((locator, "m"))
-        for export in self.exports.get(locator, []):
-            if export.kind in {"named", "default", "commonjs"} and (
-                export.name == name or (name == "default" and export.kind == "default")
-            ):
-                local = export.local_name or export.name
-                if export.source_module:
-                    target, _, conditions = self.modules.resolve(locator, export.source_module)
-                    if target:
-                        return [
-                            t.weaker("derived", *conditions)
-                            for t in self.exported(target, local or name, depth + 1)
-                        ]
-                if module is not None and local and local in module.by_name:
-                    return self.lookup(module, local, None, depth + 1)
-                row = self.imports.get(locator, {}).get(local or "")
-                if row is not None:
-                    return self.import_target(row, depth + 1)
-            if export.kind == "reexport" and export.name == name and export.source_module:
-                target, _, conditions = self.modules.resolve(locator, export.source_module)
-                if target:
-                    return [
-                        t.weaker("derived", *conditions)
-                        for t in self.exported(target, export.local_name or name, depth + 1)
-                    ]
-        for export in self.exports.get(locator, []):
-            if export.kind == "reexport_all" and export.source_module:
-                target, _, conditions = self.modules.resolve(locator, export.source_module)
-                if target:
-                    found = [
-                        t for t in self.exported(target, name, depth + 1) if t.kind != "unknown"
-                    ]
-                    if found:
-                        return [t.weaker("derived", *conditions) for t in found]
         if module is not None and name in module.by_name:
             return self.lookup(module, name, None, depth + 1)
-        return [_unknown("NAME_NOT_EXPORTED")]
+        if stored := self._commonjs(module, name, depth):
+            return stored
+        code = "NAME_NOT_EXPORTED" if found.reason == "NAME_NOT_FOUND" else found.reason
+        return [_unknown(code)]
+
+    def _commonjs(self, module: ScopeView | None, name: str, depth: int) -> list[TsTarget]:
+        """A name stored on ``exports`` or in the object assigned to ``module.exports``."""
+        if module is None:
+            return []
+        for binding in (f"exports.{name}", f"module.exports.{name}"):
+            if binding in module.by_name:
+                return self.lookup(module, binding, None, depth + 1)
+        if "module.exports" not in module.by_name:
+            return []
+        return [
+            found
+            for t in self.lookup(module, "module.exports", None, depth + 1)
+            for found in self._member(t, name, depth + 1)
+        ]
+
+    def _defined(self, locator: str, name: str, depth: int) -> list[TsTarget]:
+        module = self.views.get((locator, "m"))
+        if module is not None and name in module.by_name:
+            return self.lookup(module, name, None, depth + 1)
+        symbols = self.defaults.get(locator, []) if name == "default" else []
+        for symbol in symbols or self.top.get((locator, name), []):
+            view = self.by_owner.get(symbol.id)
+            if view is not None:
+                return [TsTarget("scope", locator, view.input.scope.key)]
+            if symbol.id in self.class_of:
+                return [self._class_target(self.class_of[symbol.id])]
+        return self._commonjs(module, name, depth) or [_unknown("EXPORT_VALUE_UNKNOWN")]
+
+    def _class_target(self, key: str) -> TsTarget:
+        cls = self.classes[key]
+        return TsTarget("class", cls.locator, name=cls.name, data=(("class", key),), exact=True)
 
     def interpret(self, view: ScopeView, binding: dict[str, Any], depth: int) -> list[TsTarget]:
         kind, value = binding["kind"], binding.get("value") or {}
@@ -486,17 +433,17 @@ class TypeScriptFlow:
             key = value.get("key")
             return [TsTarget("scope", locator, key)] if key else [_unknown("SCOPE_NOT_PLANNED")]
         if kind == "class":
-            symbols = self.class_symbols.get((locator, binding["name"]), [])
-            data: list[tuple[str, Any]] = [
-                ("defining", view.input.scope.key),
-                ("fields", int(value.get("instance_fields") or 0)),
-            ]
-            if len(symbols) == 1:
-                data.append(("symbol", str(symbols[0].id)))
-            if value.get("extends"):
-                data.append(("extends", _freeze(value["extends"])))
-            return [TsTarget("class", locator, name=binding["name"], data=tuple(data))]
+            for key in (
+                f"tsclass:{locator}#{binding['name']}@{view.input.scope.key}",
+                f"tsclass:{locator}#{binding['name']}",
+            ):
+                if key in self.classes:
+                    return [self._class_target(key)]
+            return [_unknown("CLASS_NOT_PLANNED")]
         if kind == "param":
+            typed = self._parameter_type(view, value, depth)
+            if typed:
+                return typed
             if value.get("k") == "property" and (value.get("from") or {}).get("k") == "param":
                 return [
                     TsTarget(
@@ -519,16 +466,58 @@ class TypeScriptFlow:
                     conditions=("CALLABLE_PARAMETER",),
                 )
             ]
-        if kind in {"declare", "assign"}:
-            return self.value(view, value, binding["node"], depth)
+        if kind in {"declare", "assign", "attribute_store"}:
+            found = self.value(view, value, binding["node"], depth)
+            if binding.get("type") and not any(t.kind in _VALUES for t in found):
+                typed = self.type_of(view, binding["type"], depth)
+                return [t.weaker("inferred", "ANNOTATION_TRUSTED") for t in typed] or found
+            return found
         return [_unknown("VALUE_KIND_" + kind.upper())]
+
+    def _parameter_type(self, view: ScopeView, value: dict[str, Any], depth: int) -> list[TsTarget]:
+        if value.get("k") != "param":
+            return []
+        index = int(value.get("index") or 0)
+        declared = view.parameters[index].get("type") if index < len(view.parameters) else None
+        return [
+            t.weaker("inferred", "ANNOTATION_TRUSTED")
+            for t in (self.type_of(view, declared, depth) if declared else [])
+        ]
+
+    def type_of(
+        self, view: ScopeView, shape: dict[str, Any] | None, depth: int, *, awaited: bool = False
+    ) -> list[TsTarget]:
+        """Instances of the repository classes a type names. ``Promise<T>`` counts only for an
+        awaited value. Interfaces, type aliases and primitives give nothing."""
+        shape = shape or {}
+        k = shape.get("k")
+        if depth > _DEPTH:
+            self._cuts += 1
+            return []
+        if k == "union":
+            items = [i for i in shape.get("items") or [] if i.get("k") != "lit"]
+            found = [t for i in items for t in self.type_of(view, i, depth + 1, awaited=awaited)]
+            several = len(items) > 1
+            return [t.weaker("inferred", "UNION_ALTERNATIVES") for t in found] if several else found
+        if k == "subscript":
+            head, index = shape.get("value") or {}, shape.get("index") or []
+            if head.get("id") == "Promise":
+                return self.type_of(view, index[0], depth + 1) if awaited and index else []
+            return self.type_of(view, head, depth + 1)
+        if k not in {"name", "attr"}:
+            return []
+        return [
+            replace(t, kind="instance", exact=False)
+            for t in self.callee(view, shape, None, depth + 1)
+            if t.kind == "class"
+        ]
 
     def value(
         self, view: ScopeView, value: dict[str, Any], node: int | None, depth: int
     ) -> list[TsTarget]:
         k = value.get("k")
-        if depth > 6:
-            return [_unknown("RESOLUTION_DEPTH")]
+        if depth > _DEPTH:
+            return self._cut("RESOLUTION_DEPTH")
         if k == "scope":
             key = value.get("key")
             return (
@@ -551,19 +540,45 @@ class TypeScriptFlow:
             ] or [_unknown("FALLBACK_UNKNOWN")]
         if k in {"call", "new"}:
             return self.call_value(view, value, node, depth)
+        if k == "await":
+            inner = value.get("value") or {}
+            if inner.get("k") == "call":
+                return self.call_value(view, inner, node, depth, awaited=True)
+            return self.value(view, inner, node, depth + 1)
+        if k == "object":
+            return [
+                TsTarget(
+                    "object",
+                    view.input.locator,
+                    view.input.scope.key,
+                    data=(("shape", _freeze(value)),),
+                )
+            ]
         if k in {"property", "unpack"}:
             source = value.get("from") or {}
-            if source.get("k") == "call":
-                made = self.call_value(view, source, node, depth)
+            if source.get("k") in {"call", "await", "name"}:
+                made = self.value(view, source, node, depth + 1)
                 if k == "property":
                     return [t for m in made for t in self._property(m, value.get("key"))]
                 return [t for m in made for t in self._unpacked(m, int(value.get("index", 0)))]
         return [_unknown("VALUE_" + str(k).upper())]
 
     def call_value(
-        self, view: ScopeView, shape: dict[str, Any], node: int | None, depth: int
+        self,
+        view: ScopeView,
+        shape: dict[str, Any],
+        node: int | None,
+        depth: int,
+        *,
+        awaited: bool = False,
     ) -> list[TsTarget]:
-        callees = self.callee(view, shape.get("callee") or {}, node, depth + 1)
+        callee = shape.get("callee") or {}
+        if callee.get("k") == "name" and callee.get("id") == "require":
+            literal = (shape.get("args") or [{}])[0].get("sha256")
+            row = self.requires.get((view.input.locator, str(literal)))
+            if row is not None:
+                return self.import_target(replace(row, name="*"), depth + 1)
+        callees = self.callee(view, callee, node, depth + 1)
         results: list[TsTarget] = []
         for t in callees:
             qual = t.name or ""
@@ -576,8 +591,21 @@ class TypeScriptFlow:
                         tier=t.tier,
                         conditions=t.conditions,
                         data=t.data,
+                        exact=t.exact,
                     )
                 )
+            elif (
+                t.kind == "external"
+                and _package(qual) == "react"
+                and qual.rsplit(".", 1)[-1] in _WRAPPERS
+            ):
+                args = shape.get("args") or []
+                results += [
+                    v.weaker("derived", "COMPONENT_WRAPPER")
+                    for v in (self.value(view, args[0], node, depth + 1) if args else [])
+                ]
+            elif t.kind == "external" and _package(qual) == "react" and qual.endswith(".lazy"):
+                results.append(_unknown("LAZY_COMPONENT"))
             elif (
                 t.kind == "external" and _package(qual) == "react" and qual.endswith(".useCallback")
             ):
@@ -639,32 +667,57 @@ class TypeScriptFlow:
                     )
                 )
             elif t.kind == "scope":
-                results += self._returned(t, depth + 1)
+                results += self._returned(t, depth + 1, awaited)
             else:
                 results.append(_unknown("CALL_RESULT_UNKNOWN"))
         return results or [_unknown("CALL_RESULT_UNKNOWN")]
 
-    def _returned(self, function: TsTarget, depth: int) -> list[TsTarget]:
-        """What a repository function returns, when it is a recognised factory."""
+    def _returned(self, function: TsTarget, depth: int, awaited: bool = False) -> list[TsTarget]:
+        """What a repository function returns: a recognised factory, its declared class, or what
+        its ``return`` statements resolve to. An un-awaited async call returns a promise."""
         view = self.views.get((function.locator or "", function.scope or ""))
-        if view is None or depth > 5:
+        if view is None:
             return [_unknown("CALL_RESULT_UNKNOWN")]
-        values: list[TsTarget] = []
-        for shape in view.input.scope.summary.get("returns") or []:
-            if shape.get("k") == "object" and self._client_object(view, shape):
-                values.append(
-                    _special(
-                        "api_client",
-                        "inferred",
-                        "DESCRIPTOR_CLIENT_FACTORY_SHAPE",
-                        package="repository",
+        if depth > _DEPTH:
+            return self._cut("RESOLUTION_DEPTH")
+        scope = view.input.scope
+        if scope.callable_kind == "js_async_function" and not awaited:
+            return [_unknown("PROMISE_VALUE")]
+        guard = ("returned", view.input.locator, scope.key)
+        if guard in self._active:
+            return self._cut("CALL_RESULT_RECURSION")
+        self._active.add(guard)
+        try:
+            values: list[TsTarget] = []
+            opaque = False
+            for shape in scope.summary.get("returns") or []:
+                if shape.get("k") == "object" and self._client_object(view, shape):
+                    values.append(
+                        _special(
+                            "api_client",
+                            "inferred",
+                            "DESCRIPTOR_CLIENT_FACTORY_SHAPE",
+                            package="repository",
+                        )
                     )
-                )
-            elif shape.get("k") in {"call", "new", "name", "attr"}:
-                values += [
-                    t for t in self.value(view, shape, None, depth + 1) if t.kind == "special"
+                elif shape.get("k") not in {"lit", "none", "jsx"}:
+                    found = self.value(view, shape, None, depth + 1)
+                    values += [t for t in found if t.kind in _VALUES]
+                    opaque = opaque or any(t.kind not in _VALUES for t in found)
+            if not values:
+                values = [
+                    t.weaker("inferred", "RETURN_ANNOTATION_TRUSTED")
+                    for t in self.type_of(
+                        view, scope.summary.get("return_annotation"), depth, awaited=awaited
+                    )
                 ]
-        return values or [_unknown("CALL_RESULT_UNKNOWN")]
+        finally:
+            self._active.discard(guard)
+        partial = ("RETURN_PARTIALLY_RESOLVED",) if opaque else ()
+        return [
+            t if t.kind == "special" else t.weaker("inferred", "RETURN_VALUE_INFERRED", *partial)
+            for t in values
+        ] or [_unknown("CALL_RESULT_UNKNOWN")]
 
     def _client_object(self, view: ScopeView, shape: dict[str, Any]) -> bool:
         """A vendored request client: an object with ≥3 HTTP-verb keys and ``request``, built in a
@@ -697,6 +750,8 @@ class TypeScriptFlow:
                     **dict(target.data),
                 )
             ]
+        if target.kind in {"object", "instance", "module"}:
+            return self._member(target, str(key), 2)
         return [_unknown("PROPERTY_UNKNOWN")]
 
     def _unpacked(self, target: TsTarget, index: int) -> list[TsTarget]:
@@ -719,22 +774,33 @@ class TypeScriptFlow:
         if k in {"call", "new"}:
             return [_unknown("CALL_RESULT_RECEIVER")]
         if k == "super":
-            base = self._base_class(view, depth)
-            if base is None:
+            own = next((str(t.get("class")) for t in self._this(view) if t.get("class")), None)
+            if own is None:
                 return [_unknown("SUPER_CLASS_UNKNOWN")]
-            constructor = self._constructor(base)
+            order, complete = self.chain(own)
+            constructor = self._method_in(order[1:], "constructor")
             if constructor is None:
-                return [_unknown("SUPER_CONSTRUCTOR_IMPLICIT")]
+                return [
+                    _unknown("SUPER_CONSTRUCTOR_IMPLICIT" if complete else "SUPER_CLASS_UNKNOWN")
+                ]
             return [constructor.weaker("derived", "SUPER_CONSTRUCTOR")]
         return [_unknown("DYNAMIC_CALLEE")]
 
     def attribute(
-        self, view: ScopeView, shape: dict[str, Any], node: int | None, depth: int
+        self,
+        view: ScopeView,
+        shape: dict[str, Any],
+        node: int | None,
+        depth: int,
+        read: list[TsTarget] | None = None,
     ) -> list[TsTarget]:
+        """Follow a member chain. ``read`` collects the accessors it runs."""
         root = shape.get("root") or {}
         path = list(shape.get("path") or [])
         if root.get("k") == "this":
             current = self._this(view)
+        elif root.get("k") == "super":
+            current = [replace(t, after=True) for t in self._this(view)]
         elif root.get("k") in {"name", "fallback"}:
             current = self.callee(view, root, node, depth + 1)
         elif root.get("k") in {"call", "new"}:
@@ -744,25 +810,145 @@ class TypeScriptFlow:
         for attribute in path:
             nxt: list[TsTarget] = []
             for t in current:
-                nxt += self._member(t, attribute, depth)
+                for found in self._member(t, attribute, depth):
+                    if not found.get("accessor"):
+                        nxt.append(found)
+                        continue
+                    if read is not None:
+                        read.append(found)
+                    nxt += self._returned(found, depth + 1)
             current = self._merge(nxt, 1)
         return current
 
     def _this(self, view: ScopeView) -> list[TsTarget]:
+        """``this`` in a method, an arrow field, or an arrow inside either. A ``function`` has its
+        own ``this``, which is not known."""
         cursor: ScopeView | None = view
-        while cursor is not None and cursor.input.scope.kind != "method":
+        while cursor is not None:
+            scope = cursor.input.scope
+            key = self.field_owner.get((cursor.input.locator, scope.key))
+            if scope.kind == "method" and scope.owner_symbol_id is not None:
+                owner = self.symbols.get(scope.owner_symbol_id)
+                key = self.class_of.get(owner.parent_id) if owner and owner.parent_id else None
+            if key is not None:
+                return [replace(self._class_target(key), kind="instance", exact=False)]
+            if scope.kind in {"function", "function_expression", "method", "module"}:
+                break
             cursor = self.parent(cursor)
-        if cursor is None or cursor.input.scope.owner_symbol_id is None:
-            return [_unknown("THIS_UNKNOWN")]
-        owner = self.symbols.get(cursor.input.scope.owner_symbol_id)
-        parent = self.symbols.get(owner.parent_id) if owner and owner.parent_id else None
-        if parent is None or parent.kind != "class":
-            return [_unknown("THIS_UNKNOWN")]
-        return [
-            TsTarget(
-                "instance", parent.locator, name=parent.name, data=(("symbol", str(parent.id)),)
-            )
-        ]
+        return [_unknown("THIS_UNKNOWN")]
+
+    def chain(self, key: str) -> tuple[list[str], bool]:
+        """A class and its resolved bases, nearest first; the flag is False when a base is
+        external or unresolved, so a member may come from a class that is not visible."""
+        if key not in self._chains:
+            order, complete, current = [key], True, self.classes[key]
+            while current.extends:
+                defining = self.views.get((current.locator, current.defining))
+                bases = [
+                    t.get("class")
+                    for t in (self.value(defining, current.extends, None, 1) if defining else [])
+                    if t.kind == "class"
+                ]
+                if len(bases) != 1 or bases[0] in order:
+                    complete = False
+                    break
+                order.append(bases[0])
+                current = self.classes[bases[0]]
+            self._chains[key] = (order, complete)
+        return self._chains[key]
+
+    def subclasses(self, key: str) -> list[str]:
+        if self._subclasses is None:
+            found: dict[str, list[str]] = {}
+            for other in self.classes:
+                for base in self.chain(other)[0][1:]:
+                    found.setdefault(base, []).append(other)
+            self._subclasses = found
+        return self._subclasses.get(key, [])
+
+    def _method_in(self, order: list[str], name: str) -> TsTarget | None:
+        for key in order:
+            found = self.classes[key].methods.get(name)
+            if found is not None:
+                data = (("accessor", True),) if "get" in found[1] else ()
+                return TsTarget("scope", self.classes[key].locator, found[0], data=data)
+        return None
+
+    def _instance_member(self, t: TsTarget, attribute: str, depth: int) -> list[TsTarget]:
+        key = str(t.get("class"))
+        order, complete = self.chain(key)
+        weak = () if complete else ("BASE_CLASS_UNRESOLVED",)
+        found = self._method_in(order[1:] if t.after else order, attribute)
+        if found is not None:
+            own = attribute in self.classes[key].methods and not t.after
+            sure = own or complete
+            found = found.weaker("derived" if sure else "inferred", *(() if sure else weak))
+            return [
+                replace(
+                    found.weaker(t.tier, *t.conditions), receiver=key, exact=t.exact, after=t.after
+                )
+            ]
+        guard = ("member", key, attribute)
+        if t.kind == "instance" and guard in self._active:
+            self._cuts += 1
+        elif t.kind == "instance":
+            self._active.add(guard)
+            try:
+                typed = self._field(order, attribute, depth)
+            finally:
+                self._active.discard(guard)
+            if typed:
+                return [x.weaker(t.tier, *t.conditions) for x in typed]
+        if not t.exact and any(
+            self._method_in(self.chain(sub)[0], attribute) for sub in self.subclasses(key)
+        ):
+            return [
+                TsTarget(
+                    "unknown",
+                    scope=attribute,
+                    name="ATTRIBUTE_ONLY_IN_SUBCLASSES",
+                    tier="unknown",
+                    receiver=key,
+                )
+            ]
+        return [_unknown("ATTRIBUTE_NOT_FOUND" if complete else "BASE_CLASS_UNRESOLVED")]
+
+    def _field(self, order: list[str], attribute: str, depth: int) -> list[TsTarget]:
+        """The type of a field: its declaration, a promoted constructor parameter, its
+        initialiser, else every value the constructor stores in it."""
+        for key in order:
+            cls = self.classes[key]
+            view = self.views.get((cls.locator, cls.defining))
+            if view is None:
+                continue
+            for declared in (cls.fields.get(attribute), cls.parameters.get(attribute)):
+                if declared is None:
+                    continue
+                typed = self.type_of(view, declared.get("type"), depth + 1)
+                if typed:
+                    return [t.weaker("inferred", "FIELD_ANNOTATION_TRUSTED") for t in typed]
+                made = self.value(view, declared.get("value") or {}, None, depth + 1)
+                known = [t for t in made if t.kind in _VALUES]
+                if known:
+                    return [t.weaker("inferred", "FIELD_TYPE_FROM_ASSIGNMENT") for t in known]
+            constructor = cls.methods.get("constructor")
+            body = self.views.get((cls.locator, constructor[0])) if constructor else None
+            stores = body.by_name.get(f"this.{attribute}", []) if body else []
+            found = [
+                t
+                for b in stores
+                for t in (
+                    self.value(body, b.get("value") or {}, b["node"], depth + 1) if body else []
+                )
+                if t.kind in _VALUES
+            ]
+            if found:
+                several = ("FIELD_ASSIGNED_SEVERAL_TYPES",) if len(stores) > 1 else ()
+                return [
+                    t.weaker("inferred", "FIELD_TYPE_FROM_ASSIGNMENT", *several)
+                    for t in self._merge(found, len(stores))
+                ]
+        return []
 
     def _member(self, t: TsTarget, attribute: str, depth: int) -> list[TsTarget]:
         if t.kind == "module" and t.locator:
@@ -770,26 +956,21 @@ class TypeScriptFlow:
                 x.weaker(t.tier, *t.conditions)
                 for x in self.exported(t.locator, attribute, depth + 1)
             ]
-        if t.kind in {"class", "instance"} and t.locator:
-            class_id = t.get("symbol")
-            for symbol in self.inp.symbols:
-                if (
-                    symbol.kind == "method"
-                    and str(symbol.parent_id) == class_id
-                    and symbol.name == attribute
-                ):
-                    view = self.by_owner.get(symbol.id)
-                    if view is not None:
-                        return [
-                            TsTarget(
-                                "scope",
-                                view.input.locator,
-                                view.input.scope.key,
-                                tier=t.tier,
-                                conditions=t.conditions,
-                            )
-                        ]
-            return [_unknown("ATTRIBUTE_NOT_FOUND")]
+        if t.kind in {"class", "instance"} and t.get("class"):
+            return self._instance_member(t, attribute, depth)
+        if t.kind == "object":
+            shape = _thaw(t.get("shape"))
+            view = self.views.get((t.locator or "", t.scope or ""))
+            found = _object(shape).get(attribute)
+            if found is not None and view is not None:
+                return [
+                    x.weaker(t.tier, *t.conditions)
+                    for x in self.value(view, found, None, depth + 1)
+                ]
+            whole = int(shape.get("size") or 0) == len(shape.get("keys") or []) and not any(
+                k.get("spread") for k in shape.get("keys") or []
+            )
+            return [_unknown("ATTRIBUTE_NOT_FOUND" if whole else "OBJECT_NOT_LITERAL")]
         if t.kind == "external":
             return [
                 TsTarget(
@@ -845,6 +1026,8 @@ class TypeScriptFlow:
                     "truncated": sc.scope.truncated,
                     "identity": self._identity(sc.scope.owner_symbol_id),
                     "language": sc.language,
+                    **self._membership(view),
+                    **self._unresolved_references(view),
                 },
                 [self.em.scope_ev(sc)],
             )
@@ -861,12 +1044,222 @@ class TypeScriptFlow:
                     locator,
                     [self.em.scope_ev(sc)],
                 )
+        for cls in self.classes.values():
+            self.declare(cls)
         for view in self.views.values():
             self.jsx(view)
+        for _, view in sorted(self.views.items()):
+            self.references(view)
+        for locator, key in anonymous_values(self.views):
+            sc = self.views[(locator, key)].input
+            self.em.edge(
+                "references_value",
+                scope_key(locator, str(sc.scope.parent_key)),
+                scope_key(locator, key),
+                "observed",
+                RULES["references"],
+                ("FUNCTION_VALUE_CREATED_HERE",),
+                {"sites": 1, "lines": [sc.scope.span.start_line]},
+                [self.em.scope_ev(sc)],
+            )
         for (_, _), view in sorted(self.views.items()):
             for callsite in view.input.scope.callsites:
                 self.callsite(view, callsite, endpoints)
         self.reruns()
+
+    # ----------------------------------------------------------------- declarations and values
+
+    def _node(self, t: TsTarget) -> str | None:
+        """The flow node of a declaration, or None for anything that is not one."""
+        if t.kind == "scope" and t.locator and t.scope:
+            return scope_key(t.locator, t.scope)
+        return str(t.get("class")) if t.kind == "class" else None
+
+    def _use(
+        self,
+        relation: str,
+        source: str,
+        view: ScopeView,
+        uses: list[tuple[TsTarget, int | None]],
+        **attributes: Any,
+    ) -> None:
+        self.em.uses(
+            relation,
+            source,
+            [
+                (node, t.tier, t.conditions, line)
+                for t, line in uses
+                if (node := self._node(t)) is not None
+            ],
+            RULES["references"],
+            [self.em.scope_ev(view.input)],
+            **attributes,
+        )
+
+    def _types(
+        self, view: ScopeView, shapes: list[dict[str, Any] | None], line: int | None
+    ) -> list[tuple[TsTarget, int | None]]:
+        return [
+            (t, line)
+            for shape in shapes
+            for name in _type_names(shape or {})
+            for t in self.callee(view, name, None, 1)
+            if t.kind == "class"
+        ]
+
+    def declare(self, cls: _Class) -> None:
+        """The class node, what it extends, the types its fields name and what its field
+        initialisers construct or call. Initialisers run once per ``new``."""
+        view = self.views[(cls.locator, cls.defining)]
+        em, evidence = self.em, [self.em.scope_ev(view.input)]
+        complete = self.chain(cls.key)[1]
+        em.node(
+            cls.key,
+            "scope",
+            cls.name,
+            cls.locator,
+            {
+                "kind": "class",
+                "identity": self._identity(cls.symbol.id if cls.symbol is not None else None),
+                "language": view.input.language,
+                **({} if complete else {"bases_incomplete": True}),
+            },
+            evidence,
+        )
+        if cls.extends:
+            bases = self.value(view, cls.extends, None, 1)
+            self._use("inherits", cls.key, view, [(t, cls.line) for t in bases])
+        declared = [*cls.fields.values(), *cls.parameters.values()]
+        self._use(
+            "references_type",
+            cls.key,
+            view,
+            self._types(view, [d.get("type") for d in declared], cls.line),
+        )
+        for name, declared_field in sorted(cls.fields.items()):
+            value = declared_field.get("value") or {}
+            if value.get("k") not in {"new", "call"} or declared_field.get("static"):
+                continue  # a static initialiser runs once, where the class is defined
+            for t in self.callee(view, value.get("callee") or {}, None, 1):
+                node = self._node(t)
+                if node is None:
+                    continue
+                em.edge(
+                    "constructs" if t.kind == "class" else "invokes",
+                    cls.key,
+                    node,
+                    t.tier,
+                    RULES["ts_construction"],
+                    (*t.conditions, "RUNS_AT_CONSTRUCTION"),
+                    {"field": name},
+                    evidence,
+                )
+
+    def references(self, view: ScopeView) -> None:
+        """Functions and classes read as values, accessors a member read runs, and classes a
+        declaration names as types. A callee is a callsite, not a reference."""
+        values: list[tuple[TsTarget, int | None]] = []
+        getters: list[tuple[TsTarget, int | None]] = []
+        for ref in view.input.scope.summary.get("value_refs") or []:
+            shape, line = ref["shape"], ref.get("line")
+            read: list[TsTarget] = []
+            if shape.get("k") == "attr":
+                found = self.attribute(view, shape, ref["node"], 0, read=read)
+            else:
+                found = self.lookup(view, shape["id"], ref["node"])
+            getters += [(t, line) for t in read]
+            if not ref.get("receiver") and not read:
+                values += [(t, line) for t in found]
+        source = scope_key(view.input.locator, view.input.scope.key)
+        self._use("references_value", source, view, values)
+        self._use("reads_property", source, view, getters)
+        summary = view.input.scope.summary
+        shapes = [
+            *(p.get("type") for p in view.parameters),
+            summary.get("return_annotation"),
+            *(b.get("type") for b in view.bindings),
+        ]
+        self._use(
+            "references_type",
+            source,
+            view,
+            self._types(view, shapes, view.input.scope.span.start_line),
+        )
+
+    def _membership(self, view: ScopeView) -> dict[str, Any]:
+        """The class a method belongs to; a base that is not visible may call or override it."""
+        owner = self.symbols.get(view.input.scope.owner_symbol_id or UUID(int=0))
+        key = self.class_of.get(owner.parent_id) if owner and owner.parent_id else None
+        if key is None:
+            return {}
+        return {"class": key, **({} if self.chain(key)[1] else {"bases_incomplete": True})}
+
+    def _unresolved_references(self, view: ScopeView) -> dict[str, Any]:
+        """Names of repository declarations a scope reads without the read being resolved."""
+        names: set[str] = set()
+        for ref in view.input.scope.summary.get("value_refs") or []:
+            shape = ref["shape"]
+            path = shape.get("path") or [shape.get("id")]
+            if ref.get("receiver") or path[-1] not in self.known:
+                continue
+            found = self.callee(view, shape, ref["node"])
+            if not found or any(t.kind in {"unknown", "prop"} for t in found):
+                names.add(str(path[-1]))
+        values: dict[str, Any] = {}
+        if names:
+            values["unresolved_references"] = sorted(names)[:UNRESOLVED_NAMES]
+        if len(names) > UNRESOLVED_NAMES or view.input.scope.summary.get("value_refs_dropped"):
+            values["unresolved_references_truncated"] = True
+        return values
+
+    def render(
+        self,
+        source: str,
+        element: str,
+        found: list[TsTarget],
+        evidence: str,
+        discriminator: str,
+        **attributes: Any,
+    ) -> None:
+        """``renders`` from the scope that creates an element to its component. React calls the
+        component later, if the element is mounted; a class component runs its ``render``."""
+        for t in found[:FANOUT]:
+            targets: list[str] = []
+            if t.kind == "scope" and t.locator and t.scope:
+                targets = [scope_key(t.locator, t.scope)]
+            elif t.kind == "class":
+                order = self.chain(str(t.get("class")))[0]
+                method = self._method_in(order, "render")
+                targets = [str(t.get("class"))]
+                if method is not None:
+                    targets.append(scope_key(method.locator or "", method.scope or ""))
+            elif t.kind in {"external", "global"}:
+                continue
+            for target in targets:
+                self.em.edge(
+                    "renders",
+                    source,
+                    target,
+                    t.tier if t.tier != "observed" else "derived",
+                    RULES["react"],
+                    (*t.conditions, "ELEMENT_MUST_BE_MOUNTED"),
+                    {"element": element, **attributes},
+                    [evidence],
+                    discriminator,
+                )
+            if not targets:
+                code = t.name if t.kind == "unknown" and t.name else f"COMPONENT_{t.kind.upper()}"
+                self.em.edge(
+                    "unresolved",
+                    source,
+                    None,
+                    "unknown",
+                    RULES["react"],
+                    ("COMPONENT_UNRESOLVED", code, *t.conditions),
+                    {"element": element, **attributes},
+                    [evidence],
+                    discriminator,
+                )
 
     def reruns(self) -> None:
         """``setS(v)`` → ``may_rerun_effect`` for effects of the same component whose deps list
@@ -898,6 +1291,12 @@ class TypeScriptFlow:
             ev = em.jsx_ev(sc, binding)
             key = jsx_key(sc.locator, sc.scope.key, binding.ordinal)
             value = binding.value
+            if value.get("k") == "element":
+                found = self.callee(view, _element(binding.element), binding.cfg_node)
+                self.render(
+                    owner, binding.element, found, ev, key, jsx=key, cfg_node=binding.cfg_node
+                )
+                continue
             if (
                 binding.intrinsic
                 and binding.attribute.startswith("on")
@@ -1008,15 +1407,11 @@ class TypeScriptFlow:
                             key,
                         )
             elif not binding.intrinsic and binding.attribute != "...":
-                components = (
-                    [
-                        c
-                        for c in self.lookup(view, binding.element.split(".")[0], binding.cfg_node)
-                        if c.kind == "scope"
-                    ]
-                    if "." not in binding.element
-                    else []
-                )
+                components = [
+                    c
+                    for c in self.callee(view, _element(binding.element), binding.cfg_node)
+                    if c.kind == "scope"
+                ]
                 for c in components:
                     for h in self.value(view, value, binding.cfg_node, 1):
                         if h.kind == "scope" and h.locator and h.scope:
@@ -1095,6 +1490,8 @@ class TypeScriptFlow:
                     {"awaited": callsite.awaited},
                     [ev],
                 )
+                if t.receiver is not None and not t.exact and not t.after and callee is not None:
+                    self.dispatch(key, ev, t.receiver, str(tail), (t.locator, t.scope))
             elif t.kind == "class":
                 self.construct(callsite, key, ev, t)
             elif t.kind == "instance" and callsite.callee.get("new"):
@@ -1155,6 +1552,41 @@ class TypeScriptFlow:
                     {},
                     [ev],
                 )
+                if t.name == "ATTRIBUTE_ONLY_IN_SUBCLASSES" and t.receiver is not None:
+                    self.dispatch(key, ev, t.receiver, t.scope or "", None)
+
+    def dispatch(
+        self, key: str, ev: str, receiver: str, name: str, found: tuple[str, str] | None
+    ) -> None:
+        """``dispatch_candidate`` edges for the overrides a subclass instance would select."""
+        candidates: set[tuple[str, str]] = set()
+        for sub in self.subclasses(receiver):
+            chosen = self._method_in(self.chain(sub)[0], name)
+            if chosen is not None and (chosen.locator or "", chosen.scope or "") != found:
+                candidates.add((chosen.locator or "", chosen.scope or ""))
+        if len(candidates) > FANOUT:
+            self.em.edge(
+                "unresolved",
+                key,
+                None,
+                "unknown",
+                RULES["ts_resolution"],
+                ("DISPATCH_FANOUT",),
+                {"candidates": len(candidates)},
+                [ev],
+            )
+            return
+        for locator, scope in sorted(candidates):
+            self.em.edge(
+                "dispatch_candidate",
+                key,
+                scope_key(locator, scope),
+                "inferred",
+                RULES["ts_resolution"],
+                ("VIRTUAL_DISPATCH_CANDIDATES",),
+                {},
+                [ev],
+            )
 
     def external(
         self, view: ScopeView, callsite: FlowCallsite, key: str, ev: str, t: TsTarget
@@ -1208,6 +1640,14 @@ class TypeScriptFlow:
                     )
                     self.cleanup(h, target, scheduler, ev)
             return
+        if package == "react" and hook in {"createElement", "cloneElement"} and args:
+            shape = args[0]["shape"]
+            if hook == "createElement" and shape.get("k") != "lit":
+                found = self.callee(view, shape, callsite.cfg_node)
+                name = ".".join(shape.get("path") or [str(shape.get("id") or "…")])
+                self.render(
+                    component, name, found, ev, key, callsite=key, cfg_node=callsite.cfg_node
+                )
         if package == "react" and hook == "useMemo" and args:
             for h in self.value(view, args[0]["shape"], callsite.cfg_node, 1):
                 if h.kind == "scope" and h.locator and h.scope:
@@ -1410,6 +1850,17 @@ class TypeScriptFlow:
             if argument.get("pos") not in positions:
                 continue
             for h in self.value(view, argument.get("shape") or {}, callsite.cfg_node, 1):
+                if h.kind == "unknown" or h.kind == "prop":
+                    self.em.edge(
+                        "unresolved",
+                        key,
+                        None,
+                        "unknown",
+                        RULES["js_async"],
+                        ("SCHEDULED_TARGET_UNRESOLVED", h.name or "PROP", *h.conditions),
+                        {"scheduler": scheduler, "argument": argument.get("pos")},
+                        [ev],
+                    )
                 if h.kind != "scope" or not h.locator or not h.scope:
                     continue
                 target = scope_key(h.locator, h.scope)
@@ -1492,111 +1943,49 @@ class TypeScriptFlow:
     # ----------------------------------------------------------------- construction
 
     def construct(self, callsite: FlowCallsite, key: str, ev: str, cls: TsTarget) -> None:
-        """``new C(...)`` (``ts-construction.v1``): field initialisers, then the constructor; a
+        """``new C(...)`` (``ts-construction.v2``): field initialisers, then the constructor; a
         class without one runs its base's (implicit ``super(...args)``). A constructor that
         returns a value may replace the instance (``CONSTRUCTOR_RETURN_OVERRIDE``)."""
         em, rule = self.em, RULES["ts_construction"]
-        node = em.node(
-            f"tsclass:{cls.locator}#{cls.name}",
-            "scope",
-            cls.name or "class",
-            cls.locator,
-            {"kind": "class"},
-        )
+        own = str(cls.get("class"))
+        info = self.classes[own]
         conditions = list(cls.conditions)
-        if int(cls.get("fields") or 0):
+        instance = [
+            f["value"] for f in info.fields.values() if f.get("value") and not f.get("static")
+        ]
+        if info.initialisers > len(instance) or not all(map(_lowered, instance)):
             conditions.append("FIELD_INITIALISERS_NOT_LOWERED")
-        chain: list[tuple[TsTarget, str]] = []
-        current: TsTarget | None = cls
-        implicit = False
-        for _ in range(4):
-            if current is None:
-                break
-            constructor = self._constructor(current)
-            if constructor is not None:
-                chain.append((constructor, "inherited_constructor" if implicit else "constructor"))
-                break
-            implicit = True
-            defining = self.views.get((current.locator or "", str(current.get("defining") or "")))
-            current = self._resolve_base(defining, current, 0) if defining else None
-        if chain:
-            constructor_view = self.views.get((chain[0][0].locator or "", chain[0][0].scope or ""))
-            returns = (
-                constructor_view.input.scope.summary.get("returns") if constructor_view else None
-            )
-            if returns:
+        order, complete = self.chain(own)
+        constructor = self._method_in(order, "constructor")
+        if constructor is not None:
+            view = self.views.get((constructor.locator or "", constructor.scope or ""))
+            if view is not None and view.input.scope.summary.get("returns"):
                 conditions.append("CONSTRUCTOR_RETURN_OVERRIDE")
-        elif cls.get("extends") and current is None:
+        elif not complete:
             conditions.append("BASE_CLASS_UNRESOLVED")
         em.edge(
             "constructs",
             key,
-            node,
+            own,
             "unknown" if "CONSTRUCTOR_RETURN_OVERRIDE" in conditions else cls.tier,
             rule,
             tuple(sorted(set(conditions))),
             {"class": cls.name},
             [ev],
         )
-        for constructor, phase in chain:
-            em.edge(
-                "invokes",
-                key,
-                scope_key(constructor.locator or "", constructor.scope or ""),
-                constructor.tier,
-                rule,
-                ("IMPLICIT_SUPER_CONSTRUCTOR",) if phase == "inherited_constructor" else (),
-                {"phase": phase},
-                [ev],
-            )
-
-    def _constructor(self, cls: TsTarget) -> TsTarget | None:
-        class_id = cls.get("symbol")
-        if class_id is None:
-            return None
-        for symbol in self.inp.symbols:
-            if symbol.name == "constructor" and str(symbol.parent_id) == class_id:
-                view = self.by_owner.get(symbol.id)
-                if view is not None:
-                    return TsTarget(
-                        "scope",
-                        view.input.locator,
-                        view.input.scope.key,
-                        tier=cls.tier,
-                        conditions=cls.conditions,
-                    )
-        return None
-
-    def _resolve_base(self, defining: ScopeView, cls: TsTarget, depth: int) -> TsTarget | None:
-        extends = cls.get("extends")
-        if not extends:
-            return None
-        bases = [
-            t for t in self.value(defining, _thaw(extends), None, depth + 1) if t.kind == "class"
-        ]
-        return bases[0] if len(bases) == 1 else None
-
-    def _base_class(self, view: ScopeView, depth: int) -> TsTarget | None:
-        """The base class of the class whose method ``view`` is (for ``super(...)``)."""
-        cursor: ScopeView | None = view
-        while cursor is not None and cursor.input.scope.kind != "method":
-            cursor = self.parent(cursor)
-        if cursor is None or cursor.input.scope.owner_symbol_id is None:
-            return None
-        owner = self.symbols.get(cursor.input.scope.owner_symbol_id)
-        parent = self.symbols.get(owner.parent_id) if owner and owner.parent_id else None
-        if parent is None or parent.kind != "class":
-            return None
-        holder = self.parent(cursor)
-        while holder is not None and parent.name not in holder.by_name:
-            holder = self.parent(holder)
-        if holder is None:
-            return None
-        for binding in holder.by_name[parent.name]:
-            if binding["kind"] == "class":
-                cls = self.interpret(holder, binding, depth + 1)[0]
-                return self._resolve_base(holder, cls, depth)
-        return None
+        if constructor is None:
+            return
+        inherited = "constructor" not in info.methods
+        em.edge(
+            "invokes",
+            key,
+            scope_key(constructor.locator or "", constructor.scope or ""),
+            cls.tier,
+            rule,
+            (*cls.conditions, *(("IMPLICIT_SUPER_CONSTRUCTOR",) if inherited else ())),
+            {"phase": "inherited_constructor" if inherited else "constructor"},
+            [ev],
+        )
 
     def mutation(
         self, view: ScopeView, callsite: FlowCallsite, key: str, ev: str, t: TsTarget
@@ -1759,6 +2148,34 @@ def _label(shape: dict[str, Any]) -> str:
     return "…()"
 
 
+def _lowered(value: dict[str, Any]) -> bool:
+    """A field initialiser whose whole effect is in the model: it reads values, creates a
+    function, or makes one construction or call with such arguments."""
+    if value.get("k") in {"new", "call"}:
+        return all(_PLAIN >= {a.get("k")} for a in value.get("args") or [])
+    return value.get("k") in _PLAIN
+
+
+def _element(name: str) -> dict[str, Any]:
+    """The shape of a JSX element name: ``Card`` or ``Menu.Item``."""
+    root, *path = name.split(".")
+    base = {"k": "this"} if root == "this" else {"k": "name", "id": root}
+    return {"k": "attr", "root": base, "path": path} if path else base
+
+
+def _type_names(shape: dict[str, Any]) -> list[dict[str, Any]]:
+    """The names inside a type: ``Promise<Item | null>`` names ``Promise`` and ``Item``."""
+    k = shape.get("k")
+    if k in {"name", "attr"}:
+        return [shape]
+    parts: list[dict[str, Any]] = []
+    if k == "union":
+        parts = shape.get("items") or []
+    elif k == "subscript":
+        parts = [shape.get("value") or {}, *(shape.get("index") or [])]
+    return [name for part in parts for name in _type_names(part)]
+
+
 def _invocation(kind: str, awaited: bool) -> str:
     if kind == "js_async_function":
         return "awaits" if awaited else "invokes_until_first_await"
@@ -1851,12 +2268,10 @@ def _segment(pattern: str, value: str) -> bool:
 
 
 def _freeze(value: Any) -> Any:
-    import json
 
     return json.dumps(value, sort_keys=True)
 
 
 def _thaw(value: Any) -> dict[str, Any]:
-    import json
 
     return json.loads(value) if isinstance(value, str) else {}

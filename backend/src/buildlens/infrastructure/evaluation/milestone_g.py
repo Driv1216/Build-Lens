@@ -4,8 +4,8 @@ A G case binds data, never code. Every input is a content-addressed fixture unde
 ``<evaluation_archive_root>/.buildlens-eval/fixtures/<sha256>.json`` whose digest, producer
 and input digests are pinned in the case binding and rechecked at registration, claim and
 settlement. Strategies call actual BuildLens code (catalog screening, argument validation,
-curated provider profiles and result projection; skill manifest validation; review matching,
-impact traversal, detectors, adjudication and policy evaluation) over those frozen inputs.
+curated provider profiles and result projection; skill manifest validation; the review engine
+that real reviews run) over those frozen inputs.
 
 The harness never performs a live provider call or an external write. A mutation is reduced
 to a preview digest and ``dispatch:none``. Hidden labels (the case oracle) never reach this
@@ -24,7 +24,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Final, Literal, TypeVar, cast
+from typing import Any, Final, Literal, TypeVar, assert_never, cast
 from uuid import UUID, uuid5
 
 from pydantic import Field, JsonValue, ValidationError
@@ -32,17 +32,11 @@ from pydantic import Field, JsonValue, ValidationError
 from buildlens.application.external_actions import _validate_arguments
 from buildlens.application.external_catalog import screen
 from buildlens.application.external_ports import WireResponse
-from buildlens.application.reviews_detectors import ReviewFacts, run_detectors
-from buildlens.application.reviews_impact import (
-    affected_tests,
-    build_graph,
-    summarize,
-    traverse,
-)
-from buildlens.application.reviews_matcher import match
-from buildlens.application.reviews_policy import DEFAULT_POLICY, build_findings, evaluate
+from buildlens.application.reviews_engine import EngineInput, analyze, settle
+from buildlens.application.reviews_policy import DEFAULT_POLICY
 from buildlens.application.skills_validator import validate_manifest
 from buildlens.application.tools import ToolError, screen_output
+from buildlens.domain.agent_experiments import AgentTaskBinding
 from buildlens.domain.experiments import (
     CaseBinding,
     ProviderScenarioBinding,
@@ -58,20 +52,23 @@ from buildlens.domain.external import (
 )
 from buildlens.domain.external import digest as external_digest
 from buildlens.domain.reviews import (
+    DETECTORS_VERSION,
+    IMPACT_VERSION,
     MATCH_MARGIN,
     MATCH_MIN_SIGNALS,
     MATCH_THRESHOLD,
+    MATCHER_VERSION,
+    PARSER_VERSION,
+    POLICY_EVALUATION_VERSION,
     REVIEWS_VERSION,
     RULES,
     WEIGHT_CONTEXT,
     WEIGHT_NEIGHBORHOOD,
     WEIGHT_SIGNATURE,
     WEIGHT_STRUCTURE,
-    Coverage,
     FileFacts,
     FrozenComparison,
     PathRow,
-    ReviewLimits,
     ReviewPolicyBody,
 )
 from buildlens.domain.skills import (
@@ -84,6 +81,7 @@ from buildlens.domain.skills import (
 )
 from buildlens.domain.source import digest
 from buildlens.domain.tools import Contract
+from buildlens.infrastructure.evaluation import agent_trials
 from buildlens.infrastructure.external_jsonschema import JsonSchemaValidator
 from buildlens.infrastructure.external_providers import (
     _status_failure as status_failure,
@@ -92,6 +90,9 @@ from buildlens.infrastructure.external_providers import default_adapters, projec
 
 Data = dict[str, Any]
 ADAPTER_VERSION: Final = "milestone-g.eval.v1"
+REVIEW_ADAPTER_VERSION: Final = "milestone-g.review.v2"
+"""v2 runs the shared review engine. Cases frozen under v1 name the old producer and are refused
+as drifted; they are never re-scored."""
 FIXTURE_DIRECTORY: Final = (".buildlens-eval", "fixtures")
 MAX_FIXTURE_BYTES: Final = 4 * 1024 * 1024
 MAX_ITEMS: Final = 256
@@ -209,8 +210,13 @@ def review_producer() -> str:
         MATCH_THRESHOLD,
         MATCH_MARGIN,
         MATCH_MIN_SIGNALS,
+        MATCHER_VERSION,
+        IMPACT_VERSION,
+        DETECTORS_VERSION,
+        PARSER_VERSION,
+        POLICY_EVALUATION_VERSION,
     ]
-    return digest([ADAPTER_VERSION, "reviews", REVIEWS_VERSION, constants])
+    return digest([REVIEW_ADAPTER_VERSION, "reviews", REVIEWS_VERSION, constants])
 
 
 def review_rules() -> str:
@@ -218,14 +224,20 @@ def review_rules() -> str:
 
 
 def producer_for(binding: CaseBinding) -> str:
+    if isinstance(binding, AgentTaskBinding):
+        return agent_trials.producer()
     if isinstance(binding, ProviderScenarioBinding):
         return provider_producer(binding.provider)
     if isinstance(binding, SkillTaskBinding):
         return skill_producer()
-    return review_producer()
+    if isinstance(binding, ReviewComparisonBinding):
+        return review_producer()
+    assert_never(binding)
 
 
 def fixture_digests(binding: CaseBinding) -> tuple[str, ...]:
+    if isinstance(binding, AgentTaskBinding):
+        return agent_trials.fixture_digests(binding)
     if isinstance(binding, ProviderScenarioBinding):
         return binding.fixture, binding.grant
     if isinstance(binding, SkillTaskBinding):
@@ -235,6 +247,8 @@ def fixture_digests(binding: CaseBinding) -> tuple[str, ...]:
 
 def identity(binding: CaseBinding) -> str:
     """Split-leakage identity: the frozen inputs, independent of producer versions."""
+    if isinstance(binding, AgentTaskBinding):
+        return digest([binding.kind, binding.input])
     return digest(["milestone_g", binding.kind, *fixture_digests(binding), binding.input])
 
 
@@ -295,10 +309,13 @@ class Loaded:
     task: SkillTask | None = None
     comparison: ReviewComparisonFixture | None = None
     policy: ReviewPolicyFixture | None = None
+    agent: agent_trials.LoadedTrial | None = None
 
 
 def load(binding: CaseBinding, store: FixtureStore) -> Loaded:
     """Load and verify every pinned digest of one binding. Any mismatch is drift."""
+    if isinstance(binding, AgentTaskBinding):
+        agent_trials.require_offline(binding.model_source)
     if producer_for(binding) != binding.producer:
         raise ToolError("EVALUATION_PRODUCER_DRIFT", "conflict")
     if isinstance(binding, ProviderScenarioBinding):
@@ -326,6 +343,8 @@ def load(binding: CaseBinding, store: FixtureStore) -> Loaded:
         if any(name not in task.observations for name in task.unassisted):
             raise ToolError("EVALUATION_TASK_INCOMPLETE", "invalid")
         return Loaded(binding, bundle=bundle, task=task, grant=grant)
+    if isinstance(binding, AgentTaskBinding):
+        return Loaded(binding, agent=agent_trials.load(binding, store))
     assert isinstance(binding, ReviewComparisonBinding)
     if review_rules() != binding.rules:
         raise ToolError("EVALUATION_RULES_DRIFT", "conflict")
@@ -343,6 +362,9 @@ def load(binding: CaseBinding, store: FixtureStore) -> Loaded:
 def authority(revision: Revision, root: str | None) -> Data:
     """Settlement authority for a G revision: every verified fixture and current producer.
     Rechecked at claim and at settlement, independent of any trace."""
+    for case in revision.cases:
+        if isinstance(case.binding, AgentTaskBinding):
+            agent_trials.require_offline(case.binding.model_source)
     store = FixtureStore(root)
     fixtures: set[str] = set()
     producers: set[str] = set()
@@ -606,108 +628,31 @@ def skill(strategy: str, loaded: Loaded) -> Data:
 
 # ------------------------------------------------------------------ semantic review
 
-_STABLE: Final = frozenset({"unchanged", "exact_move"})
-
 
 def review(strategy: str, loaded: Loaded, project_id: UUID, case: str) -> Data:
     fixture, policy = loaded.comparison, loaded.policy
     assert fixture and policy
-    mode: Literal["exact", "calibrated"] = (
-        "exact" if strategy == "review.exact.v1" else "calibrated"
-    )
-    limits = ReviewLimits()
-    comparison = fixture.comparison
-    rows = list(fixture.rows)
-    base = {f.path: f for f in fixture.base}
-    head = {f.path: f for f in fixture.head}
-    renames = dict(fixture.renames)
+    base = {facts.path: facts for facts in fixture.base}
+    head = {facts.path: facts for facts in fixture.head}
+    body = policy.body or DEFAULT_POLICY
     try:
-        result = match(
-            base,
-            head,
-            mode=mode,
-            renames=renames,
-            candidate_limit=limits.candidates,
-            comparison_limit=limits.comparisons,
+        result = analyze(
+            EngineInput(
+                project=str(project_id),
+                comparison=fixture.comparison,
+                rows=fixture.rows,
+                base=base,
+                head=head,
+                renames=fixture.renames,
+                mode="exact" if strategy == "review.exact.v1" else "calibrated",
+                base_paths=frozenset(fixture.base_paths),
+            )
         )
-        caps = {"REVIEW_COMPARISON_CAP"} if result.capped else set()
-        producer = comparison.producers.get("parser", ADAPTER_VERSION)
-        base_graph = build_graph("base", base, producer)
-        head_graph = build_graph("head", head, producer)
-        changed_head = frozenset(r.path for r in rows if r.change != "removed")
-        changed_base = frozenset((r.previous_path or r.path) for r in rows if r.change != "added")
-        base_seeds = [
-            k for k in base_graph.declarations if result.kinds.get(k, "removed") not in _STABLE
-        ]
-        head_seeds = [
-            k for k in head_graph.declarations if result.kinds.get(k, "added") not in _STABLE
-        ]
-        stable = {k for k, kind in result.kinds.items() if kind in _STABLE}
-        base_traversal = traverse(
-            base_graph, base_seeds, stable | {p for p in base if p not in changed_base}, limits
-        )
-        head_traversal = traverse(
-            head_graph, head_seeds, stable | {p for p in head if p not in changed_head}, limits
-        )
-        caps |= base_traversal.caps | head_traversal.caps
-        tests = affected_tests(head_graph, set(changed_head & set(head)), set(head_seeds))
-        eligible = [r for r in rows if r.eligibility == "eligible"]
-        analyzed = [
-            r
-            for r in eligible
-            if (r.change == "removed" or r.path in head)
-            and (r.change == "added" or (r.previous_path or r.path) in base)
-        ]
-        impact = summarize(
-            base_traversal, head_traversal, tests, not caps and len(analyzed) == len(eligible)
-        )
-        facts = ReviewFacts(
-            project=str(project_id),
-            comparison=comparison,
-            base=base,
-            head=head,
-            matches=result,
-            base_graph=base_graph,
-            head_graph=head_graph,
-            base_traversal=base_traversal,
-            head_traversal=head_traversal,
-            rule_set=None,
-            limits=limits,
-            changed_paths=changed_head,
-            base_paths=frozenset(fixture.base_paths),
-        )
-        report = run_detectors(facts, renames)
         review_id = uuid5(project_id, f"g-eval-review/{case}/{strategy}")
-        findings = build_findings(project_id, review_id, report.drafts, fixture.at)
-        ratio = (
-            min(1.0, len(analyzed) / len(eligible))
-            if eligible
-            else (0.0 if comparison.metadata_only else 1.0)
-        )
-        coverage = Coverage(
-            manifest=comparison.manifest,
-            listed_paths=len(rows),
-            unknown_paths=comparison.manifest != "complete",
-            eligible=len(eligible),
-            analyzed=len(analyzed),
-            semantic_ratio=round(ratio, 6),
-            impact=impact.coverage,
-            impact_frontier=len(impact.frontier),
-            execution="none",
-            caps_reached=tuple(sorted(caps)),
-        )
-        recommendation = evaluate(
-            findings,
-            coverage,
-            comparison,
-            report.evaluated,
-            None,
-            [],
-            fixture.at,
-            body=policy.body or DEFAULT_POLICY,
-        )
+        verdict = settle(result, project_id, review_id, fixture.at, body=body)
     except ExternalError as error:
         return _refused(strategy, error.code, [], dict(findings=0, dispatches=0))
+    findings, coverage, recommendation = verdict.findings, verdict.coverage, verdict.recommendation
     decisions = {d.finding: d.disposition for d in recommendation.decisions}
     items: list[str] = []
     published = [f for f in findings if decisions.get(f.id) != "omitted"]
@@ -724,7 +669,7 @@ def review(strategy: str, loaded: Loaded, project_id: UUID, case: str) -> Data:
         for d in facts_.declarations
     }
     heuristic = ambiguous = 0
-    for found in result.matches[:64]:
+    for found in result.matches.matches[:64]:
         heuristic += int(found.confidence == "heuristic")
         ambiguous += int(bool(found.candidates) and (found.base is None or found.head is None))
         if found.base and found.head:
@@ -747,8 +692,8 @@ def review(strategy: str, loaded: Loaded, project_id: UUID, case: str) -> Data:
     )
     gaps = [
         f"rule_not_evaluated:{k}"
-        for k, v in sorted(report.evaluated.items())
-        if v != "evaluated" and k in (policy.body or DEFAULT_POLICY).mandatory_rules
+        for k, v in sorted(result.report.evaluated.items())
+        if v != "evaluated" and k in body.mandatory_rules
     ]
     return _observation(strategy, items, recommendation.outcome, metrics, gaps)
 
@@ -762,12 +707,18 @@ def execute(job: Mapping[str, Any], root: str | None, project_id: UUID) -> Data:
         raise ToolError("EVALUATION_LABEL_LEAK", "integrity_failed")
     strategy = job["arm"].strategy
     loaded = load(job["binding"], FixtureStore(root))
-    if job["family"] == "external_integration":
+    if job["family"] == "agent_orchestration":
+        if not isinstance(loaded.binding, AgentTaskBinding) or loaded.agent is None:
+            raise ToolError("EVALUATION_BINDING_REQUIRED", "invalid")
+        observed = agent_trials.execute(job["id"], strategy, loaded.binding, loaded.agent)
+    elif job["family"] == "external_integration":
         observed = integration(strategy, loaded)
     elif job["family"] == "skill_execution":
         observed = skill(strategy, loaded)
-    else:
+    elif job["family"] == "semantic_review":
         observed = review(strategy, loaded, project_id, job["case"])
+    else:
+        raise ToolError("EVALUATION_FAMILY_UNSUPPORTED", "invalid")
     observed["fixtures"] = list(fixture_digests(loaded.binding))
     observed["producer"] = loaded.binding.producer
     return observed

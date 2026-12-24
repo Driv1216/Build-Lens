@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import math
+import threading
+import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import fields, replace
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -11,9 +14,11 @@ from uuid import UUID, uuid4
 import pytest
 
 from buildlens.application.embeddings import (
+    WORKER_BATCH,
     EmbeddingBusyError,
     EmbeddingConflictError,
     EmbeddingPreparationRequiredError,
+    EmbeddingPreparationTimeoutError,
     EmbeddingProvider,
     EmbeddingRuntime,
     EmbeddingService,
@@ -156,6 +161,7 @@ class FakeStore:
         self.active_run: EmbeddingRun | None = None
         self.latest_run: EmbeddingRun | None = None
         self.embedding_rows: list[ChunkEmbedding] = []
+        self.vectors: dict[tuple[str, str], EmbeddingVector] = {}
 
     def latest(self, project_id: UUID, snapshot_id: UUID) -> EmbeddingRun | None:
         return self.latest_run
@@ -195,6 +201,21 @@ class FakeStore:
             for row in self.embedding_rows
             if row.logical_embedding_key in requested and row.values is not None
         }
+
+    def cached(
+        self, project_id: UUID, contract: EmbeddingContract, input_hashes: list[str]
+    ) -> dict[str, EmbeddingVector]:
+        return {
+            value: self.vectors[contract.digest, value]
+            for value in input_hashes
+            if (contract.digest, value) in self.vectors
+        }
+
+    def remember(
+        self, project_id: UUID, contract: EmbeddingContract, vectors: dict[str, EmbeddingVector]
+    ) -> None:
+        for value, vector in vectors.items():
+            self.vectors.setdefault((contract.digest, value), vector)
 
     def publish(
         self, run: EmbeddingRun, rows: list[ChunkEmbedding], authority: ProcessingRun
@@ -364,15 +385,115 @@ def test_authority_change_during_search_returns_conflict() -> None:
         embeddings.search(project_id, snapshot_id, "query")
 
 
-def test_busy_operation_is_rejected_without_waiting() -> None:
+def test_a_second_preparation_is_rejected_without_waiting() -> None:
     processing = FakeProcessing([])
     embeddings, runtime, _, _ = service(processing)
-    assert runtime.lock.acquire(False)
+    assert runtime.preparation_lock.acquire(False)
     try:
         with pytest.raises(EmbeddingBusyError):
             embeddings.prepare(uuid4(), processing.authority.project_version_id)
     finally:
-        runtime.lock.release()
+        runtime.preparation_lock.release()
+
+
+def test_searches_succeed_while_another_snapshot_is_being_prepared() -> None:
+    ready = FakeProcessing([chunk("exact", "a", 1)])
+    embeddings, runtime, provider, _ = service(ready)
+    project_id, snapshot_id = uuid4(), ready.authority.project_version_id
+    embeddings.prepare(project_id, snapshot_id)
+
+    pending = FakeProcessing([chunk(f"text {index}", str(index), index) for index in range(200)])
+    other = EmbeddingService(
+        cast(ProcessingService, pending), runtime, cast(EmbeddingStore, FakeStore(pending))
+    )
+    started = threading.Event()
+
+    def slow_batch() -> None:
+        started.set()
+        time.sleep(0.02)
+
+    provider.on_documents = slow_batch
+    with ThreadPoolExecutor(5) as pool:
+        preparation = pool.submit(other.prepare, project_id, pending.authority.project_version_id)
+        assert started.wait(5)
+        searches = [
+            pool.submit(embeddings.search, project_id, snapshot_id, f"query {index}")
+            for index in range(4)
+        ]
+        assert [len(value.result(timeout=10).hits) for value in searches] == [1] * 4
+        assert not preparation.done()
+        assert preparation.result(timeout=30).chunk_count == 200
+    assert not runtime.lock.locked()
+
+
+def test_search_gives_up_at_its_deadline_when_the_worker_never_frees() -> None:
+    processing = FakeProcessing([chunk("exact", "a", 1)])
+    provider = FakeProvider()
+    runtime = EmbeddingRuntime(cast(EmbeddingProvider, provider))
+    embeddings = EmbeddingService(
+        cast(ProcessingService, processing),
+        runtime,
+        cast(EmbeddingStore, FakeStore(processing)),
+        search_timeout_seconds=0.05,
+    )
+    project_id, snapshot_id = uuid4(), processing.authority.project_version_id
+    embeddings.prepare(project_id, snapshot_id)
+    with runtime.worker(time.monotonic() + 1):
+        with pytest.raises(EmbeddingBusyError):
+            embeddings.search(project_id, snapshot_id, "query")
+    assert provider.queries == []
+
+
+def test_interrupted_preparation_continues_with_only_the_missing_chunks() -> None:
+    values = [chunk(f"text {index}", str(index), index) for index in range(100)]
+    processing = FakeProcessing(values)
+    embeddings, _, provider, store = service(processing)
+    project_id, snapshot_id = uuid4(), processing.authority.project_version_id
+
+    def stop_at_third_batch() -> None:
+        provider.fail = len(provider.documents) == 3
+
+    provider.on_documents = stop_at_third_batch
+    with pytest.raises(EmbeddingUnavailableError):
+        embeddings.prepare(project_id, snapshot_id)
+    assert store.active_run is None
+    assert store.latest_run is not None and store.latest_run.outcome == "failed"
+    kept = [value for batch in provider.documents[:2] for value in batch]
+    assert len(kept) == 2 * WORKER_BATCH
+
+    provider.documents, provider.on_documents, provider.fail = [], None, False
+    published = embeddings.prepare(project_id, snapshot_id)
+    embedded = [value for batch in provider.documents for value in batch]
+    assert sorted(kept + embedded) == sorted(value.content for value in values)
+    assert published.coverage["cached_chunks"] == len(kept)
+    assert published.coverage["generated_chunks"] == len(embedded)
+    assert published.chunk_count == 100
+
+
+def test_preparation_time_limit_is_named_and_loses_no_finished_batch() -> None:
+    processing = FakeProcessing([chunk(f"text {i}", str(i), i) for i in range(64)])
+    provider = FakeProvider()
+    store = FakeStore(processing)
+    embeddings = EmbeddingService(
+        cast(ProcessingService, processing),
+        EmbeddingRuntime(cast(EmbeddingProvider, provider)),
+        cast(EmbeddingStore, store),
+        preparation_timeout_seconds=0.05,
+    )
+    provider.on_documents = lambda: time.sleep(0.06)
+    with pytest.raises(EmbeddingPreparationTimeoutError):
+        embeddings.prepare(uuid4(), processing.authority.project_version_id)
+    assert store.latest_run is not None
+    assert store.latest_run.diagnostics == ("PREPARATION_TIME_LIMIT",)
+    assert len(store.vectors) == WORKER_BATCH
+
+
+def test_identical_text_is_embedded_once() -> None:
+    processing = FakeProcessing([chunk("same", "a", 1), chunk("same", "b", 2)])
+    embeddings, _, provider, _ = service(processing)
+    published = embeddings.prepare(uuid4(), processing.authority.project_version_id)
+    assert provider.documents == [["same"]]
+    assert published.chunk_count == 2
 
 
 @pytest.mark.parametrize(

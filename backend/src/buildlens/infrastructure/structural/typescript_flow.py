@@ -1,4 +1,4 @@
-"""Stage 15 ``ts-flow.v2``: per-scope CFGs, callsites, bindings and JSX bindings for TS/TSX/JS.
+"""Stage 15 ``ts-flow.v3``: per-scope CFGs, callsites, bindings and JSX bindings for TS/TSX/JS.
 
 Parse-only tree-sitter, the same grammars, decoding and partial-parse rule as the declaration
 pass: a top-level statement containing an ERROR or MISSING node is skipped (``partial``).
@@ -33,6 +33,7 @@ from buildlens.domain.flow_evidence import (
     SHAPE_ITEMS,
     SUMMARY_SHAPES,
     TS_FLOW,
+    VALUE_REFS_PER_SCOPE,
     DisplayText,
     FlowCallsite,
     FlowExtraction,
@@ -74,6 +75,7 @@ _TRANSPARENT = {
     "type_assertion",
 }
 _DYNAMIC = {"eval", "Function"}
+CLASS_FIELDS = 128
 
 
 class _Truncated(Exception):
@@ -247,6 +249,9 @@ class _Scope:
     copies: dict[int, list[int]] = field(default_factory=dict)
     jsx_seen: set[tuple[int, int]] = field(default_factory=set)
     uses_with: bool = False
+    value_refs: list[dict[str, Any]] = field(default_factory=list)
+    seen_refs: set[tuple[int, int]] = field(default_factory=set)
+    refs_dropped: int = 0
 
     # -- shapes ---------------------------------------------------------------------------
     def shape(self, node: tree_sitter.Node | None, depth: int = 0) -> dict[str, Any]:
@@ -392,6 +397,88 @@ class _Scope:
                     ],
                 }
         return {"k": "other", "node": t}
+
+    def type_shape(self, node: tree_sitter.Node | None, depth: int = 0) -> dict[str, Any] | None:
+        """The names in a type annotation: references, generics, unions and arrays. Other type
+        syntax (mapped, conditional, function types) is ``other``."""
+        if node is None:
+            return None
+        if depth >= SHAPE_DEPTH:
+            return {"k": "deep"}
+        t, inner = node.type, _named(node)
+        if t in {"type_annotation", "parenthesized_type", "readonly_type"} and inner:
+            return self.type_shape(inner[0], depth)
+        if t in {"type_identifier", "identifier"}:
+            return {"k": "name", "id": _text(node)}
+        if t == "nested_type_identifier":
+            parts = _text(node).split(".")
+            return {"k": "attr", "root": {"k": "name", "id": parts[0]}, "path": parts[1:]}
+        if t == "generic_type" and inner:
+            arguments = node.child_by_field_name("type_arguments")
+            return {
+                "k": "subscript",
+                "value": self.type_shape(inner[0], depth + 1),
+                "index": [self.type_shape(a, depth + 1) for a in _named(arguments)[:SHAPE_ITEMS]],
+            }
+        if t == "array_type" and inner:
+            return {
+                "k": "subscript",
+                "value": {"k": "name", "id": "Array"},
+                "index": [self.type_shape(inner[0], depth + 1)],
+            }
+        if t == "union_type":
+            items: list[dict[str, Any]] = []
+            for child in inner:
+                value = self.type_shape(child, depth + 1) or {"k": "none"}
+                items += value["items"] if value["k"] == "union" else [value]
+            return {"k": "union", "items": items[:SHAPE_ITEMS], "size": len(items)}
+        if t == "literal_type":
+            return {"k": "lit", "t": "none" if _text(node) in {"null", "undefined"} else "type"}
+        if t == "predefined_type":
+            return {"k": "lit", "t": _text(node)}
+        return {"k": "other", "node": t}
+
+    def refer(self, node: tree_sitter.Node, cfg_node: int, *, receiver: bool = False) -> None:
+        """Record an identifier or member chain read as a value, once per syntax node. The callee
+        of a call is a callsite, not a value; ``receiver`` marks the object part of a called
+        chain, which matters only when it is an accessor."""
+        root: tree_sitter.Node | None = node
+        while root is not None and root.type == "member_expression":
+            root = _unwrap(root.child_by_field_name("object"))
+        if root is None or self.ctx.ident(node) in self.seen_refs:
+            return
+        if root.type not in {"identifier", "this", "shorthand_property_identifier"}:
+            return
+        self.seen_refs.add(self.ctx.ident(node))
+        if len(self.value_refs) >= VALUE_REFS_PER_SCOPE:
+            self.refs_dropped += 1
+            return
+        self.value_refs.append(
+            {
+                "node": cfg_node,
+                "shape": self.shape(node),
+                "line": self.ctx.source_span(node).start_line,
+                **({"receiver": True} if receiver else {}),
+            }
+        )
+
+    def references(self) -> list[dict[str, Any]]:
+        """``value_refs`` without plain reads of this scope's own data: the value such a local
+        name holds was recorded where it was assigned."""
+        local: dict[str, bool] = {}
+        for binding in self.bindings:
+            callable_ = binding["kind"] in {"def", "class"} or binding["value"].get("k") in {
+                "scope",
+                "call",
+            }
+            local[binding["name"]] = local.get(binding["name"], False) or callable_
+        return [
+            ref
+            for ref in self.value_refs
+            if ref["shape"]["k"] == "attr"
+            or ref["shape"]["k"] == "name"
+            and local.get(ref["shape"]["id"], True)
+        ]
 
     def template(self, node: tree_sitter.Node, depth: int) -> dict[str, Any]:
         parts: list[dict[str, Any]] = []
@@ -674,7 +761,15 @@ class _Lowerer:
             return resume
         if t in {"call_expression", "new_expression"}:
             return self.call(node, cur)
-        if t == "member_expression" and node.child_by_field_name("optional_chain") is not None:
+        if t in {"identifier", "shorthand_property_identifier"}:
+            if _text(node) != "undefined":
+                self.s.refer(node, cur)
+            return cur
+        if t == "member_expression":
+            self.s.refer(node, cur)
+        if t == "member_expression" and node.child_by_field_name("optional_chain") is None:
+            return self.receiver(node, cur)
+        if t == "member_expression":
             obj = node.child_by_field_name("object")
             cur = self.expr(obj, cur)
             assert cur is not None
@@ -710,6 +805,15 @@ class _Lowerer:
         for child in _named(node):
             cur = self.expr(child, cur)
         return cur
+
+    def receiver(self, node: tree_sitter.Node, cur: int | None) -> int | None:
+        """Evaluate the object part of a member chain; the chain itself is already recorded."""
+        obj = _unwrap(node.child_by_field_name("object"))
+        if obj is None or obj.type in {"identifier", "this", "super"}:
+            return cur
+        if obj.type == "member_expression" and obj.child_by_field_name("optional_chain") is None:
+            return self.receiver(obj, cur)
+        return self.expr(obj, cur)
 
     def short_circuit(
         self,
@@ -752,7 +856,17 @@ class _Lowerer:
         optional_call = node.type == "call_expression" and any(
             not c.is_named and _text(c) == "?." for c in node.children
         )
-        cur = self.expr(callee, cur)
+        called = _unwrap(callee)
+        if called is not None and called.type == "member_expression":
+            held = _unwrap(called.child_by_field_name("object"))
+            if held is not None and held.type == "member_expression" and cur is not None:
+                s.refer(held, cur, receiver=True)
+            if called.child_by_field_name("optional_chain") is None:
+                cur = self.receiver(called, cur)
+            else:
+                cur = self.expr(callee, cur)
+        elif called is None or called.type not in {"identifier", "super"}:
+            cur = self.expr(callee, cur)
         args_node = node.child_by_field_name("arguments")
         join: int | None = None
         if optional_call:
@@ -840,6 +954,9 @@ class _Lowerer:
             intrinsic = (
                 bool(element) and (element[0].islower() or "-" in element) and "." not in element
             )
+            if element and not intrinsic:
+                # The element itself: a component is rendered even with no attribute.
+                self.record_jsx(opening, element, False, "", {"k": "element"}, cur)
             for attribute in opening.children_by_field_name("attribute"):
                 if attribute.type == "jsx_attribute":
                     parts = _named(attribute)
@@ -992,7 +1109,7 @@ class _Lowerer:
             node = b.follow(cur, "class", span)
             extends: dict[str, Any] | None = None
             for child in _named(s):
-                if child.type in {"decorator", "class_heritage"}:
+                if child.type == "decorator":
                     node = self.expr(child, node) or node
                 if child.type == "class_heritage":
                     for clause in _named(child):
@@ -1001,17 +1118,43 @@ class _Lowerer:
                                 _named(clause)[0] if _named(clause) else None
                             )
                             extends = scope.shape(value) if value is not None else None
+                            base = _unwrap(value)
+                            if base is not None and base.type not in {
+                                "identifier",
+                                "member_expression",
+                            }:
+                                node = self.expr(base, node) or node
             fields = 0
+            declared: list[dict[str, Any]] = []
             body = s.child_by_field_name("body")
             if body is not None:
                 for member in _named(body):
+                    if member.type == "decorator":
+                        node = self.expr(member, node) or node
+                    static = any(_text(c) == "static" for c in member.children if not c.is_named)
+                    if member.type in {"public_field_definition", "field_definition"} and (
+                        len(declared) < CLASS_FIELDS
+                    ):
+                        value = member.child_by_field_name("value")
+                        declared.append(
+                            {
+                                "name": _text(
+                                    member.child_by_field_name("name")
+                                    or member.child_by_field_name("property")
+                                ),
+                                "type": scope.type_shape(member.child_by_field_name("type")),
+                                "value": scope.shape(value) if value is not None else None,
+                                **({"static": True} if static else {}),
+                            }
+                        )
                     if member.type == "class_static_block":
                         # Static blocks run when the class definition is evaluated.
                         scope.executes.append([node, self.ctx.keys.get(self.ctx.ident(member))])
                         b.may_raise(node)
-                    elif member.type in {"public_field_definition", "field_definition"} and any(
-                        _text(c) == "static" for c in member.children if not c.is_named
-                    ):
+                    elif static and member.type in {
+                        "public_field_definition",
+                        "field_definition",
+                    }:
                         node = self.expr(member.child_by_field_name("value"), node) or node
                     elif member.type in {"public_field_definition", "field_definition"} and (
                         member.child_by_field_name("value") is not None
@@ -1023,7 +1166,13 @@ class _Lowerer:
                     name,
                     node,
                     "class",
-                    {"k": "class", "span": span, "extends": extends, "instance_fields": fields},
+                    {
+                        "k": "class",
+                        "span": span,
+                        "extends": extends,
+                        "instance_fields": fields,
+                        "fields": declared,
+                    },
                 )
             return node
         if t in {"lexical_declaration", "variable_declaration"}:
@@ -1035,12 +1184,16 @@ class _Lowerer:
                 end = self.expr(value, node)
                 assert end is not None
                 node = end
+                pattern = declarator.child_by_field_name("name")
                 scope.bind_pattern(
-                    declarator.child_by_field_name("name"),
+                    pattern,
                     node,
                     "declare",
                     scope.shape(value) if value is not None else {"k": "lit", "t": "undefined"},
                 )
+                typed = scope.type_shape(declarator.child_by_field_name("type"))
+                if typed is not None and pattern is not None and pattern.type == "identifier":
+                    scope.bindings[-1]["type"] = typed
             return node
         if t == "expression_statement":
             node = b.follow(cur, "stmt", span)
@@ -1388,6 +1541,11 @@ def _parameters(scope: _Scope, node: tree_sitter.Node) -> list[dict[str, Any]]:
             pattern = pattern.child_by_field_name("left")
         kind = "rest" if pattern is not None and pattern.type == "rest_pattern" else "positional"
         name = _text(pattern) if pattern is not None and pattern.type == "identifier" else None
+        typed = scope.type_shape(param.child_by_field_name("type"))
+        # ``constructor(private repo: Repo)`` also declares the field ``this.repo``.
+        promoted = any(
+            c.type == "accessibility_modifier" or _text(c) == "readonly" for c in param.children
+        )
         values.append(
             {
                 "name": name,
@@ -1396,6 +1554,8 @@ def _parameters(scope: _Scope, node: tree_sitter.Node) -> list[dict[str, Any]]:
                 "pattern": None if name else (pattern.type if pattern is not None else None),
                 "optional": param.type == "optional_parameter" or None,
                 "default": scope.shape(default) if default is not None else None,
+                **({"type": typed} if typed is not None else {}),
+                **({"property": True} if promoted and name else {}),
                 "_node": pattern,
                 "_default": default,
             }
@@ -1500,6 +1660,14 @@ def _lower(plan: _Plan, ctx: _Context, budget: _Budget) -> tuple[FlowScope, list
             "uses_with": scope.uses_with,
             "executes": scope.executes,
             "bindings": scope.bindings,
+            "return_annotation": scope.type_shape(node.child_by_field_name("return_type"))
+            if plan.kind != "module"
+            else None,
+            "modifiers": sorted(
+                {_text(c) for c in node.children if not c.is_named} & {"get", "set", "static"}
+            ),
+            "value_refs": scope.references(),
+            **({"value_refs_dropped": scope.refs_dropped} if scope.refs_dropped else {}),
             "unreachable_nodes": sorted(
                 n["id"] for n in cfg["nodes"] if n["id"] not in reach and n["id"] > C.RAISE_EXIT
             ),

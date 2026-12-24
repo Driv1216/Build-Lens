@@ -3,11 +3,12 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from buildlens.domain.build_agent import AgentState
 from buildlens.domain.build_budget import BuildBudget
 from buildlens.domain.build_execution import DiagnosticRecord, PendingExecution
+from buildlens.domain.build_protected import protected_by_default
 from buildlens.domain.build_workspace import EditScope
 from buildlens.domain.source import digest
 
@@ -23,9 +24,23 @@ class WriteScope(Contract):
     directories: tuple[str, ...] = ()
     protected: tuple[str, ...] = ()
     effects: tuple[Literal["create", "replace", "delete", "rename"], ...]
+    unprotected: tuple[str, ...] = Field(default=(), max_length=16, exclude_if=lambda v: not v)
+
+    @model_validator(mode="after")
+    def exceptions(self) -> "WriteScope":
+        """``unprotected`` can only name something the built-in list protects."""
+        if any(not protected_by_default(path) for path in self.unprotected):
+            raise ValueError("An unprotected entry must name a path protected by default")
+        return self
 
     def edits(self) -> EditScope:
-        return EditScope(self.paths, self.directories, frozenset(self.effects), self.protected)
+        return EditScope(
+            self.paths,
+            self.directories,
+            frozenset(self.effects),
+            self.protected,
+            self.unprotected,
+        )
 
 
 class BuildGrant(Contract):
@@ -46,11 +61,29 @@ class BuildGrant(Contract):
         return digest(self.model_dump(mode="json"))
 
 
+class NoChange(Contract):
+    """Why a task needed no edit. It records a claim and never satisfies verification."""
+
+    rationale: str = Field(min_length=20, max_length=1000)
+    evidence: tuple[str, ...] = Field(min_length=1, max_length=8)
+
+
 class TaskProgress(Contract):
     id: str
     prerequisites: tuple[str, ...]
     status: Literal["pending", "implementing", "implemented"] = "pending"
     checkpoint: Fingerprint | None = None
+    no_change: NoChange | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+class Application(Contract):
+    """The checkout change that ended this run, and the verdict it was accepted under."""
+
+    execution: UUID
+    verification: UUID
+    checkpoint: Fingerprint
+    proposal: Fingerprint
+    status: Literal["applied", "applied_under_quiescence"]
 
 
 class BuildRun(Contract):
@@ -65,6 +98,7 @@ class BuildRun(Contract):
         "cancelled",
         "recovery_required",
         "executing",
+        "applied",
     ] = "approval_required"
     checkpoint: Fingerprint
     checkpoints: tuple[Fingerprint, ...] = ()
@@ -75,6 +109,7 @@ class BuildRun(Contract):
     agent: AgentState | None = None
     execution: PendingExecution | None = None
     diagnostics: tuple[DiagnosticRecord, ...] = Field(default=(), max_length=32)
+    application: Application | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @property
     def fingerprint(self) -> str:

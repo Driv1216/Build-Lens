@@ -9,10 +9,13 @@ import time
 from bisect import bisect_right
 from collections.abc import Iterable
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import lru_cache
+from pathlib import PurePosixPath
 from uuid import UUID, uuid4
 
+from buildlens.domain.eligibility import generated_reason
+from buildlens.domain.extractors import SYNTAX_ONLY_LANGUAGES, language_for
 from buildlens.domain.processing import Chunk, ChunkSpan, ProcessingDiagnostic, ProcessorContract
 from buildlens.domain.source import PROCESSING_VERSION, SCREENING_VERSION, line_offsets
 from buildlens.domain.source import ContentRejectedError as ContentRejectedError
@@ -21,6 +24,68 @@ from buildlens.domain.structural import Symbol
 
 MAX_CHUNK_CHARS = 4096
 PROCESSOR_VERSION = PROCESSING_VERSION
+# Every processor a run can record. ``syntax_only`` chunks follow declarations from a grammar with
+# nothing resolved; ``text_only`` chunks are plain text of a recognised format without symbols.
+PROCESSORS = (
+    "python",
+    "markdown",
+    "json",
+    "toml",
+    "yaml",
+    "generic",
+    "typescript",
+    "javascript",
+    "syntax_only",
+    "text_only",
+)
+_FORMATS = {"md": "markdown", "json": "json", "toml": "toml", "yaml": "yaml", "yml": "yaml"}
+_PLAIN = {"txt", "rst", "xml", "ini", "cfg", "conf"}
+_PLAIN_NAMES = {"README", "LICENSE", "NOTICE", "CHANGELOG"}
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessorRoute:
+    """How one artifact is chunked. ``token`` is the format argument of ``process_source``."""
+
+    token: str
+    processor: str
+    needs_structure: bool = False
+
+    @property
+    def python(self) -> bool:
+        """Whether the source declares its own encoding (PEP 263)."""
+        return self.processor == "python"
+
+
+def processor_route(locator: str, language: str | None) -> ProcessorRoute | None:
+    """The processor for an eligible file, or ``None`` when its text is not indexed.
+
+    ``language`` is the snapshot's classification, so a file indexed before a format was recognised
+    keeps its old answer until a new snapshot is taken. Lockfiles and generated files, unknown
+    formats and binaries have no route. A route never bypasses the secret screen: callers screen
+    the decoded source before any processor sees it.
+    """
+    if generated_reason(locator):
+        return None
+    support = language_for(language, locator)
+    if support is not None:
+        if support.language == "Python":
+            return ProcessorRoute("py", "python", True)
+        if support.language in SYNTAX_ONLY_LANGUAGES:
+            return ProcessorRoute("syntax_only", "syntax_only", True)
+        return ProcessorRoute(
+            "ts" if support.language == "TypeScript" else "js", support.language.lower(), True
+        )
+    path = PurePosixPath(locator)
+    suffix = path.suffix.lstrip(".").lower()
+    if suffix == "json" and path.name.startswith(("tsconfig", "jsconfig")):
+        # TypeScript allows comments and trailing commas here; module resolution parses the text.
+        return ProcessorRoute("txt", "generic")
+    if suffix in _FORMATS:
+        return ProcessorRoute(suffix, _FORMATS[suffix])
+    if suffix in _PLAIN or path.name.upper() in _PLAIN_NAMES:
+        return ProcessorRoute("txt", "generic")
+    return ProcessorRoute("text_only", "text_only") if language else None
 
 
 @lru_cache(maxsize=1)
@@ -620,6 +685,15 @@ def process_source(
     try:
         if not source.strip():
             return (), (), contract_for("python" if suffix == "py" else "generic")
+        if suffix == "syntax_only":
+            return (
+                declaration_chunks(source, processing_id, anchor, symbols, "syntax_only"),
+                (),
+                contract_for("syntax_only"),
+            )
+        if suffix == "text_only":
+            text = contract_for("text_only")
+            return generic_chunks(source, processing_id, anchor, text), (), text
         if suffix == "py":
             return (
                 python_chunks(source, processing_id, anchor, symbols),

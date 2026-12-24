@@ -5,6 +5,35 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from buildlens.application.tracing import Episode, span
 
+# Areas under ``/api/v1/projects/{project}/`` whose services emit only allowlisted span metadata.
+# Capture is opt-in: an area listed in neither set is not captured, and a test requires every
+# mutating area to be classified.
+CAPTURED_AREAS = frozenset(
+    {
+        "architecture-rules",
+        "builds",
+        "impact",
+        "investigations",
+        "knowledge",
+        "plans",
+        "runtime",
+        "snapshots",
+    }
+)
+# Trace, evaluation and media administration, and durable jobs and routing records that keep their
+# own history.
+UNCAPTURED_AREAS = frozenset(
+    {
+        "evaluations",
+        "failures",
+        "jobs",
+        "media",
+        "observability",
+        "pipeline",
+        "routing",
+        "traces",
+    }
+)
 # Milestone G private prefixes are excluded before dispatch. Their services emit only explicit
 # allowlisted metadata spans (``application/external_trace.py``) and a separate durable audit.
 PRIVATE_PREFIXES = frozenset(
@@ -32,8 +61,7 @@ class Capture:
             or scope.get("method") != "POST"
             or parts[:3] != ["api", "v1", "projects"]
             or len(parts) < 5
-            or parts[4] in {"traces", "evaluations", "failures", "observability", "media"}
-            or parts[4] in PRIVATE_PREFIXES
+            or parts[4] not in CAPTURED_AREAS
         ):
             await self.app(scope, receive, send)
             return

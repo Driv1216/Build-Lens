@@ -344,11 +344,14 @@ class ExternalStore(Protocol):
         self,
         project: UUID,
         attempt: UUID,
+        grant_generation: int,
         permit_digest: str,
         nonce_digest: str,
         audit: ExternalAuditEvent,
     ) -> ExternalAttempt:
-        """Compare-and-set ``admitted -> dispatching`` immediately before I/O."""
+        """Compare-and-set ``admitted -> dispatching`` immediately before I/O. The same
+        transaction requires the connection to be active at ``grant_generation``, so a
+        committed revocation always precedes or refuses the send."""
         ...
 
     def settle(
@@ -361,6 +364,17 @@ class ExternalStore(Protocol):
         observed_at: datetime,
         audit: ExternalAuditEvent,
     ) -> ExternalAttempt: ...
+
+    def observe(
+        self,
+        project: UUID,
+        attempt: UUID,
+        observed: Json,
+        observed_at: datetime,
+        audit: ExternalAuditEvent,
+    ) -> ExternalAttempt:
+        """Add what was seen after a recorded success. Never changes the settled state."""
+        ...
 
     def record_observation(
         self, project: UUID, attempt: UUID, result: ExternalReadResult, payload: Json

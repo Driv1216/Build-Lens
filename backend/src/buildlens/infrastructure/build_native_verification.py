@@ -1,21 +1,25 @@
 """Fixed guest interfaces and host-owned exact-value oracles; no repository test oracle."""
 
 import base64
-from typing import Annotated, Literal
+import json
+from typing import Annotated, Literal, cast
 from uuid import UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from buildlens.application.build_text import excerpt
 from buildlens.application.builds import BuildService
 from buildlens.application.tools import ToolError, Work
 from buildlens.domain.build_execution import GuestJob
 from buildlens.domain.build_verification import (
     CheckSpec,
+    Classification,
     EvidenceBasis,
     ExecutionReceipt,
     VerificationObligation,
     VerificationScope,
 )
+from buildlens.domain.repository_policy import PolicyCheck
 from buildlens.domain.runtime_exploration import RuntimePropertyBinding, ServiceJob
 from buildlens.domain.source import digest
 from buildlens.domain.visual import VisualPredicate
@@ -79,8 +83,6 @@ class NativeCheck(BaseModel):
                 raise ValueError("Frozen visual job or predicate changed")
             return self
         if isinstance(self.job, ServiceJob):
-            import json
-
             if self.job.scenario.observation_mode != "standard":
                 raise ValueError(
                     "Corroborate instrumented behavior using a standard frozen scenario"
@@ -246,8 +248,24 @@ class NativeVerification:
             raise ToolError("VISUAL_MATRIX_EXCEEDS_GRANT", "denied")
 
     def deadline(self, check: CheckSpec) -> int:
+        """Seconds every baseline and candidate job could use, including VM start and stop."""
         item = self.definition(check)
-        return 2 * item.repeats * self.vm.visual_seconds() if item.visual else 0
+        each = self.vm.visual_seconds() if item.visual else item.job.seconds + 15
+        return int(2 * item.repeats * each)
+
+    def policy_check(
+        self, item: PolicyCheck, obligation: VerificationObligation, environment: str
+    ) -> CheckSpec | None:
+        """Compile one owner policy check, or None when this environment cannot run it."""
+        try:
+            check: CheckSpec = NativeCheck(
+                id=obligation.id, obligation=obligation.id, kind="exit", job=item.recipe
+            ).compile(obligation)
+        except ValueError:
+            return None
+        if environment != self.vm.environment or item.recipe.dependencies != "none":
+            return None
+        return check
 
     def fence(self, scope: VerificationScope, execution: UUID) -> bool:
         return bool(self.vm.fence(scope, execution))
@@ -265,6 +283,7 @@ class NativeVerification:
         records: list[dict[str, object]] = []
         compared_values: list[dict[str, object]] = []
         outcomes: dict[str, list[bool | None]] = {"baseline": [], "candidate": []}
+        absent: set[str] = set()
         children: list[tuple[VerificationScope, UUID]] = []
         # Parent lease serializes every child start against recovery. If its
         # worker disappears, no receipt is promoted without physical-stop proof.
@@ -301,6 +320,7 @@ class NativeVerification:
                     )
                     child = uuid5(execution, f"{label}:{repeat}")
                     if definition.job.target not in tree.files:
+                        absent.add(label)
                         outcomes[label].append(None)
                         records.append(
                             {"label": label, "repeat": repeat, "not_runnable": "target_absent"}
@@ -361,8 +381,6 @@ class NativeVerification:
                         )
                     }
                     if isinstance(definition.job, ServiceJob):
-                        import json
-
                         try:
                             measured = json.loads(
                                 base64.b64decode(str(result.get("stdout", "")), validate=True)
@@ -402,9 +420,11 @@ class NativeVerification:
             outcome = "satisfied"
         elif current and all(value is False for value in current):
             outcome = "violated"
-        if len(set(baseline)) > 1 or None in baseline or None in current:
+        # An absent baseline target is a fact about new code. An inconclusive baseline run is not.
+        new_target = "baseline" in absent
+        if len(set(baseline)) > 1 or (None in baseline and not new_target) or None in current:
             outcome = "unresolved"
-        classification = (
+        classification: Classification = (
             "fail_to_pass"
             if outcome == "satisfied" and all(x is False for x in baseline)
             else "regression"
@@ -412,7 +432,7 @@ class NativeVerification:
             else "preexisting_failure"
             if outcome == "violated" and all(x is False for x in baseline)
             else "new_target"
-            if all(x is None for x in baseline)
+            if new_target and outcome != "unresolved"
             else "stable_pass"
             if outcome == "satisfied" and all(x is True for x in baseline)
             else "unresolved_or_conflicting"
@@ -446,6 +466,7 @@ class NativeVerification:
                 if definition.kind == "http"
                 else "stdio",
             ),
+            classification,
         )
         self.vm._retain(
             self.vm.root / execution.hex / "receipt.json", receipt.model_dump(mode="json")
@@ -493,30 +514,108 @@ class NativeVerification:
     def proven_non_execution(self, scope: VerificationScope, execution: UUID) -> bool:
         return bool(self.vm.fences.never_admitted(scope, execution))
 
+    def failure_excerpt(
+        self, check: CheckSpec, receipt: ExecutionReceipt
+    ) -> dict[str, object] | None:
+        """What one violated check expected and saw. Service output other than DOM values stays
+        local, because it can contain another service's logs.
+        """
+        try:
+            capture = self._capture(receipt)
+        except FileNotFoundError:
+            return None
+        records = cast(list[dict[str, str | bool | None]], capture.get("records") or [])
+        failed = next(
+            (
+                item
+                for item in records
+                if item.get("label") == "candidate" and item.get("matched") is False
+            ),
+            None,
+        )
+        if failed is None:
+            return None
+        try:
+            result = read_private(self.vm.root / UUID(str(failed["execution"])).hex, "result.json")
+        except FileNotFoundError:
+            return None
+        if not isinstance(result, dict) or digest(result) != failed["capture"]:
+            raise ToolError("VERIFICATION_CAPTURE_INTEGRITY_FAILED", "integrity_failed")
+        definition = self.definition(check)
+        found: dict[str, object] = {
+            "check": check.id,
+            "obligation": check.obligation.id,
+            "kind": definition.kind,
+            "classification": receipt.classification or capture.get("classification"),
+            "exit_code": result.get("code"),
+        }
+        if definition.visual:
+            return found
+        if isinstance(definition.job, ServiceJob):
+            observed = self._decoded(result, "stdout")
+            try:
+                values = json.loads(observed)
+            except (ValueError, UnicodeError):
+                values = None
+            values = values.get("values") if isinstance(values, dict) else None
+            found["expected"] = excerpt(definition.expected_stdout, 1024)
+            found["actual"] = excerpt(json.dumps(values, sort_keys=True, ensure_ascii=False), 1024)
+            return found
+        if definition.expected_responses:
+            found["expected"] = [
+                {"status": item.status, "body": excerpt(item.body, 1024)}
+                for item in definition.expected_responses
+            ]
+            probes = result.get("probes")
+            found["actual"] = [
+                {
+                    "status": item.get("status"),
+                    "body": excerpt(self._decoded(item, "body"), 1024),
+                }
+                for item in (probes if isinstance(probes, list) else [])
+                if isinstance(item, dict)
+            ]
+        else:
+            if definition.kind == "stdout":
+                found["expected"] = excerpt(definition.expected_stdout, 1024)
+            found["stdout"] = excerpt(self._decoded(result, "stdout"), 2048)
+        found["stderr"] = excerpt(self._decoded(result, "stderr"), 2048)
+        return found
+
+    @staticmethod
+    def _decoded(value: dict[str, object], name: str) -> bytes:
+        try:
+            return base64.b64decode(str(value.get(name) or ""), validate=True)
+        except ValueError:
+            return b""
+
+    def _capture(self, receipt: ExecutionReceipt) -> dict[str, object]:
+        """The private capture a signed receipt names, checked against the signed digest."""
+        reference = read_private(self.vm.root / "receipt-index" / receipt.id.hex, "native.json")
+        if not isinstance(reference, dict) or not isinstance(reference.get("execution"), str):
+            raise ToolError("VERIFICATION_CAPTURE_INDEX_INVALID", "integrity_failed")
+        execution = UUID(reference["execution"])
+        capture = read_private(self.vm.root / execution.hex, "verification.json", 8 * 1024**2)
+        if not isinstance(capture, dict) or digest(capture) != receipt.observations:
+            raise ToolError("VERIFICATION_CAPTURE_INTEGRITY_FAILED", "integrity_failed")
+        return capture
+
     def comparison_evidence(self, receipts: tuple[ExecutionReceipt, ...]) -> str:
         """Hash measured property values without volatile execution/receipt identities."""
         from buildlens.infrastructure.build_receipts import ReceiptVerifier
 
         authenticate = ReceiptVerifier({self.key.key_id: self.key.public_key}).authenticate
-        values = []
+        values: list[list[object]] = []
         for receipt in receipts:
             if not authenticate(receipt):
                 raise ToolError("VERIFICATION_RECEIPT_INTEGRITY_FAILED", "integrity_failed")
             try:
-                reference = read_private(
-                    self.vm.root / "receipt-index" / receipt.id.hex, "native.json"
-                )
+                capture = self._capture(receipt)
             except FileNotFoundError:
                 # Legacy captures have no identity index. Unknown coverage
                 # cannot count as new discriminating evidence.
                 values.append([receipt.check, receipt.outcome, receipt.termination])
                 continue
-            if not isinstance(reference, dict) or not isinstance(reference.get("execution"), str):
-                raise ToolError("VERIFICATION_CAPTURE_INDEX_INVALID", "integrity_failed")
-            execution = UUID(reference["execution"])
-            capture = read_private(self.vm.root / execution.hex, "verification.json", 8 * 1024**2)
-            if not isinstance(capture, dict) or digest(capture) != receipt.observations:
-                raise ToolError("VERIFICATION_CAPTURE_INTEGRITY_FAILED", "integrity_failed")
             values.append([receipt.check, capture.get("comparison_evidence", receipt.outcome)])
         return str(digest(values))
 
@@ -527,8 +626,6 @@ class NativeVerification:
         if definition.kind in {"exit", "static"}:
             return result.get("code") == 0
         if definition.kind in {"browser", "browser_persistence"}:
-            import json
-
             try:
                 observation = json.loads(
                     base64.b64decode(str(result.get("stdout", "")), validate=True)

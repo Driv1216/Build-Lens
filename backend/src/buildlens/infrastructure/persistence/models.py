@@ -16,7 +16,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.sql import func
 from sqlalchemy.types import Uuid
@@ -201,6 +201,10 @@ class StructuralAnalysisRecord(Base):
             "outcome IN ('complete', 'partial', 'failed')", name="ck_structural_analyses_outcome"
         ),
         CheckConstraint("completed_at >= started_at", name="ck_structural_analyses_times"),
+        CheckConstraint(
+            "coverage IS NULL OR jsonb_typeof(coverage) = 'object'",
+            name="ck_structural_analyses_coverage",
+        ),
     )
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     project_version_id: Mapped[UUID] = mapped_column(
@@ -225,6 +229,10 @@ class StructuralAnalysisRecord(Base):
     superseded: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     captured_active_analysis_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     captured_latest_revision: Mapped[int] = mapped_column(nullable=False, server_default="0")
+    # NULL for runs that predate ``structural-coverage.v1``; never read NULL as complete.
+    coverage: Mapped[dict[str, object] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
 
 
 class ArtifactAnalysisRecord(Base):
@@ -252,6 +260,11 @@ class ArtifactAnalysisRecord(Base):
             "outcome <> 'parsed' OR language IS NULL OR language = 'Python' "
             "OR declaration_extraction_id IS NOT NULL",
             name="ck_artifact_analyses_declaration_authority",
+        ),
+        Index(
+            "ix_artifact_analyses_verified_identity",
+            "artifact_identity_id",
+            postgresql_where=text("snapshot_verified AND outcome = 'parsed'"),
         ),
     )
     artifact_identity_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
@@ -857,7 +870,7 @@ class ChunkEmbeddingRecord(Base):
             name="ck_chunk_embeddings_hashes",
         ),
         CheckConstraint(
-            "execution_mode IN ('generated', 'reused')",
+            "execution_mode IN ('generated', 'reused', 'cached')",
             name="ck_chunk_embeddings_mode",
         ),
         CheckConstraint(
@@ -887,6 +900,56 @@ class ChunkEmbeddingRecord(Base):
     window_count: Mapped[int] = mapped_column(nullable=False)
     execution_mode: Mapped[str] = mapped_column(String(16), nullable=False)
     reuse_source_embedding_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+
+
+class EmbeddingVectorCacheRecord(Base):
+    """Vectors by content, kept while a preparation runs. Derived data, never cited as evidence."""
+
+    __tablename__ = "embedding_vector_cache"
+    __table_args__ = (
+        CheckConstraint("dimensions > 0 AND window_count > 0", name="ck_embedding_cache_positive"),
+        CheckConstraint(
+            "contract_digest ~ '^[0-9a-f]{64}$' AND input_hash ~ '^[0-9a-f]{64}$'",
+            name="ck_embedding_cache_hashes",
+        ),
+        CheckConstraint("vector_dims(embedding) = dimensions", name="ck_embedding_cache_dims"),
+        CheckConstraint(
+            "abs(vector_norm(embedding) - 1.0) <= 0.0001", name="ck_embedding_cache_unit_norm"
+        ),
+    )
+
+    project_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    contract_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    input_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    dimensions: Mapped[int] = mapped_column(nullable=False)
+    embedding: Mapped[list[float]] = mapped_column(Vector(), nullable=False)
+    window_count: Mapped[int] = mapped_column(nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class ChunkLexicalDocumentRecord(Base):
+    """Search document of one chunk of an active processing run; derived and rebuildable."""
+
+    __tablename__ = "chunk_lexical_documents"
+    __table_args__ = (
+        CheckConstraint("document_length >= 0", name="ck_chunk_lexical_documents_length"),
+        Index("ix_chunk_lexical_documents_document", "document", postgresql_using="gin"),
+        Index("ix_chunk_lexical_documents_run", "processing_run_id", "document_length"),
+    )
+
+    chunk_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("chunks.id", ondelete="CASCADE"), primary_key=True
+    )
+    processing_run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("processing_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    contract: Mapped[str] = mapped_column(String(64), nullable=False)
+    document: Mapped[Any] = mapped_column(TSVECTOR, nullable=False)
+    document_length: Mapped[int] = mapped_column(nullable=False)
 
 
 class SemanticCatalogRunRecord(Base):
@@ -2873,6 +2936,67 @@ class FlowDiagnosticRecord(Base):
     diagnostic_digest: Mapped[str] = mapped_column(String(64), nullable=False)
 
 
+class FlowReferenceIndexRecord(Base):
+    """The header of one run's reference projection (``flow-references.v1``)."""
+
+    __tablename__ = "flow_reference_indexes"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["flow_run_id"],
+            ["flow_runs.id"],
+            ondelete="CASCADE",
+            name="fk_flow_reference_indexes_run",
+        ),
+        CheckConstraint(
+            f"graph_digest {_FLOW_DIGEST} AND index_digest {_FLOW_DIGEST}",
+            name="ck_flow_reference_indexes_digest",
+        ),
+        CheckConstraint("row_count >= 0", name="ck_flow_reference_indexes_count"),
+    )
+    flow_run_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    contract: Mapped[str] = mapped_column(String(64), nullable=False)
+    graph_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    row_count: Mapped[int] = mapped_column(nullable=False)
+    unresolved: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
+    index_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class FlowSymbolReferenceRecord(Base):
+    """Who uses a declaration: a projection of ``flow_edges``, never a second call graph."""
+
+    __tablename__ = "flow_symbol_references"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["flow_run_id"],
+            ["flow_reference_indexes.flow_run_id"],
+            ondelete="CASCADE",
+            name="fk_flow_symbol_references_index",
+        ),
+        CheckConstraint(
+            "tier IN ('observed', 'derived', 'inferred', 'unknown')",
+            name="ck_flow_symbol_references_tier",
+        ),
+        CheckConstraint("sites >= 1 AND edge_count >= 1", name="ck_flow_symbol_references_counts"),
+        CheckConstraint(
+            f"reference_digest {_FLOW_DIGEST}", name="ck_flow_symbol_references_digest"
+        ),
+        Index("ix_flow_symbol_references_target", "flow_run_id", "target_key", "ordinal"),
+        Index("ix_flow_symbol_references_source", "flow_run_id", "source_key", "ordinal"),
+    )
+    flow_run_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    ordinal: Mapped[int] = mapped_column(primary_key=True)
+    source_key: Mapped[str] = mapped_column(Text, nullable=False)
+    target_key: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    tier: Mapped[str] = mapped_column(String(16), nullable=False)
+    conditions: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    sites: Mapped[int] = mapped_column(nullable=False)
+    lines: Mapped[list[int]] = mapped_column(JSONB, nullable=False)
+    edges: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    edge_count: Mapped[int] = mapped_column(nullable=False)
+    reference_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
 class FlowTraceRecord(Base):
     """A pinned ``FlowTrace`` (D4): stored only when pinned or bound to an explanation."""
 
@@ -3028,6 +3152,8 @@ class FlowExplanationClaimRecord(Base):
     steps: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
     citations: Mapped[list[dict[str, object]]] = mapped_column(JSONB, nullable=False)
     claim_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    # What the model selected (``flow-validator.v2``); NULL for v1 claims, which were free text.
+    structure: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
 
 
 Base.metadata.tables["project_versions"].append_constraint(

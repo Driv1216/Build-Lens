@@ -1,20 +1,17 @@
-"""Stage 15 Milestone B rules as pure functions: the FastAPI teardown version table, request
-descriptor matching, and module resolution (``ts-path-aliases.v1``, ``ts-workspace-packages.v1``).
+"""Stage 15 Milestone B rules as pure functions: the FastAPI teardown version table and request
+descriptor matching. Module resolution has its own tests (``test_module_resolution``).
 """
 
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from buildlens.application.flow_builder import Facts, _satisfies
-from buildlens.application.flow_typescript import _endpoint_matches, _Modules
-from buildlens.application.semantic_catalog import ImportResolver
-from buildlens.domain.flow_evidence import FrameworkFact, ModuleFact
-from buildlens.infrastructure.structural.framework_versions import parse_module_file
+from buildlens.application.flow_typescript import _endpoint_matches
+from buildlens.domain.flow_evidence import FrameworkFact
 
 BEFORE = {
     "scope": "any",
@@ -130,62 +127,3 @@ def test_descriptor_paths_match_segments_and_methods() -> None:
     nested = _endpoint(["GET"], "/files/{rest:path}")
     assert _endpoint_matches(nested, "GET", "/files/a/b/c")
     assert _endpoint_matches(_endpoint([], "/x"), "DELETE", "/x")  # method unknown: conditioned
-
-
-def _modules(files: dict[str, Any], sources: list[str]) -> _Modules:
-    locators = frozenset([*files, *sources])
-    modules = _Modules(ImportResolver(locators), locators)
-    for locator, body in files.items():
-        raw = body if isinstance(body, str) else json.dumps(body)
-        parsed = parse_module_file(locator, raw.encode())
-        assert parsed is not None
-        fact = ModuleFact(parsed["kind"], locator, "0" * 64, parsed["facts"])
-        if fact.kind == "tsconfig":
-            modules.tsconfigs[locator] = fact
-        else:
-            modules.packages[fact.facts["name"]] = fact
-    return modules
-
-
-def test_tsconfig_paths_follow_extends_and_jsonc() -> None:
-    modules = _modules(
-        {
-            "apps/web/tsconfig.json": '{\n  // app config\n  "extends": "./tsconfig.base.json",\n}',
-            "apps/web/tsconfig.base.json": {
-                "compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["src/*"]}}
-            },
-        },
-        ["apps/web/src/client/index.ts", "apps/web/src/App.tsx"],
-    )
-    app = "apps/web/src/App.tsx"
-    assert modules.resolve(app, "@/client") == (
-        "apps/web/src/client/index.ts",
-        "resolved",
-        ("TSCONFIG_PATHS_TRUSTED",),
-    )
-    assert modules.resolve(app, "@/missing") == (None, "not_found", ("TSCONFIG_PATHS_TRUSTED",))
-    assert modules.resolve(app, "react")[0] is None  # bare external specifiers stay external
-
-
-def test_workspace_packages_map_dist_to_source_only_with_literal_evidence() -> None:
-    package = {"name": "@acme/api", "exports": {".": {"import": "./dist/index.js"}}}
-    sources = ["packages/api/src/index.ts", "apps/web/src/App.tsx"]
-    mapped = _modules(
-        {
-            "packages/api/package.json": package,
-            "packages/api/tsconfig.json": {"compilerOptions": {"rootDir": "src", "outDir": "dist"}},
-        },
-        sources,
-    )
-    assert mapped.resolve("apps/web/src/App.tsx", "@acme/api") == (
-        "packages/api/src/index.ts",
-        "resolved",
-        ("WORKSPACE_DIST_TO_SOURCE_MAPPED",),
-    )
-    unmapped = _modules({"packages/api/package.json": package}, sources)
-    assert unmapped.resolve("apps/web/src/App.tsx", "@acme/api") == (
-        None,
-        "not_found",
-        ("WORKSPACE_PACKAGE_NOT_RESOLVED",),
-    )
-    assert unmapped.resolve("apps/web/src/App.tsx", "@acme/apiary")[0] is None  # not a prefix

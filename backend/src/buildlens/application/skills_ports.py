@@ -264,9 +264,23 @@ class SkillStore(Protocol):
         run: SkillRun,
         expected_run_revision: int,
         audit: SkillAuditEvent | None,
+        trusted: tuple[UUID, ...] = (),
     ) -> tuple[SkillRun, SkillRunStep]:
         """Compare-and-set one step row on ``(project, run, ordinal, generation)`` together
-        with its run row. Raises ``revision_conflict`` when either moved."""
+        with its run row. Raises ``revision_conflict`` when either moved. Admissions pass the
+        pinned versions as ``trusted``: each must be approved in the same transaction, else
+        ``SKILL_VERSION_REVOKED`` or ``SKILL_VERSION_UNTRUSTED`` and nothing changes."""
+        ...
+
+    def close_run(
+        self,
+        run: SkillRun,
+        expected_revision: int,
+        steps: Sequence[SkillRunStep],
+        audit: SkillAuditEvent,
+    ) -> None:
+        """Write a finished run and the open steps it closes together, or nothing. Every step
+        carries its next generation."""
         ...
 
     def update_run(

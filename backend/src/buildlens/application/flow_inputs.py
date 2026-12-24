@@ -7,19 +7,21 @@ so two databases holding the same bytes produce the same keys. Evidence items ci
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, cast
 from uuid import UUID
 
 from buildlens.domain import flow_cfg as C
 from buildlens.domain.flow import (
+    REFERENCE_LINES,
     TIERS,
     FlowDiagnostic,
     FlowEdge,
     FlowEvidenceItem,
     FlowNode,
     Tier,
+    tier_rank,
 )
 from buildlens.domain.flow_evidence import (
     FlowCallsite,
@@ -180,6 +182,11 @@ class FlowInput:
     stage14_edges: tuple[Stage14Element, ...]
     framework_facts: tuple[FrameworkFact, ...]
     module_facts: tuple[ModuleFact, ...]
+    # Text of the module-resolution files (``module_config_texts``); ``None`` marks a file whose
+    # text is unavailable, which the resolver reports as a gap.
+    module_configs: dict[str, str | None] = field(default_factory=dict)
+    # Source files per language that no flow extractor reads: none of their uses are known.
+    uncovered_languages: dict[str, int] = field(default_factory=dict)
 
 
 # ----------------------------------------------------------------------------- keys
@@ -210,6 +217,7 @@ class Emitter:
         self.edges: dict[str, FlowEdge] = {}
         self.evidence: dict[str, FlowEvidenceItem] = {}
         self.diagnostics: list[FlowDiagnostic] = []
+        self._cited: dict[tuple[Any, ...], str] = {}
 
     # -- evidence --------------------------------------------------------------------------
     def item(
@@ -220,73 +228,85 @@ class Emitter:
         return value.digest
 
     def scope_ev(self, sc: ScopeInput) -> str:
-        return self.item(
-            "flow_scope",
-            [
-                {
-                    "table": "flow_scopes",
-                    "ids": {
-                        "run": str(self.evidence_run_id),
-                        "artifact_analysis": str(sc.artifact_analysis_id),
-                        "scope": sc.scope.key,
-                    },
-                    "row_digest": sc.scope.digest,
-                    "locator": sc.locator,
-                }
-            ],
-        )
+        key = ("scope", sc.locator, sc.scope.key)
+        if key not in self._cited:
+            self._cited[key] = self.item(
+                "flow_scope",
+                [
+                    {
+                        "table": "flow_scopes",
+                        "ids": {
+                            "run": str(self.evidence_run_id),
+                            "artifact_analysis": str(sc.artifact_analysis_id),
+                            "scope": sc.scope.key,
+                        },
+                        "row_digest": sc.scope.digest,
+                        "locator": sc.locator,
+                    }
+                ],
+            )
+        return self._cited[key]
 
     def callsite_ev(self, sc: ScopeInput, callsite: FlowCallsite) -> str:
-        return self.item(
-            "flow_callsite",
-            [
-                {
-                    "table": "flow_callsites",
-                    "ids": {
-                        "run": str(self.evidence_run_id),
-                        "artifact_analysis": str(sc.artifact_analysis_id),
-                        "scope": sc.scope.key,
-                        "ordinal": callsite.ordinal,
-                    },
-                    "row_digest": callsite_digest(callsite),
-                    "locator": sc.locator,
-                }
-            ],
-        )
+        key = ("callsite", sc.locator, sc.scope.key, callsite.ordinal)
+        if key not in self._cited:
+            self._cited[key] = self.item(
+                "flow_callsite",
+                [
+                    {
+                        "table": "flow_callsites",
+                        "ids": {
+                            "run": str(self.evidence_run_id),
+                            "artifact_analysis": str(sc.artifact_analysis_id),
+                            "scope": sc.scope.key,
+                            "ordinal": callsite.ordinal,
+                        },
+                        "row_digest": callsite_digest(callsite),
+                        "locator": sc.locator,
+                    }
+                ],
+            )
+        return self._cited[key]
 
     def jsx_ev(self, sc: ScopeInput, binding: FlowJsxBinding) -> str:
-        return self.item(
-            "flow_jsx",
-            [
-                {
-                    "table": "flow_jsx_bindings",
-                    "ids": {
-                        "run": str(self.evidence_run_id),
-                        "artifact_analysis": str(sc.artifact_analysis_id),
-                        "scope": sc.scope.key,
-                        "ordinal": binding.ordinal,
-                    },
-                    "row_digest": jsx_digest(binding),
-                    "locator": sc.locator,
-                }
-            ],
-        )
+        key = ("jsx", sc.locator, sc.scope.key, binding.ordinal)
+        if key not in self._cited:
+            self._cited[key] = self.item(
+                "flow_jsx",
+                [
+                    {
+                        "table": "flow_jsx_bindings",
+                        "ids": {
+                            "run": str(self.evidence_run_id),
+                            "artifact_analysis": str(sc.artifact_analysis_id),
+                            "scope": sc.scope.key,
+                            "ordinal": binding.ordinal,
+                        },
+                        "row_digest": jsx_digest(binding),
+                        "locator": sc.locator,
+                    }
+                ],
+            )
+        return self._cited[key]
 
     def stage14_ev(self, element: Stage14Element) -> str:
-        return self.item(
-            "architecture_element",
-            [
-                {
-                    "table": element.table,
-                    "ids": {"run": str(self.architecture_run_id), "key": element.key},
-                    "row_digest": element.element_digest,
-                    "locator": element.locator,
-                    # Stage 14 element digests cover catalog identity ids; the portable
-                    # projection uses the element's id-free semantic fields instead.
-                    "portable": element.portable_digest,
-                }
-            ],
-        )
+        key = ("stage14", element.table, element.key)
+        if key not in self._cited:
+            self._cited[key] = self.item(
+                "architecture_element",
+                [
+                    {
+                        "table": element.table,
+                        "ids": {"run": str(self.architecture_run_id), "key": element.key},
+                        "row_digest": element.element_digest,
+                        "locator": element.locator,
+                        # Stage 14 element digests cover catalog identity ids; the portable
+                        # projection uses the element's id-free semantic fields instead.
+                        "portable": element.portable_digest,
+                    }
+                ],
+            )
+        return self._cited[key]
 
     def import_ev(self, row: ImportInput) -> str:
         return self.item(
@@ -376,6 +396,36 @@ class Emitter:
         )
         return key
 
+    def uses(
+        self,
+        relation: str,
+        source: str,
+        sites: Iterable[tuple[str, str, tuple[str, ...], int | None]],
+        rule: str,
+        evidence: Iterable[str],
+        **attributes: Any,
+    ) -> None:
+        """One edge per used declaration from ``(target, tier, conditions, line)`` sites: the
+        best tier with its conditions, the number of sites and their first lines."""
+        found: dict[str, list[tuple[str, tuple[str, ...], int | None]]] = {}
+        for target, tier, conditions, line in sites:
+            if target != source:
+                found.setdefault(target, []).append((tier, conditions, line))
+        cited = tuple(evidence)
+        for target, uses in sorted(found.items()):
+            tier, conditions, _ = min(uses, key=lambda use: (tier_rank(use[0]), use[1]))
+            lines = sorted({line for _, _, line in uses if line is not None})
+            self.edge(
+                relation,
+                source,
+                target,
+                tier,
+                rule,
+                conditions,
+                {"sites": len(uses), "lines": lines[:REFERENCE_LINES], **attributes},
+                cited,
+            )
+
     def entry(
         self,
         kind: str,
@@ -412,6 +462,26 @@ class Emitter:
 
     def diagnose(self, code: str, subject: str | None, **attributes: Any) -> None:
         self.diagnostics.append(FlowDiagnostic(code, subject, attributes))
+
+
+FUNCTION_VALUES = frozenset({"arrow", "function_expression", "lambda", "generator_expression"})
+
+
+def anonymous_values(views: Mapping[tuple[str, str], ScopeView]) -> list[tuple[str, str]]:
+    """Function values that no name is bound to: an inline callback, for example. They are used
+    where they are written, whether or not the function they are given to can be resolved."""
+    found: list[tuple[str, str]] = []
+    for (locator, key), view in sorted(views.items()):
+        scope = view.input.scope
+        parent = views.get((locator, scope.parent_key or ""))
+        if scope.kind not in FUNCTION_VALUES or scope.owner_symbol_id or parent is None:
+            continue
+        if not any(
+            (b.get("value") or {}).get("k") == "scope" and b["value"].get("key") == key
+            for b in parent.bindings
+        ):
+            found.append((locator, key))
+    return found
 
 
 def _fact_fields(fact: FrameworkFact | ModuleFact) -> dict[str, Any]:

@@ -21,7 +21,9 @@ from typing import Any, Literal
 from buildlens.domain.source import digest
 
 # v2: a hop reached by several routes carries their disjunction (shared-hop conditions).
-FLOW_TRACE_VERSION = "flow-trace.v2"
+# v3: components, property getters and coroutine creation are followed both ways; a value reference
+# or decorator counts as a possible caller; scope-level gaps and undeterminable absence are gaps.
+FLOW_TRACE_VERSION = "flow-trace.v3"
 FEASIBILITY_VERSION = "flow-feasibility.v1"
 ENTRY_POINTS_VERSION = "flow-entry-points.v1"
 

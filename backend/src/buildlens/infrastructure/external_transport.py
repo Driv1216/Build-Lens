@@ -10,9 +10,9 @@ cannot redirect traffic. Response bytes are bounded (compressed and decoded), JS
 item counts are bounded, SSE events are counted and the wall-time deadline is enforced before
 any parser sees the data.
 
-``httpx2`` is a core transitive dependency (via LangSmith) and is declared directly in the
-``integrations`` extra. Loopback fixtures are reachable only through ``loopback_fixture=True``,
-which is a separate explicit test hook.
+``httpx2`` is a base dependency because the API imports this module at startup. Loopback
+fixtures are reachable only through ``loopback_fixture=True``, which is a separate explicit test
+hook.
 """
 
 from __future__ import annotations

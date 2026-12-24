@@ -79,6 +79,38 @@ def test_python_facts_are_attached_to_parser_declarations() -> None:
     ]
 
 
+def test_calls_outside_bodies_are_references_of_the_declaration() -> None:
+    source = """
+@router.get("/x", dependencies=[Depends(guard)])
+def view(user=Depends(current), *, db: Annotated[Session, Depends(session)] = None) -> int:
+    return handlers[0]()
+
+
+@register(make())
+class A(base_for(1), metaclass=Meta, table=named("a")):
+    pass
+"""
+    data = source.encode()
+    parsed = PythonAstParser().parse(
+        analysis_id=uuid4(), version_id=uuid4(), artifact_id=uuid4(), locator="m.py", data=data
+    )
+    extraction = extract_python_facts(data, parsed.symbols)
+    names: dict[UUID | None, str] = {s.id: s.qualified_name for s in parsed.symbols}
+    found = [(names[r.owner_symbol_id], r.kind, r.target) for r in extraction.references]
+    assert found == [
+        ("view", "decorator", "router.get"),
+        ("view", "call", "Depends"),
+        ("view", "call", "Depends"),
+        ("view", "call", "Depends"),
+        ("A", "decorator", "register"),
+        ("A", "call", "make"),
+        ("A", "call", "base_for"),
+        ("A", "call", "named"),
+    ]
+    facts = extraction.artifact_facts
+    assert facts is not None and facts["uncaptured_calls"] == 1
+
+
 def test_python_fact_ranges_are_decoded_offsets() -> None:
     _, extraction = _python()
     facts: Any = extraction.artifact_facts

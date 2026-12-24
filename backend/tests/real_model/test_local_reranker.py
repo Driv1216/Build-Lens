@@ -10,23 +10,12 @@ from sqlalchemy import Engine
 from buildlens.api.main import create_app
 from buildlens.application.context import RerankerRuntime
 from buildlens.core.config import Settings
-from buildlens.domain.processing import Chunk, ChunkSpan
+from buildlens.domain.context import RerankPassage
 from buildlens.infrastructure.reranking.supervisor import SupervisedCrossEncoder
 
 
-def _chunk(identifier: int, content: str) -> Chunk:
-    return Chunk(
-        UUID(int=identifier),
-        UUID(int=100),
-        f"key-{identifier}",
-        identifier,
-        f"unit-{identifier}",
-        0,
-        "text",
-        content,
-        "0" * 64,
-        ChunkSpan(0, len(content), 1, 1, 0, len(content)),
-    )
+def _chunk(identifier: int, content: str) -> RerankPassage:
+    return RerankPassage(UUID(int=identifier), content)
 
 
 @pytest.mark.real_model

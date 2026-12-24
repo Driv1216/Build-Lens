@@ -2,7 +2,8 @@
 
 A T1 transaction mints one single-use ``GateTicket`` per attempt. A ``StructuredGenerator``
 must redeem the ticket against the exact canonical bytes before it may send, so the number of
-provider requests can never exceed the number of minted tickets.
+provider requests can never exceed the number of minted tickets. Redemption also screens those
+bytes with the current secret detector: content admitted under an older policy cannot leave.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from uuid import UUID, uuid4
 
 from buildlens.application.tracing import traced
 from buildlens.domain.semantic_generation import OUTBOUND_VERSION, ProviderConfig
+from buildlens.domain.source import ContentRejectedError, screen_value
 
 
 class OutboundRefusedError(Exception):
@@ -72,6 +74,17 @@ class ProviderCallError(Exception):
         if self.cause_class:
             values.append(f"CAUSE_{self.cause_class}")
         return tuple(values)
+
+
+class SensitiveOutboundError(ProviderCallError):
+    """The request held recognizable secret evidence, so it was refused and never sent."""
+
+    def __init__(self) -> None:
+        super().__init__("context_rejected")
+
+    @property
+    def diagnostics(self) -> tuple[str, ...]:
+        return ("NOT_SENT_SENSITIVE_CONTENT",)
 
 
 def canonical_json(value: Any) -> bytes:
@@ -168,6 +181,10 @@ class OutboundGate:
             if canonical.digest != ticket.request_digest:
                 raise OutboundRefusedError("The outbound bytes differ from the authorised plan.")
             self._issued[ticket.secret] = True
+            try:
+                screen_value(canonical.body)
+            except ContentRejectedError:
+                raise SensitiveOutboundError from None
             self.redeemed += 1
 
     @traced("outbound.send")

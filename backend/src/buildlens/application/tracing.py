@@ -324,6 +324,8 @@ def _result(operation: str, result: Any) -> None:
         signals = [r["ref"]["kind"] for r in result["timeline"][:64]]
     elif operation == "project_memory.list_memory":
         signals = [str(UUID(r["head"])) for r in result[:64]]
+    elif operation == "project_memory.advice":
+        signals = [str(version) for version in result[:64]]
     elif operation in {"investigations.reserve_runtime", "investigations.settle_runtime"}:
         outcome = "reserved" if result.runtime_execution is not None else "released"
         signals = ["reservation:" + outcome, "checkpoint:" + str(result.checkpoint)]

@@ -16,10 +16,18 @@ from datetime import datetime
 from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
 
+from buildlens.application.errors import PrerequisiteError
 from buildlens.application.outbound_gate import (
     OutboundGate,
     ProviderCallError,
     StructuredGenerator,
+)
+from buildlens.application.routing import (
+    Routes,
+    need,
+    result_codes,
+    route_of,
+    routed_generator,
 )
 from buildlens.application.semantic_catalog import (
     EntityFilters,
@@ -36,6 +44,7 @@ from buildlens.application.semantic_prompt import (
 )
 from buildlens.application.semantic_validation import ValidationResult, validate
 from buildlens.application.tracing import traced
+from buildlens.domain.routing import RouteBinding
 from buildlens.domain.semantic import SemanticCatalogRun, SemanticEntity
 from buildlens.domain.semantic_generation import (
     PROMPT_VERSION,
@@ -124,6 +133,7 @@ class GenerationSettings:
     max_retry_wait_seconds: float = 60
     selection_limit: int = 200
     retain_rejected_output: bool = False
+    inline_schema: bool = True  # Used by routed models; the unrouted factory has its own.
 
     @property
     def lease_seconds(self) -> float:
@@ -306,7 +316,9 @@ class SemanticGenerationService:
         store: GenerationStore,
         generator_factory: Callable[[], StructuredGenerator],
         settings: GenerationSettings,
+        routes: Routes | None = None,
     ) -> None:
+        self._routes = routes
         self._catalog, self._catalog_store, self._store = catalog, catalog_store, store
         self._factory, self._settings = generator_factory, settings
 
@@ -332,11 +344,65 @@ class SemanticGenerationService:
             },
             "request_byte_ceiling": self._settings.request_byte_ceiling,
             "plan_ttl_seconds": self._settings.plan_ttl_seconds,
+            **(
+                {"routing": "Each plan chooses its model from the project's routing policy."}
+                if self._routes is not None
+                else {}
+            ),
         }
 
-    def _caps(self, generate_count: int) -> dict[str, Any]:
-        s = self._settings
+    def _limits(self, caps: dict[str, Any]) -> GenerationSettings:
+        """The settings, with a routed plan's own request timeout inside the run deadline. The
+        lease follows it, so a slow local model keeps its run."""
+        s, route = self._settings, caps.get("route")
+        if not route:
+            return s
+        room = s.deadline_seconds - 2 * s.publication_margin_seconds
+        return replace(
+            s, request_timeout_seconds=min(float(route["timeout_seconds"]), max(room, 1.0))
+        )
+
+    def _planned_generator(
+        self, project_id: UUID, selection: PlanSelection, packages: Sequence[Package]
+    ) -> StructuredGenerator:
+        """Reuse sends nothing, so only a generating plan is routed. The bound is the largest
+        package that can pass the request byte ceiling."""
+        if selection.mode != "generate":
+            return self._factory()
+        sizes = [len(prompt_data(package).encode()) for package in packages]
+        ceiling = self._settings.request_byte_ceiling
+        return routed_generator(
+            self._routes,
+            self._factory,
+            project_id,
+            need=need(
+                "semantic_claims",
+                FULL_INSTRUCTIONS,
+                max((size for size in sizes if size <= ceiling), default=0),
+                OUTPUT_SCHEMA,
+                self._settings.max_output_tokens,
+                inline_schema=self._settings.inline_schema,
+            ),
+        )
+
+    def _approved_generator(self, plan: GenerationPlan) -> StructuredGenerator:
+        if plan.mode != "generate":
+            return self._factory()
+        route = plan.caps.get("route")
+        return routed_generator(
+            self._routes,
+            self._factory,
+            plan.project_id,
+            route=RouteBinding.model_validate(route) if route else None,
+            inline_schema=self._settings.inline_schema,
+        )
+
+    def _caps(self, generate_count: int, route: RouteBinding | None = None) -> dict[str, Any]:
+        """``route`` is present only for a routed plan, and the plan digest covers it."""
+        binding = {"route": route.model_dump(mode="json")} if route else {}
+        s = self._limits(binding)
         return {
+            **binding,
             "max_attempts_per_entity": s.max_attempts_per_entity,
             "max_outbound_requests": min(
                 s.max_outbound_requests, generate_count * s.max_attempts_per_entity
@@ -483,11 +549,9 @@ class SemanticGenerationService:
         if selection.mode == "generate" and not self._settings.enabled:
             raise GenerationDisabledError("Semantic generation is not enabled.")
         if selection.mode == "reuse_only" and not selection.accept_profiles:
-            raise ValueError("reuse_only requires accept_profiles.")
+            raise PrerequisiteError("reuse_only requires accept_profiles.")
         run, _ = self._catalog.select(project_id, snapshot_id, None)
         index_run = self._store.active_index_run_id(project_id, snapshot_id)
-        generator = self._factory()
-        config = generator.config
         entities = self._select(project_id, snapshot_id, run, selection)
         packages: dict[str, Package] = {}
         reasons: dict[str, str] = {}
@@ -504,6 +568,8 @@ class SemanticGenerationService:
                 reasons[entity.entity_key] = "EMPTY_PACKAGE"
                 continue
             packages[entity.entity_key] = built
+        generator = self._planned_generator(project_id, selection, list(packages.values()))
+        config, admits = generator.config, getattr(generator, "admits", None)
         reusable = self._store.reusable(
             project_id, sorted({package.input_key for package in packages.values()})
         )
@@ -564,13 +630,14 @@ class SemanticGenerationService:
                 )
                 continue
             canonical = self._render(generator, package)
-            if canonical.size > self._settings.request_byte_ceiling:
+            oversized = canonical.size > self._settings.request_byte_ceiling
+            if oversized or (admits is not None and not admits(canonical)):
                 items.append(
                     PlanItem(
                         len(items),
                         key,
                         "ineligible",
-                        "REQUEST_BYTES_EXCEEDED",
+                        "REQUEST_BYTES_EXCEEDED" if oversized else "CONTEXT_TOO_SMALL",
                         entity.context_coverage,
                         package.package_digest,
                         package.input_key,
@@ -619,7 +686,7 @@ class SemanticGenerationService:
                 run.structural_analysis_id,
                 run.processing_run_id,
                 index_run,
-                self._caps(len(generate)),
+                self._caps(len(generate), route_of(generator)),
                 totals,
                 [
                     {"locator": locator, "role": role, "bytes": size}
@@ -656,7 +723,7 @@ class SemanticGenerationService:
         limit = self._settings.selection_limit
         if selection.entity_keys:
             if len(selection.entity_keys) > limit:
-                raise ValueError("Too many entities were selected.")
+                raise PrerequisiteError("Too many entities were selected.")
             values = [self._catalog_store.entity(run.id, key) for key in selection.entity_keys]
             if any(value is None for value in values):
                 raise GenerationNotFoundError("A selected entity is not in the active catalog.")
@@ -680,7 +747,7 @@ class SemanticGenerationService:
             )
             selected = [item for item in selected if views[item.entity_key].state != "current"]
         if len(selected) > limit:
-            raise ValueError("The selection exceeds the plan entity limit; narrow it.")
+            raise PrerequisiteError("The selection exceeds the plan entity limit; narrow it.")
         return selected
 
     def get_plan(self, project_id: UUID, snapshot_id: UUID, plan_id: UUID) -> GenerationPlan:
@@ -697,7 +764,7 @@ class SemanticGenerationService:
         self, project_id: UUID, snapshot_id: UUID, plan_id: UUID, plan_digest: str, confirm: bool
     ) -> GenerationRun:
         if confirm is not True:
-            raise ValueError("Generation requires explicit confirmation of the plan digest.")
+            raise PrerequisiteError("Generation requires explicit confirmation of the plan digest.")
         return asyncio.run(self._execute(project_id, snapshot_id, plan_id, plan_digest))
 
     async def _execute(
@@ -716,7 +783,7 @@ class SemanticGenerationService:
             raise PlanChangedError("The catalog authority changed since the plan.") from error
         if catalog_run.id != plan.catalog_run_id:
             raise PlanChangedError("The catalog authority changed since the plan.")
-        generator = self._factory()
+        generator = self._approved_generator(plan)
         try:
             run, db_now = self._store.admit(
                 project_id,
@@ -724,7 +791,7 @@ class SemanticGenerationService:
                 plan_id,
                 plan_digest,
                 generator.config.digest,
-                self._settings.lease_seconds,
+                self._limits(plan.caps).lease_seconds,
             )
             deadline = time.monotonic() + (run.deadline_at - db_now).total_seconds()
             results = RunResults()
@@ -777,7 +844,7 @@ class SemanticGenerationService:
         results: RunResults,
     ) -> bool:
         """Attempt one entity. Returns True when the whole run must stop sending."""
-        s = self._settings
+        s = self._limits(plan.caps)
         while True:
             if (
                 deadline - time.monotonic()
@@ -897,7 +964,8 @@ class SemanticGenerationService:
                 outcome = "refused" if result.state == "refused" else "rejected"
                 stop = self._record(
                     run, attempt, replace(base, outcome=outcome,
-                                          rejection_codes=(f"OUTPUT_{result.state.upper()}",)),
+                                          rejection_codes=(f"OUTPUT_{result.state.upper()}",
+                                                           *result_codes(result))),
                     None, results,
                 )  # fmt: skip
                 results.failed += 1
@@ -945,7 +1013,7 @@ class SemanticGenerationService:
         """T2: outcome (and candidate) under the fencing predicate."""
         try:
             self._store.record_outcome(
-                run, attempt, outcome, interpretation, self._settings.lease_seconds
+                run, attempt, outcome, interpretation, self._limits(run.caps).lease_seconds
             )
         except RunFencedError:
             results.stop_reason = "RUN_FENCED"

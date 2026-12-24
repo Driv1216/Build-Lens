@@ -15,7 +15,6 @@ from buildlens.application.recognizers import ArtifactView, recognize
 from buildlens.application.semantic_catalog import (
     ArtifactInput,
     CatalogInput,
-    ImportResolver,
     build_catalog,
 )
 from buildlens.domain.extractors import PYTHON_FACTS, extractor_contract_digest
@@ -239,54 +238,6 @@ CLASS = (
     "class Store:\n    def get(self, key):\n        return key\n\n"
     "    def put(self, key):\n        return None\n"
 )
-
-
-# --------------------------------------------------------------------------- import resolution
-
-
-def test_python_import_resolution_against_inventory() -> None:
-    resolver = ImportResolver(
-        [
-            "backend/pyproject.toml",
-            "backend/alembic/env.py",
-            "backend/src/app/__init__.py",
-            "backend/src/app/db.py",
-            "backend/src/app/sub/__init__.py",
-            "backend/src/app/sub/mod.py",
-            "tools/app/db.py",
-            "lib/util.py",
-            "util.py",
-        ]
-    )
-
-    def row(form: str, name: str, module: str | None = None, level: int = 0) -> Row:
-        return {"form": form, "name": name, "from_module": module, "level": level}
-
-    here = "backend/src/app/sub/mod.py"
-    assert resolver.python(here, row("from", "db", "app")) == semantic_catalog.Resolved(
-        "resolved", "backend/src/app/db.py", True
-    )
-    relative = resolver.python(here, row("from", "Session", "db", 2))
-    assert (relative.status, relative.locator) == ("resolved", "backend/src/app/db.py")
-    assert resolver.python(here, row("from", "mod", None, 1)).locator == here
-    assert resolver.python(here, row("import", "app.missing")).status == "not_found"
-    assert resolver.python(here, row("import", "os.path")).status == "external"
-    # A namespace-style folder (no __init__.py) does not shadow the installed package.
-    assert resolver.python(here, row("from", "op", "alembic")).status == "external"
-    assert resolver.python(here, row("import", "util")).locator == "util.py"
-    assert resolver.python(here, row("from", "x", "app.sub", 5)).status == "not_found"
-
-
-def test_specifier_resolution_is_priority_ordered_and_bounded() -> None:
-    resolver = ImportResolver(["web/a.ts", "web/a.tsx", "web/lib/index.ts", "web/b.ts"])
-    assert resolver.specifier("web/x.ts", "./a").locator == "web/a.ts"
-    assert resolver.specifier("web/x.ts", "./b.js").locator == "web/b.ts"
-    assert resolver.specifier("web/x.ts", "./lib").locator == "web/lib/index.ts"
-    assert resolver.specifier("web/x.ts", "./missing").status == "not_found"
-    assert resolver.specifier("web/x.ts", "../../escape").status == "not_found"
-    assert resolver.specifier("web/x.ts", "@/lib/x").status == "not_attempted"
-    assert resolver.specifier("web/x.ts", "react").status == "external"
-    assert resolver.specifier("web/x.ts", None).status == "not_attempted"
 
 
 # --------------------------------------------------------------------------- recognizers

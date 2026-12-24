@@ -7,29 +7,33 @@ from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import case, func, select, text
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session, defer, sessionmaker
 
 from buildlens.application.embeddings import EmbeddingConflictError
-from buildlens.application.processing import processing_freshness
+from buildlens.application.processing import freshness_reasons
 from buildlens.domain.embeddings import (
     ChunkEmbedding,
     EmbeddingContract,
     EmbeddingRun,
+    EmbeddingVector,
     SemanticSearchFilters,
     SemanticSearchHit,
     membership_digest,
 )
 from buildlens.domain.processing import Chunk, ChunkSpan, ProcessingRun
+from buildlens.infrastructure.persistence.bulk import bulk_insert
 from buildlens.infrastructure.persistence.models import (
     ArtifactProcessingRecord,
     ArtifactRecord,
     ChunkEmbeddingRecord,
     ChunkRecord,
     EmbeddingRunRecord,
+    EmbeddingVectorCacheRecord,
     ProcessingRunRecord,
     ProjectVersionRecord,
 )
-from buildlens.infrastructure.persistence.processing import structural_artifacts_in_session
+from buildlens.infrastructure.persistence.processing import dependencies_current
 
 
 def _contract(value: dict[str, object]) -> EmbeddingContract:
@@ -277,6 +281,47 @@ class SqlAlchemyEmbeddingStore:
                 found.setdefault(value.logical_embedding_key, _embedding(value, True))
             return found
 
+    def cached(
+        self, project_id: UUID, contract: EmbeddingContract, input_hashes: list[str]
+    ) -> dict[str, EmbeddingVector]:
+        if not input_hashes:
+            return {}
+        with self._session_factory() as session:
+            return {
+                value.input_hash: EmbeddingVector(
+                    tuple(float(item) for item in value.embedding), value.window_count
+                )
+                for value in session.scalars(
+                    select(EmbeddingVectorCacheRecord).where(
+                        EmbeddingVectorCacheRecord.project_id == project_id,
+                        EmbeddingVectorCacheRecord.contract_digest == contract.digest,
+                        EmbeddingVectorCacheRecord.dimensions == contract.dimensions,
+                        EmbeddingVectorCacheRecord.input_hash.in_(input_hashes),
+                    )
+                )
+            }
+
+    def remember(
+        self, project_id: UUID, contract: EmbeddingContract, vectors: dict[str, EmbeddingVector]
+    ) -> None:
+        if not vectors:
+            return
+        with self._session_factory.begin() as session:
+            session.execute(
+                postgresql.insert(EmbeddingVectorCacheRecord).on_conflict_do_nothing(),
+                [
+                    {
+                        "project_id": project_id,
+                        "contract_digest": contract.digest,
+                        "input_hash": input_hash,
+                        "dimensions": contract.dimensions,
+                        "embedding": list(vector.values),
+                        "window_count": vector.window_count,
+                    }
+                    for input_hash, vector in vectors.items()
+                ],
+            )
+
     def publish(
         self,
         run: EmbeddingRun,
@@ -308,27 +353,15 @@ class SqlAlchemyEmbeddingStore:
                 or processing.revision != authority.revision
             ):
                 raise EmbeddingConflictError("Current processing evidence changed.")
-            dependencies = [
-                (artifact_id, expected)
-                for artifact_id, expected in session.execute(
-                    select(
-                        ArtifactProcessingRecord.artifact_id,
-                        ArtifactProcessingRecord.dependency_fingerprint,
-                    ).where(
-                        ArtifactProcessingRecord.processing_run_id == authority.id,
-                        ArtifactProcessingRecord.dependency_fingerprint.is_not(None),
-                    )
-                )
-            ]
             current_authority = replace(
                 authority,
                 quarantined=processing.quarantined,
                 processing_contract=dict(processing.processing_contract),
             )
-            observed_structures = structural_artifacts_in_session(
-                session, version.active_analysis_id
-            )
-            if processing_freshness(current_authority, dependencies, observed_structures):
+            if freshness_reasons(
+                current_authority,
+                lambda: dependencies_current(session, authority.id, version.active_analysis_id),
+            ):
                 raise EmbeddingConflictError("Current processing evidence is stale.")
             membership = [
                 tuple(value)
@@ -382,30 +415,33 @@ class SqlAlchemyEmbeddingStore:
             )
             session.add(record)
             session.flush()
-            for item in rows:
-                if item.values is None:
-                    raise EmbeddingConflictError("Embedding candidate is incomplete.")
-                session.add(
-                    ChunkEmbeddingRecord(
-                        id=item.id,
-                        embedding_run_id=run.id,
-                        project_id=run.project_id,
-                        project_version_id=run.snapshot_id,
-                        processing_run_id=run.processing_run_id,
-                        artifact_processing_id=item.artifact_processing_id,
-                        chunk_id=item.chunk_id,
-                        stable_chunk_key=item.stable_chunk_key,
-                        input_hash=item.input_hash,
-                        logical_embedding_key=item.logical_embedding_key,
-                        contract_digest=run.contract.digest,
-                        dimensions=run.contract.dimensions,
-                        embedding=list(item.values),
-                        window_count=item.window_count,
-                        execution_mode=item.execution_mode,
-                        reuse_source_embedding_id=item.reuse_source_embedding_id,
-                    )
-                )
-            session.flush()
+            if any(item.values is None for item in rows):
+                raise EmbeddingConflictError("Embedding candidate is incomplete.")
+            bulk_insert(
+                session,
+                ChunkEmbeddingRecord,
+                (
+                    {
+                        "id": item.id,
+                        "embedding_run_id": run.id,
+                        "project_id": run.project_id,
+                        "project_version_id": run.snapshot_id,
+                        "processing_run_id": run.processing_run_id,
+                        "artifact_processing_id": item.artifact_processing_id,
+                        "chunk_id": item.chunk_id,
+                        "stable_chunk_key": item.stable_chunk_key,
+                        "input_hash": item.input_hash,
+                        "logical_embedding_key": item.logical_embedding_key,
+                        "contract_digest": run.contract.digest,
+                        "dimensions": run.contract.dimensions,
+                        "embedding": list(item.values or ()),
+                        "window_count": item.window_count,
+                        "execution_mode": item.execution_mode,
+                        "reuse_source_embedding_id": item.reuse_source_embedding_id,
+                    }
+                    for item in rows
+                ),
+            )
             if not superseded and run.outcome == "complete":
                 version.active_embedding_run_id = run.id
             return _run(record, len(rows))
@@ -516,18 +552,6 @@ class SqlAlchemyEmbeddingStore:
                 or processing.processing_contract != run.processing_contract
             ):
                 raise EmbeddingConflictError("Search processing authority changed.")
-            dependencies = [
-                (artifact_id, expected)
-                for artifact_id, expected in session.execute(
-                    select(
-                        ArtifactProcessingRecord.artifact_id,
-                        ArtifactProcessingRecord.dependency_fingerprint,
-                    ).where(
-                        ArtifactProcessingRecord.processing_run_id == run.processing_run_id,
-                        ArtifactProcessingRecord.dependency_fingerprint.is_not(None),
-                    )
-                )
-            ]
             authority = ProcessingRun(
                 processing.id,
                 processing.project_version_id,
@@ -542,10 +566,11 @@ class SqlAlchemyEmbeddingStore:
                 quarantined=processing.quarantined,
                 superseded=processing.superseded,
             )
-            if processing_freshness(
+            if freshness_reasons(
                 authority,
-                dependencies,
-                structural_artifacts_in_session(session, version.active_analysis_id),
+                lambda: dependencies_current(
+                    session, run.processing_run_id, version.active_analysis_id
+                ),
             ):
                 raise EmbeddingConflictError("Search processing evidence is stale.")
             distance = ChunkEmbeddingRecord.embedding.cosine_distance(list(query_vector))

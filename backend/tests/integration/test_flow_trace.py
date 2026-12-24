@@ -85,7 +85,7 @@ def test_whole_path_from_a_dom_event_to_the_database_and_back(
     click = _entry(service, stack, "dom_event", "<button onClick>")
     trace = service.trace(stack.project_id, stack.snapshot_id, None, TraceQuery(click))
     w = Walk(trace)
-    assert trace["contract"] == "flow-trace.v2" and trace["verification"] == "verified"
+    assert trace["contract"] == "flow-trace.v3" and trace["verification"] == "verified"
 
     # The ordered journey (first visits), frontend → HTTP → route → dependencies → service →
     # data → response → frontend continuation.

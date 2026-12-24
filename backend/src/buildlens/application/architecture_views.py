@@ -8,8 +8,8 @@ Contracts (recorded in ``architecture_contract()``):
 * ``manifest-facts.v1``: dependency names from stored ``pyproject.toml`` / ``package.json``
   chunks (``[project]`` dependencies, optional and PEP 735 groups, Poetry tables; npm
   dependency sections). Version and URL text is never stored, only the specifier kind.
-* ``package-matching.v1``: Python import names match a declaration only after PEP 503
-  normalisation of both; a mismatch stays unknown (import name != distribution name). npm
+* ``package-matching.v2``: Python import names match a declaration after PEP 503 normalisation
+  or through the resolver's import-to-distribution table; a mismatch stays unknown. npm
   package names match exactly through the workspace chain (hoisting). Absence of an import
   is claimed only when the workspace's coverage is complete.
 * ``database-view.v1``: tables from SQLAlchemy models (catalog) and ``op.create_table``
@@ -34,13 +34,16 @@ from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from buildlens.application.architecture_api import ApiModule, literal_ref
+from buildlens.application.module_resolution import import_distributions
 from buildlens.domain.architecture import (
     CLASS_SETS,
     ArchitectureEdge,
     ArchitectureNode,
     EvidenceLink,
     Row,
+    import_family,
 )
+from buildlens.domain.extractors import SYNTAX_ONLY_LANGUAGES, UNSUPPORTED_SOURCE_LANGUAGES
 from buildlens.domain.source import digest
 from buildlens.domain.stdlib_modules import NODE_BUILTINS, PYTHON_STDLIB
 
@@ -339,11 +342,16 @@ class ViewsProjection:
         return sorted(values)
 
     def _complete(self, modules: Iterable[str]) -> list[str]:
-        """Blocking gaps for an absence claim over these modules (``absence-gating.v1``)."""
+        """Blocking gaps for an absence claim over these modules (``absence-gating.v2``)."""
         gaps: set[str] = set()
         for key in modules:
             node = self.nodes[key]
             module = self.inputs.get(key.removeprefix("module:"))
+            if (
+                node.language in SYNTAX_ONLY_LANGUAGES | UNSUPPORTED_SOURCE_LANGUAGES
+                and "TypeScript" not in import_family(str(node.language))
+            ):
+                continue  # such a file imports neither a Python nor an npm package
             if node.coverage_state not in {"analysed", "not_code"}:
                 gaps.add(f"FILE_{node.coverage_state.upper()}")
             if module is not None and not module.literals_usable:
@@ -353,8 +361,12 @@ class ViewsProjection:
             ):
                 gaps.add("OPAQUE_DYNAMIC_IMPORT")
         for edge in self.module_edges:
-            if edge.source_key in modules and edge.resolution_status == "not_attempted":
+            if edge.source_key not in modules or edge.target_key is not None:
+                continue
+            if edge.resolution_status == "not_attempted":
                 gaps.add("ALIAS_NOT_RESOLVED")
+            elif not edge.attributes.get("candidates_complete"):
+                gaps.add("UNRESOLVED_IMPORTS")
         return sorted(gaps)
 
     def _edge(
@@ -491,15 +503,18 @@ class ViewsProjection:
         imported: dict[tuple[str, str], dict[str, list[ArchitectureEdge]]] = defaultdict(
             lambda: defaultdict(list)
         )  # (workspace, ecosystem) -> package node -> edges
+        origins: dict[str, str] = {}
         for edge in self.module_edges:
             if edge.target_key and edge.target_key.startswith("external:"):
                 _, ecosystem, _ = edge.target_key.split(":", 2)
+                if ecosystem == "url":
+                    origins[edge.target_key] = "remote"
+                    continue
                 ecosystem = "npm" if ecosystem == "node" else ecosystem
                 imported[(self._workspace(edge.source_key), ecosystem)][edge.target_key].append(
                     edge
                 )
         statuses: Counter[str] = Counter()
-        origins: dict[str, str] = {}
         matched: set[tuple[str, str, str]] = set()  # (workspace, ecosystem, declaration name)
         for (workspace, ecosystem), packages in sorted(imported.items()):
             chain = (
@@ -521,7 +536,8 @@ class ViewsProjection:
                     if name in PYTHON_STDLIB:
                         origin = "stdlib"
                     else:
-                        found = [v for v in visible if pep503(v[1].name) == pep503(name)]
+                        accepted = import_distributions(name)
+                        found = [v for v in visible if pep503(v[1].name) in accepted]
                         origin = "declared" if found else "not_matched_to_declaration"
                         matched.update((w, ecosystem, item.name) for w, item, _ in found)
                 else:
@@ -547,6 +563,7 @@ class ViewsProjection:
                 statuses[f"{ecosystem}:{origin}"] += 1
                 previous = origins.get(key)
                 origins[key] = origin if previous in {None, origin} else "mixed"
+        self._undeclared(statuses)
         for key, origin in origins.items():
             node = self.nodes[key]
             self.nodes[key] = replace(node, attributes={**node.attributes, "origin": origin})
@@ -563,7 +580,7 @@ class ViewsProjection:
                                 k
                                 for k in self.nodes
                                 if k.startswith("external:python:")
-                                and pep503(self.nodes[k].name) == pep503(name)
+                                and pep503(name) in import_distributions(self.nodes[k].name)
                             ),
                             f"external:python:{pep503(name)}",
                         )
@@ -653,6 +670,38 @@ class ViewsProjection:
             "packages": dict(sorted(statuses.items())),
             "stdlib_list": "cpython-3.11+3.14.v1",
         }
+
+    def _undeclared(self, statuses: Counter[str]) -> None:
+        """Packages that are imported but declared nowhere: unresolved, so never package nodes."""
+        found: dict[tuple[str, str, str], list[ArchitectureEdge]] = defaultdict(list)
+        for edge in self.module_edges:
+            if edge.target_key is None and "PACKAGE_NOT_DECLARED" in edge.conditions:
+                python = edge.source_key.endswith((".py", ".pyi"))
+                text = str(edge.target_text)
+                package = (
+                    text.split(".")[0]
+                    if python
+                    else "/".join(text.split("/")[: 2 if text.startswith("@") else 1])
+                )
+                ecosystem = "python" if python else "npm"
+                found[(self._workspace(edge.source_key), ecosystem, package)].append(edge)
+        for (workspace, ecosystem, package), edges in sorted(found.items()):
+            if ecosystem == "python":  # the import name may differ from the distribution name
+                statuses["python:not_matched_to_declaration"] += 1
+                continue
+            statuses["npm:imported_not_declared"] += 1
+            self._diagnose(
+                "integration",
+                "IMPORTED_NOT_DECLARED",
+                "derived",
+                [workspace],
+                {
+                    "package": package,
+                    "workspace": workspace,
+                    "importers": len({edge.source_key for edge in edges}),
+                },
+                {link for edge in edges for link in edge.evidence},
+            )
 
     # ----------------------------------------------------------------- C2 database
 

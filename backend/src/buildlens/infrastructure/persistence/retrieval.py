@@ -11,19 +11,22 @@ from sqlalchemy import and_, case, func, literal_column, or_, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from buildlens.application.embeddings import EmbeddingConflictError
-from buildlens.application.processing import processing_freshness
-from buildlens.application.retrieval import RetrievalSession
+from buildlens.application.processing import freshness_reasons
 from buildlens.domain.embeddings import ChunkEmbedding, EmbeddingRun
 from buildlens.domain.processing import Chunk, ChunkSpan, ProcessingRun
 from buildlens.domain.retrieval import (
+    RETRIEVAL_V1,
+    RETRIEVAL_V2,
     CandidatePage,
     ExactCandidate,
     ExactMatch,
     LexicalCandidate,
     LexicalField,
     RetrievalFilters,
+    RetrievalPolicy,
     SemanticCandidate,
 )
+from buildlens.infrastructure.persistence import lexical
 from buildlens.infrastructure.persistence.models import (
     ArtifactProcessingRecord,
     ArtifactRecord,
@@ -34,7 +37,7 @@ from buildlens.infrastructure.persistence.models import (
     ProjectVersionRecord,
     SymbolRecord,
 )
-from buildlens.infrastructure.persistence.processing import structural_artifacts_in_session
+from buildlens.infrastructure.persistence.processing import dependencies_current
 
 
 def _chunk(row: Any) -> Chunk:
@@ -68,39 +71,18 @@ def _chunk(row: Any) -> Chunk:
     )
 
 
+def _field_scores(header: float | None, content: float | None) -> dict[LexicalField, float]:
+    scores: dict[LexicalField, float] = {}
+    if header:
+        scores["header"] = float(header)
+    if content:
+        scores["content"] = float(content)
+    return scores
+
+
 class SqlAlchemyRetrievalStore:
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self._session_factory = session_factory
-
-    @contextmanager
-    def session(
-        self,
-        project_id: UUID,
-        snapshot_id: UUID,
-        authority: ProcessingRun,
-        embedding_run: EmbeddingRun | None,
-        timeout_ms: int,
-    ) -> Iterator[RetrievalSession]:
-        with self._session_factory.begin() as session:
-            timeout = f"{max(1, timeout_ms)}ms"
-            session.execute(
-                text("SELECT set_config('statement_timeout', :timeout, true)"),
-                {"timeout": timeout},
-            )
-            session.execute(
-                text("SELECT set_config('lock_timeout', :timeout, true)"),
-                {"timeout": timeout},
-            )
-            adapter = _SqlAlchemyRetrievalSession(
-                session, project_id, snapshot_id, authority, embedding_run
-            )
-            adapter.verify()
-            yield adapter
-            adapter.verify()
-
-
-class SqlAlchemyContextEvidenceStore(SqlAlchemyRetrievalStore):
-    """Short shared-lock sessions used for Stage 9 expansion and final hydration."""
 
     @contextmanager
     def session(
@@ -129,6 +111,10 @@ class SqlAlchemyContextEvidenceStore(SqlAlchemyRetrievalStore):
             adapter.verify()
 
 
+class SqlAlchemyContextEvidenceStore(SqlAlchemyRetrievalStore):
+    """Short shared-lock sessions used for Stage 9 expansion and final hydration."""
+
+
 class _SqlAlchemyRetrievalSession:
     def __init__(
         self,
@@ -145,22 +131,32 @@ class _SqlAlchemyRetrievalSession:
         self._embedding_run = embedding_run
 
     def verify(self) -> None:
-        version = self._session.scalar(
-            select(ProjectVersionRecord)
+        """Re-read every pointer and run flag; the share lock keeps the pointers until commit."""
+        version = self._session.execute(
+            select(
+                ProjectVersionRecord.active_processing_run_id,
+                ProjectVersionRecord.active_analysis_id,
+                ProjectVersionRecord.active_embedding_run_id,
+            )
             .where(
                 ProjectVersionRecord.id == self._snapshot_id,
                 ProjectVersionRecord.project_id == self._project_id,
             )
             .with_for_update(read=True)
-        )
+        ).one_or_none()
         if version is None or version.active_processing_run_id != self._authority.id:
             raise EmbeddingConflictError("Search evidence changed.")
-        processing = self._session.scalar(
-            select(ProcessingRunRecord).where(
+        processing = self._session.execute(
+            select(
+                ProcessingRunRecord.quarantined,
+                ProcessingRunRecord.superseded,
+                ProcessingRunRecord.revision,
+                ProcessingRunRecord.processing_contract,
+            ).where(
                 ProcessingRunRecord.id == self._authority.id,
                 ProcessingRunRecord.project_version_id == self._snapshot_id,
             )
-        )
+        ).one_or_none()
         if (
             processing is None
             or processing.quarantined
@@ -169,26 +165,29 @@ class _SqlAlchemyRetrievalSession:
             or processing.processing_contract != self._authority.processing_contract
         ):
             raise EmbeddingConflictError("Search processing authority changed.")
-        dependencies = list(
-            self._session.execute(
-                select(
-                    ArtifactProcessingRecord.artifact_id,
-                    ArtifactProcessingRecord.dependency_fingerprint,
-                ).where(
-                    ArtifactProcessingRecord.processing_run_id == self._authority.id,
-                    ArtifactProcessingRecord.dependency_fingerprint.is_not(None),
-                )
-            )
-        )
-        if processing_freshness(
+        if freshness_reasons(
             self._authority,
-            cast(list[tuple[UUID, str]], dependencies),
-            structural_artifacts_in_session(self._session, version.active_analysis_id),
+            lambda: dependencies_current(
+                self._session, self._authority.id, version.active_analysis_id
+            ),
         ):
             raise EmbeddingConflictError("Search processing evidence is stale.")
         if self._embedding_run is not None:
             run = self._embedding_run
-            selected = self._session.get(EmbeddingRunRecord, run.id)
+            selected = self._session.execute(
+                select(
+                    EmbeddingRunRecord.outcome,
+                    EmbeddingRunRecord.superseded,
+                    EmbeddingRunRecord.quarantined,
+                    EmbeddingRunRecord.project_id,
+                    EmbeddingRunRecord.project_version_id,
+                    EmbeddingRunRecord.processing_run_id,
+                    EmbeddingRunRecord.processing_revision,
+                    EmbeddingRunRecord.processing_contract,
+                    EmbeddingRunRecord.contract_digest,
+                    EmbeddingRunRecord.dimensions,
+                ).where(EmbeddingRunRecord.id == run.id)
+            ).one_or_none()
             if (
                 version.active_embedding_run_id != run.id
                 or selected is None
@@ -227,7 +226,62 @@ class _SqlAlchemyRetrievalSession:
         )
         return CandidatePage(items, len(rows) > depth)
 
-    def lexical(self, query: str, filters: RetrievalFilters, depth: int) -> CandidatePage:
+    def lexical(
+        self,
+        query: str,
+        filters: RetrievalFilters,
+        depth: int,
+        policy: RetrievalPolicy = RETRIEVAL_V1,
+    ) -> CandidatePage:
+        if policy == RETRIEVAL_V2:
+            return self._lexical_v2(query, filters, depth)
+        return self._lexical_v1(query, filters, depth)
+
+    def _lexical_v2(self, query: str, filters: RetrievalFilters, depth: int) -> CandidatePage:
+        """BM25F over the run's documents, with exact symbol and path matches first."""
+        parsed = lexical.parse_query(self._session, self._authority.id, query)
+        if not parsed.indexed and self._authority.coverage.get("chunks", 0):
+            raise EmbeddingConflictError(
+                "Search documents are missing; process the snapshot again."
+            )
+        name, qualified, locator = self._exact_expressions(query)
+        exact = func.coalesce(or_(name, qualified, locator), False)
+        ranked = lexical.scores(parsed, self._authority.id).c
+        score = func.coalesce(ranked.score, 0.0)
+        columns = (
+            ChunkRecord.id,
+            ChunkRecord.stable_key,
+            SymbolRecord.name,
+            SymbolRecord.qualified_name,
+            ArtifactProcessingRecord.locator,
+            score.label("lexical_score"),
+            ranked.header_score,
+            ranked.content_score,
+        )
+        statement = (
+            self._base_select(*columns)
+            .outerjoin(ranked.chunk_id.table, ranked.chunk_id == ChunkRecord.id)
+            .where(or_(exact, ranked.chunk_id.is_not(None)))
+        )
+        statement = self._filters(statement, filters)
+        rows = self._session.execute(
+            statement.order_by(
+                exact.desc(), score.desc(), ChunkRecord.stable_key.collate("C"), ChunkRecord.id
+            ).limit(depth + 1)
+        ).all()
+        items = tuple(
+            LexicalCandidate(
+                row[0],
+                row[1],
+                float(row[5]),
+                _field_scores(header=row[6], content=row[7]),
+                self._matches(query, row[2], row[3], row[4]),
+            )
+            for row in rows[:depth]
+        )
+        return CandidatePage(items, len(rows) > depth)
+
+    def _lexical_v1(self, query: str, filters: RetrievalFilters, depth: int) -> CandidatePage:
         config: Any = literal_column("'pg_catalog.simple'")
         normalize = func.buildlens_lexical_normalize_v1
         parsed = func.plainto_tsquery(config, normalize(query))
@@ -334,24 +388,19 @@ class _SqlAlchemyRetrievalSession:
 
         work = active_work.get()
         if work is not None and work.ledger is not None:
-            cap = min(
-                512, work.ledger.remaining("rows") // 2, work.ledger.remaining("vector_candidates")
-            )
-            if cap < 1:
-                raise ToolError("ELIGIBLE_VECTOR_POPULATION_NOT_BOUNDED")
-            eligible = list(
-                self._session.scalars(
-                    statement.with_only_columns(ChunkEmbeddingRecord.id)
-                    .order_by(ChunkEmbeddingRecord.id)
-                    .limit(cap + 1)
+            # One exact scan reads every eligible vector inside PostgreSQL. The run's own chunk
+            # limit bounds it, the run is immutable, and only ranked candidates reach the caller.
+            eligible = int(
+                self._session.scalar(
+                    select(func.count()).select_from(
+                        statement.with_only_columns(ChunkEmbeddingRecord.id).subquery()
+                    )
                 )
+                or 0
             )
-            if len(eligible) > cap:
+            if eligible > int(self._authority.limits.get("max_chunks", 0)):
                 raise ToolError("ELIGIBLE_VECTOR_POPULATION_NOT_BOUNDED")
-            work.charge(vector_candidates=len(eligible))
-            # Pin the explicit eligible input set so the distance query cannot grow
-            # between the admission check and execution.
-            statement = statement.where(ChunkEmbeddingRecord.id.in_(eligible))
+            work.charge(vector_candidates=min(eligible, depth + 1))
         rows = self._session.execute(
             statement.order_by(
                 distance,

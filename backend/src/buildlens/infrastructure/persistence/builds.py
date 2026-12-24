@@ -1,28 +1,35 @@
 """PostgreSQL Build journal. Checkpoint objects are durable before CAS publication."""
 
+from dataclasses import dataclass
 from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import (
     BigInteger,
     Column,
+    ColumnElement,
     DateTime,
     ForeignKeyConstraint,
     Index,
+    RowMapping,
+    Select,
     String,
     Table,
     UniqueConstraint,
     Uuid,
     select,
     text,
+    tuple_,
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from buildlens.application.tools import ToolError
 from buildlens.domain.build_run import BuildGrant, BuildRun
+from buildlens.domain.external import ExternalError
 from buildlens.domain.planning import Revision
 from buildlens.domain.source import digest
+from buildlens.infrastructure.persistence.external import decode_cursor, encode_cursor
 from buildlens.infrastructure.persistence.models import (
     Base,
     EngineeringRevisionRecord,
@@ -56,7 +63,7 @@ Index(
     "uq_build_active_project",
     RUNS.c.project_id,
     unique=True,
-    postgresql_where=RUNS.c.status != "cancelled",
+    postgresql_where=RUNS.c.status.not_in(("cancelled", "applied")),
 )
 EVENTS = Table(
     "build_events",
@@ -82,6 +89,40 @@ Index(
     EVENTS.c.request_id,
     EVENTS.c.generation,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class Page:
+    items: tuple[dict[str, Any], ...]
+    cursor: str | None
+
+
+def page_rows(
+    session: Session,
+    query: Select[Any],
+    created: ColumnElement[Any],
+    identity: ColumnElement[Any],
+    kind: str,
+    scope: UUID,
+    cursor: str | None,
+    limit: int,
+) -> tuple[list[RowMapping], str | None]:
+    """Keyset paging over (created_at, id), which stays stable while rows are added."""
+    if not 1 <= limit <= 100:
+        raise ToolError("BUILD_PAGE_INVALID", "invalid")
+    if cursor is not None:
+        try:
+            moment, last = decode_cursor(kind, scope, cursor)
+        except ExternalError:
+            raise ToolError("BUILD_CURSOR_INVALID", "invalid") from None
+        query = query.where(tuple_(created, identity) < tuple_(moment, last))
+    rows = list(
+        session.execute(query.order_by(created.desc(), identity.desc()).limit(limit + 1)).mappings()
+    )
+    if len(rows) <= limit:
+        return rows, None
+    rows = rows[:limit]
+    return rows, encode_cursor(kind, scope, rows[-1]["created_at"], rows[-1]["id"])
 
 
 class SqlAlchemyBuilds:
@@ -128,7 +169,8 @@ class SqlAlchemyBuilds:
                 return state
             active = session.scalar(
                 select(RUNS.c.id).where(
-                    RUNS.c.project_id == run.grant.project, RUNS.c.status != "cancelled"
+                    RUNS.c.project_id == run.grant.project,
+                    RUNS.c.status.not_in(("cancelled", "applied")),
                 )
             )
             if active is not None:
@@ -174,6 +216,21 @@ class SqlAlchemyBuilds:
     def compare_swap(
         self, before: BuildRun, after: BuildRun, request: UUID, action: str, command: str
     ) -> BuildRun:
+        with self.sessions.begin() as session:
+            _configure(session)
+            return self.swap(session, before, after, request, action, command)
+
+    @classmethod
+    def swap(
+        cls,
+        session: Session,
+        before: BuildRun,
+        after: BuildRun,
+        request: UUID,
+        action: str,
+        command: str,
+    ) -> BuildRun:
+        """One fenced transition inside the caller's transaction."""
         grant_before_budget = after.grant.model_copy(update={"budget": before.grant.budget})
         if (
             (after.grant != before.grant and action != "budget_extended")
@@ -181,58 +238,60 @@ class SqlAlchemyBuilds:
             or after.generation != before.generation + 1
         ):
             raise ToolError("BUILD_TRANSITION_INVALID", "invalid")
-        with self.sessions.begin() as session:
-            _configure(session)
-            row = (
-                session.execute(
-                    select(RUNS)
-                    .where(RUNS.c.project_id == before.grant.project, RUNS.c.id == before.grant.run)
-                    .with_for_update()
-                )
-                .mappings()
-                .first()
-            )
-            if row is None or self._decode(row["state"], row["state_digest"]) != before:
-                raise ToolError("BUILD_GENERATION_CHANGED", "conflict")
-            if action not in {
-                "cancelled",
-                "workspace_collected",
-                "edit_recovered",
-                "edit_failed",
-                "agent_recovered",
-                "agent_action_failed",
-                "diagnostic_failed",
-                "diagnostic_completed",
-                "diagnostic_recovered",
-                "verification_settled",
-            }:
-                self._guard(session, before.grant)
+        row = (
             session.execute(
-                RUNS.update()
-                .where(
-                    RUNS.c.project_id == before.grant.project,
-                    RUNS.c.id == before.grant.run,
-                    RUNS.c.generation == before.generation,
-                )
-                .values(
-                    generation=after.generation,
-                    state=self._payload(after),
-                    state_digest=after.fingerprint,
-                    status=after.status,
-                )
+                select(RUNS)
+                .where(RUNS.c.project_id == before.grant.project, RUNS.c.id == before.grant.run)
+                .with_for_update()
             )
-            session.execute(
-                insert(EVENTS).values(
-                    project_id=before.grant.project,
-                    run_id=before.grant.run,
-                    generation=after.generation,
-                    request_id=request,
-                    action=action,
-                    command_digest=command,
-                    state=self._payload(after),
-                    state_digest=after.fingerprint,
-                )
+            .mappings()
+            .first()
+        )
+        if row is None or cls._decode(row["state"], row["state_digest"]) != before:
+            raise ToolError("BUILD_GENERATION_CHANGED", "conflict")
+        if action not in {
+            "cancelled",
+            "applied",
+            "workspace_collected",
+            "edit_recovered",
+            "edit_failed",
+            "agent_recovered",
+            "agent_action_failed",
+            "agent_preview_failed",
+            "agent_outbound_voided",
+            "agent_decision_rejected",
+            "diagnostic_failed",
+            "diagnostic_completed",
+            "diagnostic_recovered",
+            "verification_settled",
+        }:
+            cls._guard(session, before.grant)
+        session.execute(
+            RUNS.update()
+            .where(
+                RUNS.c.project_id == before.grant.project,
+                RUNS.c.id == before.grant.run,
+                RUNS.c.generation == before.generation,
             )
+            .values(
+                generation=after.generation,
+                state=cls._payload(after),
+                state_digest=after.fingerprint,
+                status=after.status,
+            )
+        )
+        session.execute(
+            insert(EVENTS).values(
+                project_id=before.grant.project,
+                run_id=before.grant.run,
+                generation=after.generation,
+                request_id=request,
+                action=action,
+                command_digest=command,
+                state=cls._payload(after),
+                state_digest=after.fingerprint,
+            )
+        )
         return after
 
     def replay(self, project: UUID, run: UUID, request: UUID, command: str) -> BuildRun | None:
@@ -258,6 +317,10 @@ class SqlAlchemyBuilds:
                 raise ToolError("BUILD_IDEMPOTENCY_CONFLICT", "conflict")
             if row["action"].startswith("agent_") and row["action"].endswith("_reserved"):
                 raise ToolError("BUILD_PENDING_AGENT_REQUIRES_RECOVERY", "conflict")
+            if row["action"] == "agent_preview_failed":
+                raise ToolError("BUILD_PREVIOUS_PREVIEW_FAILED", "conflict")
+            if row["action"] == "agent_outbound_voided":
+                raise ToolError("BUILD_PREVIOUS_OUTBOUND_VOIDED", "conflict")
             if row["action"] == "diagnostic_reserved":
                 raise ToolError("BUILD_PENDING_DIAGNOSTIC_REQUIRES_RECOVERY", "conflict")
             if row["action"] == "diagnostic_failed":
@@ -267,6 +330,36 @@ class SqlAlchemyBuilds:
             if row["action"] == "edit_failed":
                 raise ToolError("BUILD_PREVIOUS_EDIT_FAILED", "conflict")
             return self._decode(row["state"], row["state_digest"])
+
+    def runs(self, project: UUID, cursor: str | None = None, limit: int = 50) -> Page:
+        """Newest first. A cursor is bound to this project and listing."""
+        query = select(
+            RUNS.c.id,
+            RUNS.c.plan_id,
+            RUNS.c.revision_id,
+            RUNS.c.generation,
+            RUNS.c.status,
+            RUNS.c.created_at,
+        ).where(RUNS.c.project_id == project)
+        with self.sessions.begin() as session:
+            _configure(session)
+            rows, following = page_rows(
+                session, query, RUNS.c.created_at, RUNS.c.id, "builds", project, cursor, limit
+            )
+        return Page(
+            items=tuple(
+                {
+                    "id": str(row["id"]),
+                    "plan": str(row["plan_id"]),
+                    "revision": str(row["revision_id"]),
+                    "generation": row["generation"],
+                    "status": row["status"],
+                    "created_at": row["created_at"].isoformat(),
+                }
+                for row in rows
+            ),
+            cursor=following,
+        )
 
     def events(
         self, project: UUID, run: UUID, after: int = 0, limit: int = 25

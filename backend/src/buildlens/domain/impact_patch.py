@@ -8,7 +8,7 @@ from pathlib import PurePosixPath
 MAX_PATCH_BYTES = 256 * 1024
 MAX_PATCH_FILES = 8
 MAX_SOURCE_BYTES = 1_048_576
-_SUFFIXES = {".py", ".ts", ".tsx", ".js", ".jsx"}
+_SUFFIXES = {".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"}
 _HUNK = re.compile(r"@@ -(\d{1,8})(?:,(\d{1,8}))? \+(\d{1,8})(?:,(\d{1,8}))? @@(?: .*)?")
 _LOCATOR = re.compile(r"[A-Za-z0-9_. /@()+-]+")
 

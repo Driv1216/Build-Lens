@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import Field
 
 from buildlens.domain.planning import Draft, Intent, Revision
+from buildlens.domain.routing import RouteBinding
 from buildlens.domain.tools import Contract, Json
 
 
@@ -16,6 +17,8 @@ class Pending(Contract):
     configuration_digest: str
     evidence_ids: list[str]
     expires_at: float
+    route: RouteBinding | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The frozen Stage 34 route. ``digest`` then covers it as well as the request bytes."""
 
 
 class Candidate(Contract):

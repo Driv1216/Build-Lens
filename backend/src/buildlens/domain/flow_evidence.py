@@ -33,12 +33,15 @@ from buildlens.domain.source import (
 from buildlens.domain.structural import ParseDiagnostic, SourceSpan
 
 # v2 (Milestone B): module-resolution facts from tsconfig and package.json (D9, D13).
-FLOW_EVIDENCE_VERSION = "flow-evidence.v2"
+# v3: value references, alias and attribute annotations, JSX elements, TS types and fields.
+FLOW_EVIDENCE_VERSION = "flow-evidence.v3"
 MODULE_FACTS = "module-facts.v1"
-PYTHON_FLOW = "python-flow.v2"  # v2: return annotations and star imports (Milestone B)
-TS_FLOW = "ts-flow.v2"  # v2: class extends clause and instance field count (Milestone B)
+# v3: value references, unions, forward references, ``self.x: T`` and ``type X = …`` bindings.
+PYTHON_FLOW = "python-flow.v3"
+# v3: every component element, value references, parameter types and class fields.
+TS_FLOW = "ts-flow.v3"
 VERSION_FACTS = "framework-version-facts.v1"
-SHAPES_VERSION = "flow-shapes.v1"
+SHAPES_VERSION = "flow-shapes.v2"  # v2: ``union`` shapes
 DISPLAY_VERSION = "flow-display.v1"
 FLOW_EXTRACTORS = (PYTHON_FLOW, TS_FLOW)
 
@@ -48,6 +51,7 @@ CALLSITES_PER_SCOPE = 1_024
 CFG_NODES_PER_SCOPE = 2_048
 BINDINGS_PER_SCOPE = 2_048
 JSX_PER_SCOPE = 1_024
+VALUE_REFS_PER_SCOPE = 2_048
 CALLSITES_PER_ARTIFACT = 8_192
 SCOPES_PER_ARTIFACT = 4_096
 CALLSITES_PER_RUN = 500_000
@@ -137,6 +141,7 @@ def flow_pass_contract(extractor: str) -> dict[str, Any] | None:
             "cfg_nodes_per_scope": CFG_NODES_PER_SCOPE,
             "bindings_per_scope": BINDINGS_PER_SCOPE,
             "jsx_per_scope": JSX_PER_SCOPE,
+            "value_refs_per_scope": VALUE_REFS_PER_SCOPE,
             "callsites_per_artifact": CALLSITES_PER_ARTIFACT,
             "scopes_per_artifact": SCOPES_PER_ARTIFACT,
             "shape_depth": SHAPE_DEPTH,
@@ -320,6 +325,7 @@ class FlowScope:
     callsites: tuple[FlowCallsite, ...] = ()
     jsx: tuple[FlowJsxBinding, ...] = ()
     owner_symbol_id: UUID | None = None
+    _digest: str | None = field(default=None, init=False, compare=False, repr=False)
 
     def portable(self) -> dict[str, Any]:
         """Everything but database identities (owner ids differ per run; positions do not)."""
@@ -340,7 +346,11 @@ class FlowScope:
 
     @property
     def digest(self) -> str:
-        return str(digest(self.portable()))
+        """Computed once: a scope is cited by many elements and is never changed in place."""
+        if self._digest is None:
+            object.__setattr__(self, "_digest", str(digest(self.portable())))
+        assert self._digest is not None
+        return self._digest
 
 
 def _span(span: SourceSpan) -> list[int | None]:

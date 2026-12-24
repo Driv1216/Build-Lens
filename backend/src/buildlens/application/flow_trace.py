@@ -36,6 +36,7 @@ from buildlens.domain.flow_trace import (
     literal_key,
 )
 
+TYPESCRIPT_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs")
 ScopeLoader = Callable[[list[tuple[str, str]]], dict[tuple[str, str], ScopeInput]]
 
 # Relations that run (or may run) the target's body, in the order a scope's children appear.
@@ -60,6 +61,8 @@ _DESCEND = {
     "exits_with",
     "response_boundary",
     "performs",
+    "renders",
+    "reads_property",
 }
 # Relations recorded as leaf steps: effects, boundaries, creations whose body does not run.
 _LEAF = {
@@ -96,7 +99,17 @@ _BACK = {
     "contains_callsite",
     "raises_to",
     "exits_with",
+    "renders",
+    "reads_property",
+    "creates_coroutine",
+    "creates_generator",
+    "creates_async_generator",
+    "constructs",
+    "references_value",
+    "decorated_by",
 }
+# Incoming relations that show a declaration is held, not that anything runs it.
+_HELD = {"contains_callsite", "references_value"}
 # Unresolved callsites whose callee could be anything (they block "no callers" claims).
 _DYNAMIC = {
     "DYNAMIC_CALLEE",
@@ -109,6 +122,38 @@ _DYNAMIC = {
     "DYNAMIC_HANDLER",
     "PROP_CALLBACK_UNBOUND",
     "STAR_IMPORT",
+    "SCHEDULED_TARGET_UNRESOLVED",
+    "BACKGROUND_TASK_UNRESOLVED",
+    "DEPENDENCY_UNRESOLVED",
+    "DEPENDENCIES_NOT_LITERAL",
+    "COMPONENT_UNRESOLVED",
+}
+# Relations a scope itself is the source of, rather than one of its callsites.
+_SCOPE_RELATIONS = {
+    "registers",
+    "invokes",
+    "performs",
+    "renders",
+    "reads_property",
+    "crosses_boundary",
+    "unresolved",
+}
+# Decorators that neither call nor register the function they wrap.
+_INERT_DECORATORS = {
+    "abstractmethod",
+    "asynccontextmanager",
+    "cache",
+    "cached_property",
+    "classmethod",
+    "contextmanager",
+    "dataclass",
+    "final",
+    "lru_cache",
+    "overload",
+    "override",
+    "property",
+    "staticmethod",
+    "wraps",
 }
 _BOUNDARY_REASONS = (
     "BUILTIN",
@@ -163,10 +208,17 @@ class TraceGraph:
                 dependencies.add(e.target_key)
             if e.relation == "unresolved" and e.source_key in nodes:
                 site = nodes[e.source_key]
-                language = str(site.attributes.get("language") or "")
+                family = language_family(str(site.attributes.get("language") or ""))
                 if set(e.conditions) & _DYNAMIC:
-                    dynamic.add(language)
-                tails[(language, _tail(site.label))] += 1
+                    dynamic.add(family)
+                element = e.attributes.get("element")
+                if element or site.kind == "callsite":
+                    tails[(family, _tail(str(element or site.label)))] += 1
+        for node in nodes.values():
+            for name in node.attributes.get("unresolved_references") or []:
+                tails[(language_family(str(node.attributes.get("language") or "")), str(name))] += 1
+            if node.attributes.get("unresolved_references_truncated"):
+                dynamic.add(language_family(str(node.attributes.get("language") or "")))
         descendants: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for key in sorted(nodes):
             if not key.startswith("scope:"):
@@ -189,6 +241,57 @@ class TraceGraph:
             ),
             key=lambda n: (str(n.attributes.get("kind")), n.label, n.key),
         )
+
+
+def absence_reasons(
+    node: FlowNode,
+    coverage: dict[str, Any],
+    *,
+    dynamic: set[str],
+    unresolved: int,
+    held: bool,
+) -> list[str]:
+    """Why a declaration may have uses the graph does not show. Empty: none that it knows of."""
+    reasons: list[str] = []
+    artifacts = coverage.get("artifacts") or {}
+    uncovered = coverage.get("uncovered_languages")
+    if any(
+        k != "extracted" and v and not (uncovered and k == "not_applicable")
+        for k, v in artifacts.items()
+    ):
+        reasons.append("COVERAGE_INCOMPLETE")
+    reasons += [f"LANGUAGE_NOT_COVERED:{name}" for name in sorted(uncovered or {})]
+    language = language_family(str(node.attributes.get("language") or ""))
+    if language in dynamic:
+        reasons.append("DYNAMIC_CALLSITES_PRESENT")
+    if unresolved:
+        reasons.append("UNRESOLVED_CALLSITE_WITH_SAME_NAME")
+    if node.attributes.get("kind") == "module":
+        reasons.append("MODULE_LOADED_BY_IMPORT_OR_RUNTIME")
+    if held:
+        reasons.append("REFERENCED_AS_VALUE")
+    if language == "Python" and node.label.startswith("__") and node.label.endswith("__"):
+        reasons.append("SPECIAL_METHOD_CALLED_IMPLICITLY")
+    if node.attributes.get("bases_incomplete"):
+        reasons.append("BASE_CLASS_NOT_VISIBLE")
+    reasons += [
+        f"DECORATOR_MAY_REGISTER:{name}"
+        for name in node.attributes.get("decorators") or []
+        if _tail(str(name)) not in _INERT_DECORATORS
+    ]
+    return reasons
+
+
+def unresolved_uses(nodes: dict[str, FlowNode], edges: list[FlowEdge]) -> dict[str, Any]:
+    """Names some use could not be resolved to, limited to names this graph declares, and the
+    language families with a call that could reach anything."""
+    graph = TraceGraph.of("", "", nodes, edges)
+    declared = {n.label for n in nodes.values() if n.key.startswith(("scope:", "tsclass:"))}
+    names: dict[str, dict[str, int]] = {}
+    for (family, name), count in sorted(graph.unresolved_tails.items()):
+        if name in declared:
+            names.setdefault(family, {})[name] = count
+    return {"names": names, "dynamic": sorted(graph.dynamic_languages)}
 
 
 # ----------------------------------------------------------------------------- per-scope facts
@@ -562,17 +665,14 @@ class TraceEngine:
     def absence(self, scope: str) -> dict[str, Any]:
         """Backward "no callers" claims are coverage-gated (plan §3.8)."""
         node = self.g.nodes[scope]
-        reasons: list[str] = []
-        artifacts = self._coverage.get("artifacts") or {}
-        if any(k != "extracted" and v for k, v in artifacts.items()):
-            reasons.append("COVERAGE_INCOMPLETE")
-        language = str(node.attributes.get("language") or "")
-        if language in self.g.dynamic_languages:
-            reasons.append("DYNAMIC_CALLSITES_PRESENT")
-        if self.g.unresolved_tails.get((language, node.label)):
-            reasons.append("UNRESOLVED_CALLSITE_WITH_SAME_NAME")
-        if node.attributes.get("kind") == "module":
-            reasons.append("MODULE_LOADED_BY_IMPORT_OR_RUNTIME")
+        family = language_family(str(node.attributes.get("language") or ""))
+        reasons = absence_reasons(
+            node,
+            self._coverage,
+            dynamic=self.g.dynamic_languages,
+            unresolved=self.g.unresolved_tails.get((family, node.label), 0),
+            held=any(e.relation == "references_value" for e in self.g.inc.get(scope, [])),
+        )
         return {
             "verdict": "ABSENCE_NOT_DETERMINABLE" if reasons else "no_callers_in_model",
             "reasons": reasons,
@@ -683,7 +783,7 @@ class _Walk:
         language = node.attributes.get("language")
         if language:
             return str(language)
-        return "Python" if (node.locator or "").endswith(".py") else "TypeScript"
+        return "Python" if (node.locator or "").endswith((".py", ".pyi")) else "TypeScript"
 
     # ----------------------------------------------------------------- forward walk
 
@@ -745,7 +845,7 @@ class _Walk:
             (
                 e
                 for e in outgoing
-                if e.relation in {"registers", "invokes", "performs"}
+                if e.relation in _SCOPE_RELATIONS
                 and e.attributes.get("phase") in {None, "definition"}
             ),
             key=_edge_order,
@@ -844,7 +944,9 @@ class _Walk:
             else:
                 self.gaps.append({**record, "kind": "unresolved_callsite"})
             return
-        if edge.relation in _LEAF:
+        if edge.relation in _LEAF and not (
+            edge.relation == "constructs" and target_key.startswith("tsclass:")
+        ):
             created = len(self.hops)
             target = self.leaf(target_key, hop, lane, terms, approximate)
             if edge.relation.startswith("creates_"):
@@ -978,10 +1080,20 @@ class _Walk:
                 (e for e in self.g.inc.get(current.node, []) if e.relation in _BACK),
                 key=lambda e: e.key,
             )
-            if current.node.startswith("scope:") and not [
-                e for e in incoming if e.relation != "contains_callsite"
+            if current.node.startswith(("scope:", "tsclass:")) and not [
+                e for e in incoming if e.relation not in _HELD
             ]:
-                self.absence.append({"hop": current.id, **self.e.absence(current.node)})
+                claim = {"hop": current.id, **self.e.absence(current.node)}
+                self.absence.append(claim)
+                if claim["reasons"]:
+                    self.gaps.append(
+                        {
+                            "hop": current.id,
+                            "kind": "callers_not_determinable",
+                            "node": current.node,
+                            "reasons": claim["reasons"],
+                        }
+                    )
             for edge in incoming:
                 if not self.budget(current.depth + 1):
                     break
@@ -1405,8 +1517,10 @@ _ORDER = {
     "throws_into": 3,
     "invokes_callback": 4,
     "continues_with": 4,
+    "reads_property": 4,
     "performs": 5,
     "constructs": 6,
+    "renders": 6,
     "registers": 7,
     "may_rerun_effect": 8,
     "raises_to": 9,
@@ -1445,7 +1559,7 @@ def _layer(node: FlowNode | None, key: str, g: TraceGraph) -> str:
         return "Route"
     if key in g.dependencies:
         return "Dependencies"
-    if (node.locator or "").endswith((".ts", ".tsx", ".js", ".jsx")):
+    if (node.locator or "").endswith(TYPESCRIPT_SUFFIXES):
         return "Frontend"
     if node.kind in {"state_update", "navigation", "storage_effect"}:
         return "Frontend"
@@ -1491,6 +1605,11 @@ def _receiver(callee: dict[str, Any]) -> tuple[Any, ...] | None:
     if root.get("k") not in {"name", "this"}:
         return None
     return (root.get("k"), root.get("id"), *list(callee.get("path") or [])[:-1])
+
+
+def language_family(language: str) -> str:
+    """TypeScript and JavaScript call each other: one family for "could this be the caller"."""
+    return "JavaScript" if language in {"TypeScript", "TSX", "JSX", "JavaScript"} else language
 
 
 def _tail(label: str) -> str:

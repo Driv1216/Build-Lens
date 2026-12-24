@@ -25,6 +25,12 @@ def memory(
 
 
 @app.command()
+def recurrences(project: UUID, api: str = API) -> None:
+    """Show lessons that several recorded runs left behind. They stay provisional."""
+    output(call_endpoint(api, f"/projects/{project}/knowledge/memory/recurrences"))
+
+
+@app.command()
 def claims(project: UUID, offset: int = 0, api: str = API) -> None:
     output(call_endpoint(api, f"/projects/{project}/knowledge/claims?offset={offset}"))
 

@@ -9,14 +9,17 @@ Pipeline per slice (all native, deterministic and offline):
 
 1. intake and manifest (``reviews_intake``) - each origin uses its existing authority;
 2. bounded slice selection by a version-bound cursor (64 source files by default);
-3. review-local parsing (``SourceParser``), declaration matching (``reviews_matcher``) in
-   ``exact`` or ``calibrated`` mode, reverse-dependency impact and test selection
-   (``reviews_impact``);
-4. deterministic detectors, then counterevidence and adjudication (``reviews_detectors``);
+3. review-local parsing (``SourceParser``), then a search of every candidate source for the names
+   whose contract changed (``reviews_context``), which chooses the unchanged files to read;
+4. the pure pipeline of ``reviews_engine``: declaration matching in ``exact`` or ``calibrated``
+   mode, reverse-dependency impact and test selection, deterministic detectors, counterevidence
+   and adjudication;
 5. an optional, separately requested model hypothesis pass that only sees screened context and
    whose citations native code reacquires (never proof, never severity, never publication);
 6. findings, cross-review history (``open``/``recurring``/``resolved``/``unassessed``) and the
-   project policy recommendation (``reviews_policy``).
+   project policy recommendation (``reviews_policy``). ``ReviewSettings.enforcement`` is
+   ``advisory`` until review precision is demonstrated: nothing blocks and no review requests
+   changes on a pull request.
 
 Policies are immutable ``review-policy.v1`` revisions: a paired browser can propose and dry-run
 preview them; only the terminal operator activates one or approves an exception for the exact
@@ -35,34 +38,33 @@ import asyncio
 import hashlib
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal, TypeVar
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from buildlens.application.external_actions import Actor
 from buildlens.application.external_ports import Page
-from buildlens.application.reviews_detectors import (
-    DetectorReport,
-    ReviewFacts,
-    run_detectors,
-    screened_context,
-    validate_hypotheses,
+from buildlens.application.reviews_context import MentionIndex, Search, changes, search
+from buildlens.application.reviews_contracts import bind_arguments
+from buildlens.application.reviews_detectors import screened_context, validate_hypotheses
+from buildlens.application.reviews_engine import (
+    EngineInput,
+    EngineResult,
+    analyze,
+    coverage_of,
+    has_paired_evidence,
 )
-from buildlens.application.reviews_impact import (
-    affected_tests,
-    build_graph,
-    summarize,
-    traverse,
-)
+from buildlens.application.reviews_facts import DetectorReport
+from buildlens.application.reviews_impact import SideGraph
 from buildlens.application.reviews_intake import (
     Intake,
-    context_paths,
     decode_cursor,
     encode_cursor,
     freeze,
     git_blob_sha,
     local_manifest,
+    module_configs,
     pull_request_binding,
     reconcile_provider,
     reconcile_side,
@@ -79,6 +81,7 @@ from buildlens.application.reviews_policy import (
     parse_policy,
     preview,
     render_body,
+    still_open,
 )
 from buildlens.application.reviews_ports import (
     BuildSource,
@@ -87,6 +90,7 @@ from buildlens.application.reviews_ports import (
     DecisionNote,
     ExecutionEvidence,
     FilePage,
+    MergeBases,
     ModelHypotheses,
     PairedCheck,
     PullRequestObservation,
@@ -115,7 +119,6 @@ from buildlens.domain.reviews import (
     BuildOrigin,
     Coverage,
     Declaration,
-    ExecutionCoverage,
     FileFacts,
     Finding,
     FindingDraft,
@@ -150,9 +153,8 @@ from buildlens.domain.source import ContentRejectedError, screen_content
 T = TypeVar("T")
 Origin = SnapshotPairOrigin | BuildOrigin | PatchOrigin | PullRequestOrigin
 SubjectKind = Literal["review", "policy", "exception", "publication", "finding"]
-_STABLE = frozenset({"unchanged", "exact_move"})
 _MAX_DECLARATIONS = 4096
-_CONTEXT_FILES = 32
+_MAX_CARRIED = 200
 _TREE_ENTRIES = 20_000
 _PREVIEW_EXAMPLES = 20
 _PUBLISHABLE_DISPOSITIONS = frozenset({"blocking", "advisory", "existing_debt"})
@@ -174,6 +176,7 @@ class ReviewSettings:
     external_enabled: bool = False
     publication_enabled: bool = False
     matcher_mode: MatcherMode = "exact"
+    enforcement: Literal["advisory"] = field(default="advisory", init=False)
     limits: ReviewLimits = DEFAULT_LIMITS
 
 
@@ -193,20 +196,86 @@ class _Analysis:
     following: int | None
     base_files: dict[str, FileFacts] = field(default_factory=dict)
     head_files: dict[str, FileFacts] = field(default_factory=dict)
-    facts: ReviewFacts | None = None
-    matches: MatchResult = field(default_factory=MatchResult)
+    engine: EngineResult | None = None
+    """``None`` for a review of metadata only."""
     report: DetectorReport = field(default_factory=DetectorReport)
-    impact: ImpactSummary = field(
-        default_factory=lambda: ImpactSummary(
-            baseline_exposure=0, current_reachability=0, coverage="none"
-        )
-    )
+    search: Search = field(default_factory=Search)
     usage: ReviewUsage = field(default_factory=ReviewUsage)
     caps: set[str] = field(default_factory=set)
     gaps: list[str] = field(default_factory=list)
     analyzed: list[str] = field(default_factory=list)
     paired: Sequence[PairedCheck] = ()
     rule_set: RuleSet | None = None
+
+    @property
+    def matches(self) -> MatchResult:
+        return self.engine.matches if self.engine is not None else MatchResult()
+
+    @property
+    def impact(self) -> ImpactSummary:
+        if self.engine is not None:
+            return self.engine.impact
+        return ImpactSummary(baseline_exposure=0, current_reachability=0, coverage="none")
+
+
+def _still_fails(item: Finding, result: EngineResult | None) -> bool | None:
+    """Whether a carried API finding still holds in this candidate. ``None`` when its consumers
+    were not analyzed."""
+    if result is None:
+        return None
+    head = result.facts.head
+    consumers = {anchor.path for anchor in item.affected}
+    known = result.given.head_paths
+    if (
+        not consumers
+        or result.given.comparison.manifest != "complete"
+        or len(item.affected) >= 32
+        or any(
+            path in known and (path not in head or head[path].status != "parsed")
+            for path in consumers
+        )
+    ):
+        return None
+    graph = result.facts.head_graph
+    if item.rule == "api.removed_declaration":
+        label = item.affected_contract.partition(":")[2].rsplit(".", 1)[-1]
+        names = [
+            reference
+            for reference in graph.references
+            if reference.path in consumers and label in reference.name.split(".")
+        ]
+        if any(reference.binding.status == "missing" for reference in names):
+            return True
+        return None if any(entry.binding.status == "unknown" for entry in names) else False
+    return _call_still_fails(item, graph, consumers)
+
+
+def _call_still_fails(item: Finding, graph: SideGraph, consumers: set[str]) -> bool | None:
+    label = item.affected_contract.partition(":")[2]
+    path = item.after.path if item.after is not None else None
+    targets = [
+        found
+        for found in graph.declarations.values()
+        if found.qualified_name == label and found.path == path
+    ]
+    if len(targets) != 1:
+        return None
+    if any(
+        name.endswith(targets[0].name)
+        for owner, names in graph.unresolved.items()
+        if graph.owner(owner) in consumers
+        for name in names
+    ):
+        return None
+    sites_to_check = [
+        site
+        for (callee, caller), sites in graph.sites.items()
+        if callee == targets[0].key and (graph.owner(caller) or "") in consumers
+        for site in sites
+    ]
+    if any(site.star for site in sites_to_check) or targets[0].parameters is None:
+        return None
+    return any(bind_arguments(site, targets[0].parameters) is not None for site in sites_to_check)
 
 
 class ReviewService:
@@ -223,6 +292,7 @@ class ReviewService:
         execution: ExecutionEvidence | None = None,
         model: ModelHypotheses | None = None,
         memory: DecisionMemory | None = None,
+        merge_bases: MergeBases | None = None,
         clock: Clock | None = None,
     ) -> None:
         self._store = store
@@ -235,6 +305,8 @@ class ReviewService:
         self._execution = execution
         self._model = model
         self._memory = memory
+        self._merge_bases = merge_bases
+        self._mentions = MentionIndex()
         self._clock = clock or SystemClock()
 
     # ------------------------------------------------------------------ shared
@@ -361,12 +433,11 @@ class ReviewService:
                 model_state: Literal["off", "not_configured", "validated"] = "off"
                 if model_pass:
                     model_state = "not_configured"
-                    if self._model is not None and analysis.facts is not None:
-                        context = screened_context(analysis.facts, drafts)
+                    if self._model is not None and analysis.engine is not None:
+                        facts = analysis.engine.facts
+                        context = screened_context(facts, drafts)
                         hypotheses = await self._model.hypothesize(context)
-                        accepted, rejected = validate_hypotheses(
-                            analysis.facts, context, hypotheses
-                        )
+                        accepted, rejected = validate_hypotheses(facts, context, hypotheses)
                         drafts.extend(accepted)
                         if rejected:
                             analysis.gaps.append(f"MODEL_HYPOTHESES_REJECTED:{len(rejected)}")
@@ -564,6 +635,12 @@ class ReviewService:
     ) -> Intake:
         """Provider lists guide selection only. A side becomes authoritative only through a
         clean admitted snapshot recording the exact observed commit."""
+        ancestor: str | None = None
+        local = origin.head_snapshot or origin.base_snapshot
+        if self._merge_bases is not None and local is not None:
+            ancestor = self._merge_bases.merge_base(
+                project, local, pr.observation.base_tip, pr.observation.head_commit
+            )
         binding = pull_request_binding(
             pr.observation,
             pr.pages,
@@ -571,6 +648,7 @@ class ReviewService:
             origin.pull_number,
             pr.resource,
             producers["parser"],
+            ancestor,
         )
         remote, blobs = remote_rows(pr.pages, language)
         base = (
@@ -583,7 +661,16 @@ class ReviewService:
             if origin.head_snapshot
             else None
         )
-        base_ok, base_gaps = reconcile_side(base, binding.base_tip, "BASE")
+        # The branch started from the merge base. The tip is the only alternative, and a review
+        # against it never claims an introduction.
+        expected = (
+            binding.merge_base
+            if binding.merge_base is not None
+            and base is not None
+            and base.commit == binding.merge_base
+            else binding.base_tip
+        )
+        base_ok, base_gaps = reconcile_side(base, expected, "BASE")
         head_ok, head_gaps = reconcile_side(head, binding.head_commit, "HEAD")
         gaps = [*binding.gaps, *base_gaps, *head_gaps]
         renames: dict[str, str] = {}
@@ -744,96 +831,70 @@ class ReviewService:
             }
             return analysis
         self._parse_slice(analysis, chosen, limits)
-        self._parse_context(analysis, limits)
-        base_facts = dict(analysis.base_files)
-        head_facts = dict(analysis.head_files)
-        result = match(
-            base_facts,
-            head_facts,
-            mode=mode,
-            renames=intake.renames,
-            candidate_limit=limits.candidates,
-            comparison_limit=limits.comparisons,
-        )
-        analysis.matches = result
-        if result.capped:
-            analysis.caps.add("REVIEW_COMPARISON_CAP")
-        producer = self._parser.producer
-        base_graph = build_graph("base", base_facts, producer)
-        head_graph = build_graph("head", head_facts, producer)
-        changed_head = frozenset(row.path for row in rows if row.change != "removed")
-        changed_base = frozenset(
-            (row.previous_path or row.path) for row in rows if row.change != "added"
-        )
-        base_seeds = [
-            key
-            for key in base_graph.declarations
-            if result.kinds.get(key, "removed") not in _STABLE
-        ]
-        head_seeds = [
-            key for key in head_graph.declarations if result.kinds.get(key, "added") not in _STABLE
-        ]
-        stable = {key for key, kind in result.kinds.items() if kind in _STABLE}
-        base_traversal = traverse(
-            base_graph,
-            base_seeds,
-            stable | {path for path in base_facts if path not in changed_base},
-            limits,
-        )
-        head_traversal = traverse(
-            head_graph,
-            head_seeds,
-            stable | {path for path in head_facts if path not in changed_head},
-            limits,
-        )
-        analysis.caps |= base_traversal.caps | head_traversal.caps
-        analysis.usage = analysis.usage.model_copy(
-            update={
-                "comparisons": result.comparisons,
-                "graph_nodes": base_traversal.nodes + head_traversal.nodes,
-                "graph_edges": base_traversal.edges + head_traversal.edges,
-            }
-        )
-        tests = affected_tests(head_graph, set(changed_head & set(head_facts)), set(head_seeds))
-        eligible = [row for row in rows if row.eligibility == "eligible"]
-        analyzed_all = (
-            offset == 0
-            and following is None
-            and not analysis.caps
-            and len(analysis.analyzed) == len(eligible)
-        )
-        analysis.impact = summarize(base_traversal, head_traversal, tests, analyzed_all)
-        paired: Sequence[PairedCheck] = ()
-        if self._execution is not None:
-            paired = tuple(self._execution.paired_checks(project, comparison.digest))
-        analysis.paired = paired
+        self._parse_context(analysis, mode, limits)
+        changed = {row.path for row in rows} | {
+            row.previous_path for row in rows if row.previous_path
+        }
         notes: tuple[DecisionNote, ...] = ()
+        if self._execution is not None:
+            analysis.paired = tuple(self._execution.paired_checks(project, comparison, origin))
         if self._memory is not None:
-            notes = tuple(
-                self._memory.notes(
-                    project, sorted(changed_head | changed_base)[:64], self._clock.now()
-                )
-            )
-        facts = ReviewFacts(
+            notes = tuple(self._memory.notes(project, sorted(changed)[:64], self._clock.now()))
+        eligible = sum(1 for row in rows if row.eligibility == "eligible")
+        found = analysis.search
+        given = EngineInput(
             project=str(project),
             comparison=comparison,
-            base=base_facts,
-            head=head_facts,
-            matches=result,
-            base_graph=base_graph,
-            head_graph=head_graph,
-            base_traversal=base_traversal,
-            head_traversal=head_traversal,
-            rule_set=analysis.rule_set,
-            paired=paired,
-            notes=notes,
+            rows=analysis.rows,
+            base=analysis.base_files,
+            head=analysis.head_files,
+            renames=intake.renames,
+            mode=mode,
             limits=limits,
-            changed_paths=changed_head,
+            rule_set=analysis.rule_set,
+            paired=analysis.paired,
+            notes=notes,
             base_paths=frozenset(intake.base.entries) if intake.base else frozenset(),
+            head_paths=frozenset(intake.head.entries) if intake.head else frozenset(),
+            base_configs=module_configs(intake.base, intake.base_reader),
+            head_configs=module_configs(intake.head, intake.head_reader),
+            analyzed=analysis.analyzed,
+            whole=offset == 0 and analysis.following is None and len(analysis.analyzed) == eligible,
+            callers_searched=found.complete,
+            unread=self._unread(analysis),
+            caps=frozenset(analysis.caps),
         )
-        analysis.facts = facts
-        analysis.report = run_detectors(facts, intake.renames)
+        result = analyze(given)
+        extra = [
+            path for path in sorted(result.wanted) if self._read_context(analysis, path, limits)
+        ]
+        if extra:
+            result = analyze(replace(given, unread=self._unread(analysis)))
+        analysis.engine = result
+        analysis.report = result.report
+        analysis.caps |= result.caps
+        analysis.usage = analysis.usage.model_copy(
+            update={
+                "comparisons": result.matches.comparisons,
+                "graph_nodes": result.nodes,
+                "graph_edges": result.edges,
+            }
+        )
         return analysis
+
+    @staticmethod
+    def _unread(analysis: _Analysis) -> list[str]:
+        """Files that may use a changed contract and that this review did not analyze."""
+        found = analysis.search
+        missed = [
+            path
+            for path in found.callers
+            if path not in analysis.head_files or analysis.head_files[path].status != "parsed"
+        ]
+        unread = [f"head:unread_mention:{path}"[:300] for path in [*missed, *found.opaque][:64]]
+        if not found.complete:
+            unread.append("head:caller_search_incomplete")
+        return unread
 
     def _parse_slice(
         self, analysis: _Analysis, chosen: Sequence[PathRow], limits: ReviewLimits
@@ -899,39 +960,76 @@ class ReviewService:
             )
         analysis.rows = [updated.get(row.ordinal, row) for row in analysis.rows]
 
-    def _parse_context(self, analysis: _Analysis, limits: ReviewLimits) -> None:
-        """Unchanged neighbours that can witness callers. Parsed on both sides from the same
-        verified bytes so their declarations pair as ``unchanged``."""
+    def _parse_context(self, analysis: _Analysis, mode: MatcherMode, limits: ReviewLimits) -> None:
+        """Read the unchanged files that mention what changed, those that may break first."""
         intake = analysis.intake
-        head, base = intake.head, intake.base
-        if head is None or intake.head_reader is None:
+        reader = intake.head_reader
+        if intake.head is None or reader is None:
             return
-        budget = min(_CONTEXT_FILES, max(0, limits.source_files - len(analysis.head_files)))
-        if budget <= 0:
-            return
-        changed = [row.path for row in analysis.rows if row.path in analysis.head_files]
-        exclude = {row.path for row in analysis.rows} | {
-            row.previous_path for row in analysis.rows if row.previous_path
-        }
-        for path in context_paths(
-            head,
-            changed,
-            budget,
+        matches = match(
+            analysis.base_files,
+            analysis.head_files,
+            mode=mode,
+            renames=intake.renames,
+            candidate_limit=limits.candidates,
+            comparison_limit=limits.comparisons,
+        )
+        change = changes(analysis.base_files, analysis.head_files, matches, intake.renames)
+        entries = intake.head.entries
+
+        def scan(path: str) -> bytes:
+            source = reader(path, limits.file_bytes)
+            if (
+                source.fingerprint != entries[path].fingerprint
+                or hashlib.sha256(source.data).hexdigest() != source.fingerprint
+            ):
+                raise review_error("stale_authority", "REVIEW_SOURCE_FINGERPRINT_MISMATCH")
+            return source.data
+
+        analysis.search = found = search(
+            intake.head,
+            scan,
+            change,
+            set(analysis.head_files),
             self._parser.language,
-            limits.file_bytes,
-            {item for item in exclude if item},
+            self._mentions,
+            limits,
+        )
+        analysis.usage = analysis.usage.model_copy(
+            update={"scanned_files": found.files, "scanned_bytes": found.bytes}
+        )
+        for path in (*found.callers, *found.related):
+            if not self._read_context(analysis, path, limits):
+                break
+
+    def _read_context(self, analysis: _Analysis, path: str, limits: ReviewLimits) -> bool:
+        """Parse one unchanged file for both sides from the same verified bytes, so that its
+        declarations pair as ``unchanged``. ``False`` when the budget is spent."""
+        intake = analysis.intake
+        head, reader = intake.head, intake.head_reader
+        usage = analysis.usage
+        if (
+            head is None
+            or reader is None
+            or usage.context_files >= limits.context_files
+            or "REVIEW_EVIDENCE_BYTES_CAP" in analysis.caps
         ):
-            if "REVIEW_EVIDENCE_BYTES_CAP" in analysis.caps:
-                return
-            entry = head.entries[path]
-            before = base.entries.get(path) if base is not None else None
-            try:
-                data = self._read(intake.head_reader, path, entry.fingerprint, limits, analysis)
-            except ExternalError:
-                continue
-            analysis.head_files[path] = self._parser.parse("head", path, data, entry.mode)
-            if before is not None and before.fingerprint == entry.fingerprint:
-                analysis.base_files[path] = self._parser.parse("base", path, data, before.mode)
+            return False
+        entry = head.entries.get(path)
+        if entry is None or self._parser.language(path) is None:
+            return True
+        try:
+            data = self._read(reader, path, entry.fingerprint, limits, analysis)
+        except ExternalError:
+            return True
+        analysis.usage = analysis.usage.model_copy(
+            update={"context_files": usage.context_files + 1}
+        )
+        analysis.head_files[path] = self._parser.parse("head", path, data, entry.mode)
+        before = intake.base.entries.get(path) if intake.base is not None else None
+        if before is not None and before.fingerprint == entry.fingerprint:
+            analysis.base_files[path] = self._parser.parse("base", path, data, before.mode)
+        return True
 
     # ------------------------------------------------------------------ settle
 
@@ -953,7 +1051,7 @@ class ReviewService:
         comparison = analysis.intake.comparison
         findings = build_findings(project, review, drafts, at)
         previous = self._store.latest_in_series(project, series) if series else None
-        previous_findings = self._store.findings(project, previous.id) if previous else []
+        open_items = self._open_items(project, previous) if previous else []
         removed = {
             row.previous_path or row.path for row in analysis.rows if row.change == "removed"
         }
@@ -961,10 +1059,14 @@ class ReviewService:
             review,
             findings,
             previous,
-            previous_findings,
+            open_items,
             analysis.report.evaluated,
             set(analysis.analyzed),
             removed,
+            recheck=lambda item: _still_fails(item, analysis.engine),
+            same_baseline=previous is not None
+            and previous.comparison.base.tree_digest is not None
+            and previous.comparison.base.tree_digest == comparison.base.tree_digest,
         )
         coverage = self._coverage(analysis, comparison)
         active = self._store.active_policy(project)
@@ -977,7 +1079,9 @@ class ReviewService:
             active,
             exceptions,
             at,
-            paired_evidence=bool(analysis.paired),
+            paired_evidence=has_paired_evidence(analysis.paired),
+            enforcement=self._settings.enforcement,
+            carried=still_open(history, open_items),
         )
         declarations = self._declarations(analysis)
         state: RunState = (
@@ -1015,6 +1119,7 @@ class ReviewService:
                     "rules": rule_set.digest if rule_set else None,
                     "policy": active.digest if active else None,
                     "model_pass": model_state,
+                    "enforcement": self._settings.enforcement,
                 },
                 domain="review-cache.v1",
             ),
@@ -1027,7 +1132,7 @@ class ReviewService:
             if rule_set
             else {},
             evaluated=dict(analysis.report.evaluated),
-            paired_evidence=bool(analysis.paired),
+            paired_evidence=has_paired_evidence(analysis.paired),
             analyzed_paths=tuple(analysis.analyzed[:128]),
             gaps=tuple(dict.fromkeys(analysis.gaps))[:128],
             created_at=at,
@@ -1060,40 +1165,47 @@ class ReviewService:
             audit,
         )
 
+    def _open_items(self, project: UUID, previous: ReviewRun) -> list[Finding]:
+        """What the series still has open: the previous findings and the older ones it carried."""
+        found = {item.id: item for item in self._store.findings(project, previous.id)}
+        carried = [
+            entry.previous_finding
+            for entry in self._store.history(project, previous.id)
+            if entry.finding is None and entry.state != "resolved" and entry.previous_finding
+        ]
+        if len(carried) > _MAX_CARRIED:
+            raise review_error("exhausted_budget", "REVIEW_SERIES_HISTORY_CAP")
+        for ident in carried:
+            if ident not in found:
+                found[ident] = self._store.finding(project, ident)
+        return list(found.values())
+
     @staticmethod
     def _coverage(analysis: _Analysis, comparison: FrozenComparison) -> Coverage:
-        rows = analysis.rows
-        eligible = sum(1 for row in rows if row.eligibility == "eligible")
-        analyzed = len(analysis.analyzed)
-        if eligible:
-            ratio = min(1.0, analyzed / eligible)
-        else:
-            ratio = 0.0 if comparison.metadata_only else 1.0
-        paired = analysis.paired
-        execution: ExecutionCoverage = (
-            "none"
-            if not paired
-            else "observed"
-            if all(item.comparable for item in paired)
-            else "partial"
-        )
+        intake = analysis.intake
         following = analysis.following
-        return Coverage(
-            manifest=comparison.manifest,
-            listed_paths=len(rows),
-            observed_total=analysis.intake.observed_total,
-            unknown_paths=analysis.intake.unknown_paths or comparison.manifest != "complete",
-            eligible=eligible,
-            analyzed=analyzed,
-            semantic_ratio=round(ratio, 6),
-            impact=analysis.impact.coverage if analysis.facts is not None else "none",
-            impact_frontier=len(analysis.impact.frontier),
-            execution=execution,
+        if analysis.engine is None:
+            return Coverage(
+                manifest=comparison.manifest,
+                listed_paths=len(analysis.rows),
+                observed_total=intake.observed_total,
+                unknown_paths=intake.unknown_paths or comparison.manifest != "complete",
+                eligible=sum(1 for row in analysis.rows if row.eligibility == "eligible"),
+                analyzed=0,
+                semantic_ratio=0.0,
+                impact="none",
+                impact_frontier=0,
+                execution="none",
+                slice_offset=analysis.offset,
+            )
+        return coverage_of(
+            analysis.engine,
+            observed_total=intake.observed_total,
+            unknown_paths=intake.unknown_paths,
             slice_offset=analysis.offset,
             continuation=encode_cursor(comparison.digest, following)
             if following is not None
             else None,
-            caps_reached=tuple(sorted(analysis.caps)),
         )
 
     @staticmethod
@@ -1317,7 +1429,14 @@ class ReviewService:
             self._store.recent_reviews, project, max(1, min(limit, _PREVIEW_EXAMPLES))
         )
         examples = [(run, await self._db(self._store.findings, project, run.id)) for run in runs]
-        rows = preview(candidate.body, examples, active, exceptions, self._clock.now())
+        rows = preview(
+            candidate.body,
+            examples,
+            active,
+            exceptions,
+            self._clock.now(),
+            self._settings.enforcement,
+        )
         return {
             "policy": str(candidate.id),
             "revision": candidate.revision,
@@ -1617,6 +1736,8 @@ class ReviewService:
             exceptions,
             at,
             paired_evidence=run.paired_evidence,
+            series_open="SERIES_ITEMS_STILL_OPEN" in run.recommendation.withheld,
+            enforcement=self._settings.enforcement,
         )
         decisions = {item.finding: item for item in decision.decisions}
         admissible = [
@@ -1638,6 +1759,8 @@ class ReviewService:
         chosen_event: ReviewEvent = event or ("REQUEST_CHANGES" if blocking else "COMMENT")
         if chosen_event == "APPROVE":
             raise review_error("unsupported_contract", "REVIEW_APPROVE_NOT_SUPPORTED")
+        if chosen_event == "REQUEST_CHANGES" and self._settings.enforcement == "advisory":
+            raise review_error("denial", "REVIEW_ADVISORY_MODE_NEVER_BLOCKS")
         if chosen_event == "REQUEST_CHANGES" and not blocking:
             raise review_error("invalid", "REVIEW_EVENT_NOT_SUPPORTED_BY_DECISION")
         revision, resource = await reads.connection_revision(project, binding.connection)
@@ -1738,6 +1861,8 @@ class ReviewService:
                     raise review_error("stale_authority", "REVIEW_PUBLICATION_DIGEST_MISMATCH")
                 if item.revision != expected_revision or item.state != "previewed":
                     raise review_error("revision_conflict", "REVIEW_PUBLICATION_NOT_PREVIEWED")
+                if item.event == "REQUEST_CHANGES" and self._settings.enforcement == "advisory":
+                    raise review_error("denial", "REVIEW_ADVISORY_MODE_NEVER_BLOCKS")
                 active = await self._db(self._store.active_policy, project)
                 if (
                     active is None

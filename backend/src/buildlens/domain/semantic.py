@@ -18,9 +18,10 @@ from buildlens.domain.extractors import PYTHON_FACTS, current_declaration_digest
 from buildlens.domain.extractors import extractor_contract_digest as _extractor_digest
 from buildlens.domain.source import digest
 
-CATALOG_VERSION = "semantic-catalog.v3"
+# v4: ``import-resolution.v2``, re-exports followed, lexical scope respected in name binding.
+CATALOG_VERSION = "semantic-catalog.v4"
 RENDERER_VERSION = "fact-renderer.v1"
-RESOLUTION_VERSION = "import-resolution.v1"
+RESOLUTION_VERSION = "import-resolution.v2"
 PACKAGE_VERSION = "semantic-package.v1"
 RECOGNIZERS = (
     "fastapi-route.v1",

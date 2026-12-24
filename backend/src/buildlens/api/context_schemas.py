@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from buildlens.api.embedding_schemas import EmbeddingContractResponse, EmbeddingRunResponse
 from buildlens.api.processing_schemas import ProcessingSpanResponse
 from buildlens.api.retrieval_schemas import RetrievalFiltersRequest, RetrievalHitResponse
+from buildlens.domain.retrieval import RetrievalPolicy
 
 
 class ContextRequest(BaseModel):
@@ -74,6 +75,7 @@ class ContextRetrievalResponse(BaseModel):
     exact_count: int
     lexical_count: int
     semantic_count: int
+    policy: RetrievalPolicy
 
 
 class ContextDecisionResponse(BaseModel):
@@ -115,6 +117,7 @@ class ContextEvidenceResponse(BaseModel):
     rerank_window_count: int | None
     rerank_winning_window: int | None
     context_cost: int
+    qualified_name: str | None = None
 
 
 class ContextMeasurementResponse(BaseModel):
@@ -148,7 +151,7 @@ class ContextResponse(BaseModel):
     embedding_run: EmbeddingRunResponse | None
     embedding_contract: EmbeddingContractResponse | None
     retrieval: ContextRetrievalResponse
-    reranker_state: Literal["completed", "not_requested", "not_needed"]
+    reranker_state: Literal["completed", "not_requested", "not_needed", "skipped_query_limit"]
     reranker_contract: RerankerContractResponse | None
     item_count: int
     items: list[ContextEvidenceResponse]

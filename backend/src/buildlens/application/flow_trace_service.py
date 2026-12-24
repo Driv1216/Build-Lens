@@ -224,8 +224,17 @@ class FlowTraceService:
             raise FlowNotFoundError("Flow node not found.")
         found = self._engine(run, graph).path(source, target, max_depth, max_hops)
         edge_keys = [s["edge"] for s in found["steps"]]
-        node_keys = sorted({source, target})
-        failures = self._store.verify(run, node_keys, edge_keys)
+        # Every element of the witness, against the digests the search itself used.
+        node_keys = {source, target}
+        for s in found["steps"]:
+            node_keys |= {s["source"], s["target"]}
+        used = {s["edge"] for s in found["steps"]}
+        edges = {
+            e.key: e for key in sorted(node_keys) for e in graph.out.get(key, []) if e.key in used
+        }
+        expected = {key: graph.nodes[key].element_digest() for key in node_keys}
+        expected |= {key: edge.element_digest() for key, edge in edges.items()}
+        failures = self._store.verify(run, sorted(node_keys), edge_keys, expected)
         if failures:
             self._cache.evict(run)
             raise FlowIntegrityError(failures)

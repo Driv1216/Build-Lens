@@ -5,7 +5,10 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
-CONTRACT = "impact.v5"
+# v6: exposure follows components, accessors, coroutine creation, registrations and construction;
+# values, types and bases are a separate, weaker "reference" mechanism; a relation that is not
+# followed and a language without flow evidence are named gaps.
+CONTRACT = "impact.v6"
 MAX_ORIGINS = 32
 MAX_ARTIFACTS = 128
 MAX_FRAMES = 4

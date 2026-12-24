@@ -10,8 +10,8 @@ tooling, not a production code path; run it with ``python -I`` on a read-only ar
 
 Usage (from backend/):
     .venv/bin/python -I scripts/architecture_differential.py <archive-root> \\
-        --preregistration <prereg.json> --typescript ../frontend/node_modules/typescript \\
-        --out <oracle.json>
+        --preregistration <prereg.json> \\
+        --typescript scripts/typescript_oracle/node_modules/typescript --out <oracle.json>
 """
 
 from __future__ import annotations

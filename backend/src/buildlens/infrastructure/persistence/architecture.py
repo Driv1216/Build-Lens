@@ -15,7 +15,7 @@ from dataclasses import replace
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import func, insert, or_, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from buildlens.application.architecture import ArchitectureConflictError, StoredGraph
@@ -55,6 +55,7 @@ from buildlens.domain.architecture import (
 from buildlens.domain.extractors import LITERAL_EXTRACTORS
 from buildlens.domain.semantic import Row, SemanticCatalogRun
 from buildlens.domain.source import digest
+from buildlens.infrastructure.persistence.bulk import bulk_insert
 from buildlens.infrastructure.persistence.models import (
     ArchitectureComponentMemberRecord,
     ArchitectureComponentRecord,
@@ -90,6 +91,7 @@ from buildlens.infrastructure.persistence.semantic import (
     _extraction_row,
     _import_row,
     _relation,
+    module_config_texts,
 )
 
 _BATCH = 1000
@@ -312,6 +314,8 @@ class SqlAlchemyArchitectureStore:
                 endpoints=endpoints,
                 manifests=manifests,
                 tables=tables,
+                module_configs=module_config_texts(session, catalog.processing_run_id),
+                structural_coverage=structure.coverage,
             )
 
     @staticmethod
@@ -645,8 +649,7 @@ class SqlAlchemyArchitectureStore:
 
     @staticmethod
     def _rows(session: Session, model: Any, rows: list[dict[str, Any]]) -> None:
-        for start in range(0, len(rows), _BATCH):
-            session.execute(insert(model), rows[start : start + _BATCH])
+        bulk_insert(session, model, rows)
 
     def _insert(self, session: Session, run: ArchitectureRun, build: ArchitectureBuild) -> None:
         run_id = run.id

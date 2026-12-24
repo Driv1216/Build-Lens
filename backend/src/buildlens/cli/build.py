@@ -3,6 +3,7 @@
 import json
 from enum import StrEnum
 from pathlib import Path
+from typing import Annotated
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
@@ -32,6 +33,9 @@ def verification(
     action: VerificationAction,
     session: UUID | None = None,
     payload: Path | None = None,
+    policy: Annotated[
+        Path | None, typer.Option(help="Repository policy JSON to pin when preparing.")
+    ] = None,
     api: str = "http://127.0.0.1:8000/api/v1",
 ) -> None:
     """Review an exact specification and advance one native check at a time."""
@@ -47,7 +51,50 @@ def verification(
     body = None if action == VerificationAction.get else read_request(payload) if payload else None
     if action != VerificationAction.get and body is None:
         raise typer.BadParameter("Provide --payload with the exact reviewed request JSON.")
-    output(call(api, project, path, body))
+    if policy is not None:
+        if action != VerificationAction.prepare or not isinstance(body, dict):
+            raise typer.BadParameter("Use --policy only with the prepare action.")
+        body = {**body, "policy": read_request(policy)}
+    # One check may boot several VMs, so the client waits as long as the server allows.
+    seconds = (
+        get_settings().build_verification_timeout_seconds + 30
+        if action == VerificationAction.advance
+        else 150
+    )
+    output(call(api, project, path, body, seconds))
+
+
+@app.command("list")
+def list_builds(
+    project: UUID,
+    cursor: str | None = None,
+    limit: int = 20,
+    api: str = "http://127.0.0.1:8000/api/v1",
+) -> None:
+    """List Builds of one project, newest first."""
+    output(call(api, project, "?" + page(cursor, limit)))
+
+
+@app.command()
+def verifications(
+    project: UUID,
+    run: UUID,
+    cursor: str | None = None,
+    limit: int = 20,
+    api: str = "http://127.0.0.1:8000/api/v1",
+) -> None:
+    """List verification sessions of one Build, including failed and abandoned ones."""
+    output(call(api, project, f"/{run}/verifications?" + page(cursor, limit)))
+
+
+def page(cursor: str | None, limit: int) -> str:
+    return urlencode({"limit": limit, **({"cursor": cursor} if cursor else {})})
+
+
+@app.command()
+def next_actions(project: UUID, run: UUID, api: str = "http://127.0.0.1:8000/api/v1") -> None:
+    """Show which steps can move this Build forward."""
+    output(call(api, project, f"/{run}/next-actions"))
 
 
 class ApplicationAction(StrEnum):
@@ -55,6 +102,8 @@ class ApplicationAction(StrEnum):
     apply = "apply"
     get = "get"
     recover = "recover"
+    recovery_preview = "recovery-preview"
+    recovery = "recovery"
 
 
 @app.command("application")
@@ -67,18 +116,30 @@ def application(
     payload: Path | None = None,
     api: str = "http://127.0.0.1:8000/api/v1",
 ) -> None:
-    """Review changes, explicitly accept/apply, or inspect retained recovery versions."""
+    """Review changes, accept and apply them, or finish or undo a partial application.
+
+    A preview accepts --payload with explanations for failing receipts and acceptance of
+    partial evidence. recovery-preview and recovery take the action "complete" or "restore".
+    """
     path = f"/{run}/application"
     if action == ApplicationAction.preview:
         if verification_id is None:
             raise typer.BadParameter("Provide --verification-id for completed evidence.")
         path += f"/preview/{verification_id}"
-    elif action in {ApplicationAction.get, ApplicationAction.recover}:
+    elif action != ApplicationAction.apply:
         if execution is None:
             raise typer.BadParameter("Provide --execution for the application journal.")
-        path += f"/{execution}" + ("/recover" if action == ApplicationAction.recover else "")
+        path += (
+            f"/{execution}"
+            + {
+                ApplicationAction.get: "",
+                ApplicationAction.recover: "/recover",
+                ApplicationAction.recovery_preview: "/recovery/preview",
+                ApplicationAction.recovery: "/recovery",
+            }[action]
+        )
     body = read_request(payload) if payload else None
-    if action in {ApplicationAction.apply, ApplicationAction.recover} and body is None:
+    if action not in {ApplicationAction.preview, ApplicationAction.get} and body is None:
         raise typer.BadParameter("Provide --payload with exact acceptance or recovery JSON.")
     output(call(api, project, path, body))
 
@@ -177,11 +238,13 @@ def read_request(path: Path) -> object:
         raise typer.BadParameter("Build request must contain valid JSON.") from None
 
 
-def call(api: str, project: UUID, path: str = "", body: object | None = None) -> object:
-    return call_endpoint(api, f"/projects/{project}/builds" + path, body)
+def call(
+    api: str, project: UUID, path: str = "", body: object | None = None, seconds: float = 150
+) -> object:
+    return call_endpoint(api, f"/projects/{project}/builds" + path, body, seconds)
 
 
-def call_endpoint(api: str, path: str, body: object | None = None) -> object:
+def call_endpoint(api: str, path: str, body: object | None = None, seconds: float = 150) -> object:
     parsed = urlsplit(api)
     if (
         parsed.scheme != "http"
@@ -206,15 +269,34 @@ def call_endpoint(api: str, path: str, body: object | None = None) -> object:
         headers={"Content-Type": "application/json", "Authorization": "Bearer " + token},
     )
     try:
-        with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=150) as response:
+        with build_opener(ProxyHandler({}), NoRedirect()).open(
+            request, timeout=seconds
+        ) as response:
             raw = response.read(8 * 1024 * 1024 + 1)
         if len(raw) > 8 * 1024 * 1024:
             raise ValueError("Build response exceeds the limit")
         return json.loads(raw)
     except (HTTPError, URLError, ValueError, OSError) as error:
         code = f"HTTP_{error.code}" if isinstance(error, HTTPError) else type(error).__name__
-        typer.echo(json.dumps({"code": code}), err=True)
+        typer.echo(json.dumps({"code": code, **refusal(error)}), err=True)
         raise typer.Exit(1) from None
+
+
+def refusal(error: Exception) -> dict[str, object]:
+    """The server's stable code and bounded detail, so an operator can see what to do next."""
+    if not isinstance(error, HTTPError):
+        return {}
+    try:
+        detail = json.loads(error.read(65536)).get("detail")
+    except (ValueError, OSError, AttributeError):
+        return {}
+    if not isinstance(detail, dict):
+        return {}
+    return {
+        name: detail[key]
+        for key, name in (("code", "reason"), ("reason", "cause"), ("detail", "detail"))
+        if key in detail
+    }
 
 
 @app.command()
@@ -300,6 +382,10 @@ def complete_task(
     run: UUID,
     generation: int,
     task: str,
+    no_change: Annotated[
+        Path | None,
+        typer.Option(help="JSON with rationale and evidence for a task that needs no edit."),
+    ] = None,
     api: str = "http://127.0.0.1:8000/api/v1",
     request_id: UUID | None = None,
 ) -> None:
@@ -312,6 +398,7 @@ def complete_task(
                 "generation": generation,
                 "request": str(request_id or uuid4()),
                 "task": task,
+                **({"no_change": read_request(no_change)} if no_change else {}),
             },
         )
     )
@@ -489,7 +576,7 @@ def collect_workspace(
     api: str = "http://127.0.0.1:8000/api/v1",
     request_id: UUID | None = None,
 ) -> None:
-    """Reclaim unpublished objects of a cancelled run; keep all accepted history."""
+    """Reclaim unpublished objects of a cancelled or applied run; keep all accepted history."""
     output(
         call(
             api,

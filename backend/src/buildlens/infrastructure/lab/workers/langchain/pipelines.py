@@ -783,7 +783,7 @@ def _query_native(
     retriever = NativeBridgeRetriever(session=session, mode=params["mode"], filters=filters)
     chain = RunnableParallel(question=RunnablePassthrough(), docs=retriever)
     if params.get("rerank"):
-        compressor = CrossEncoderCompressor(session=session, top_n=32)
+        compressor = CrossEncoderCompressor(session=session, top_n=32, native=True)
         chain = chain | RunnablePassthrough.assign(
             ranked=RunnableLambda(
                 lambda x: list(compressor.compress_documents(x["docs"][:32], x["question"]))

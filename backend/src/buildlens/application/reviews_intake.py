@@ -24,9 +24,9 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
 from uuid import UUID
 
+from buildlens.application.module_resolution import ModuleConfigs, is_module_config
 from buildlens.application.reviews_impact import is_test
 from buildlens.application.reviews_ports import (
     FilePage,
@@ -35,10 +35,14 @@ from buildlens.application.reviews_ports import (
     SourceBytes,
     TreeEntry,
 )
+from buildlens.domain.external import ExternalError
 from buildlens.domain.reviews import (
+    CAUSE_VERSION,
     DETECTORS_VERSION,
     GITHUB_FILE_CAP,
+    IMPACT_VERSION,
     MATCHER_VERSION,
+    POLICY_EVALUATION_VERSION,
     ChangeKind,
     FrozenComparison,
     ManifestCompleteness,
@@ -52,6 +56,8 @@ from buildlens.domain.reviews import (
 )
 from buildlens.domain.tools import Json
 
+_CONFIG_FILES = 200
+_CONFIG_BYTES = 256 * 1024
 Reader = Callable[[str, int], SourceBytes]
 _BINARY = (
     ".png",
@@ -314,7 +320,10 @@ def pull_request_binding(
     pull_number: int,
     resource: str,
     producer: str,
+    merge_base: str | None = None,
 ) -> PullRequestBinding:
+    """``merge_base`` is the common ancestor of the two observed commits, read from a local clone
+    that has both. The provider's file list does not name it."""
     if observation.connection != connection or observation.pull_number != pull_number:
         raise review_error("invalid", "REVIEW_PULL_REQUEST_ATTEMPT_MISMATCH")
     if not re.fullmatch(r"[0-9a-f]{40}", observation.head_commit) or not re.fullmatch(
@@ -322,7 +331,7 @@ def pull_request_binding(
     ):
         raise review_error("invalid", "REVIEW_PULL_REQUEST_COMMITS_UNOBSERVED")
     gaps: list[str] = [
-        "MERGE_BASE_UNOBSERVED",
+        *(() if merge_base else ("MERGE_BASE_UNOBSERVED",)),
         "FORK_IDENTITY_UNOBSERVED",
         "REPOSITORY_ID_UNOBSERVED",
     ]
@@ -360,6 +369,7 @@ def pull_request_binding(
         repository=resource[:200],
         pull_number=pull_number,
         base_tip=observation.base_tip,
+        merge_base=merge_base,
         head_commit=observation.head_commit,
         state=observation.state[:40],
         observed_total=total,
@@ -419,8 +429,21 @@ def freeze(
 ) -> FrozenComparison:
     metadata_only = not head.available
     introduction = base.available and head.available
+    if pull_request is not None and (
+        pull_request.merge_base is None or pull_request.merge_base != base.commit
+    ):
+        # Compared with the tip, commits the branch never had look like removals it made.
+        introduction = False
+        if base.available and pull_request.merge_base is not None:
+            gaps = [*gaps, "BASE_SNAPSHOT_IS_NOT_MERGE_BASE"]
     origin_digest = review_digest(origin_payload, domain="review-origin.v1")
-    producer_map = dict(producers) | {"matcher": MATCHER_VERSION, "detectors": DETECTORS_VERSION}
+    producer_map = dict(producers) | {
+        "matcher": MATCHER_VERSION,
+        "impact": IMPACT_VERSION,
+        "detectors": DETECTORS_VERSION,
+        "cause": CAUSE_VERSION,
+        "policy_eval": POLICY_EVALUATION_VERSION,
+    }
     body: Json = {
         "origin": origin,
         "origin_digest": origin_digest,
@@ -483,33 +506,24 @@ def select_slice(
     return chosen, following
 
 
-def context_paths(
-    head: SideTree,
-    changed: Sequence[str],
-    budget: int,
-    language: Callable[[str], str | None],
-    limit_bytes: int,
-    exclude: set[str],
-) -> list[str]:
-    """Unchanged neighbours that can witness callers: same directory first, then tests."""
-    if budget <= 0:
-        return []
-    directories = {str(PurePosixPath(path).parent) for path in changed}
-    candidates = [
-        path
-        for path, entry in head.entries.items()
-        if path not in exclude
-        and language(path) is not None
-        and entry.fingerprint
-        and not entry.excluded
-        and (entry.size or 0) <= limit_bytes
-        and not _GENERATED.search(path)
-    ]
-    candidates.sort(
-        key=lambda path: (
-            str(PurePosixPath(path).parent) not in directories,
-            not is_test(path),
-            path,
-        )
-    )
-    return candidates[:budget]
+def module_configs(tree: SideTree | None, reader: Reader | None) -> ModuleConfigs:
+    """The files that say how imports resolve (``pyproject.toml``, ``package.json``,
+    ``tsconfig.json`` and the like). An unreadable one is recorded as unreadable."""
+    if tree is None or reader is None:
+        return ModuleConfigs()
+    texts: dict[str, str | None] = {}
+    for index, path in enumerate(sorted(item for item in tree.entries if is_module_config(item))):
+        entry = tree.entries[path]
+        if index >= _CONFIG_FILES or entry.excluded or entry.fingerprint is None:
+            texts[path] = None
+            continue
+        try:
+            data = reader(path, _CONFIG_BYTES).data
+            texts[path] = (
+                data.decode("utf-8")
+                if hashlib.sha256(data).hexdigest() == entry.fingerprint
+                else None
+            )
+        except (ExternalError, UnicodeDecodeError):
+            texts[path] = None
+    return ModuleConfigs.from_texts(texts)

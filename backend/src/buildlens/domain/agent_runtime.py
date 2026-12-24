@@ -23,6 +23,7 @@ PHASES = {
     "approval_required",
     "complete",
     "verified",
+    "partially_verified",
     "failed",
     "scope_changed",
     "budget_exhausted",
@@ -30,6 +31,11 @@ PHASES = {
     "repair_proposal",
     "repair_action",
 }
+
+
+TERMINAL_PHASES = frozenset(
+    {"complete", "verified", "partially_verified", "failed", "scope_changed", "budget_exhausted"}
+)
 
 
 def validate_update(value: dict[str, Any], version: str = "runtime.v1") -> None:

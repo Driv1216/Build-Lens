@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
 from typing import Any
 from uuid import UUID
@@ -13,12 +11,12 @@ from uuid import UUID
 import typer
 
 from buildlens.application.flow_evidence import FlowEvidenceService
-from buildlens.core.config import get_settings
+from buildlens.cli.local import local_runtime
 from buildlens.domain.flow_trace import MAX_DEPTH, MAX_HOPS, TraceQuery
 from buildlens.infrastructure.runtime import (
-    LocalRuntime,
     flow_evidence_service,
     flow_explanation_service,
+    flow_reference_service,
     flow_service,
     flow_trace_service,
 )
@@ -34,17 +32,8 @@ def _emit(value: Any) -> None:
     typer.echo(json.dumps(value, indent=2, sort_keys=True, default=str))
 
 
-@contextmanager
-def _runtime() -> Iterator[LocalRuntime]:
-    runtime = LocalRuntime(get_settings())
-    try:
-        yield runtime
-    finally:
-        asyncio.run(runtime.close())
-
-
 def _service(call: Callable[[FlowEvidenceService], Any]) -> None:
-    with _runtime() as runtime:
+    with local_runtime() as runtime:
         _emit(call(flow_evidence_service(runtime)))
 
 
@@ -94,7 +83,7 @@ def facts(
 
 
 def _model(call: Callable[[Any], Any]) -> None:
-    with _runtime() as runtime:
+    with local_runtime() as runtime:
         _emit(call(flow_service(runtime)))
 
 
@@ -102,6 +91,35 @@ def _model(call: Callable[[Any], Any]) -> None:
 def build(project: UUID = typer.Option(...), snapshot: UUID = typer.Option(...)) -> None:
     """Build (or reuse) the flow model from current evidence, catalog and architecture runs."""
     _model(lambda service: service.build(project, snapshot))
+
+
+@app.command("references")
+def references(
+    symbol: str,
+    project: UUID = typer.Option(...),
+    snapshot: UUID = typer.Option(...),
+    outgoing: bool = typer.Option(False, "--out", help="What the symbol uses instead."),
+    kind: list[str] = typer.Option([], help="calls, renders, value, type, ... (repeatable)"),
+    tier: str | None = typer.Option(None, help="Weakest confidence tier to include."),
+    cursor: int = typer.Option(-1),
+    limit: int = typer.Option(50),
+    run: UUID | None = typer.Option(None, "--run"),
+) -> None:
+    """Who uses a symbol (flow key, ``symbol:<identity>`` or name), with what may be missing."""
+    with local_runtime() as runtime:
+        _emit(
+            flow_reference_service(runtime).find(
+                project,
+                snapshot,
+                run,
+                symbol,
+                incoming=not outgoing,
+                kinds=tuple(kind),
+                tier=tier,
+                after=cursor,
+                limit=limit,
+            )
+        )
 
 
 @app.command("status")
@@ -132,7 +150,7 @@ def integrity(
 
 
 def _traces(call: Callable[[Any], Any]) -> None:
-    with _runtime() as runtime:
+    with local_runtime() as runtime:
         _emit(call(flow_trace_service(runtime)))
 
 
@@ -212,7 +230,7 @@ app.add_typer(explain_app, name="explain")
 
 
 def _explanations(call: Callable[[Any], Any]) -> None:
-    with _runtime() as runtime:
+    with local_runtime() as runtime:
         _emit(call(flow_explanation_service(runtime)))
 
 

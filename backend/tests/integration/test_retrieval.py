@@ -134,6 +134,18 @@ def test_exact_and_lexical_api_need_no_embeddings(pg_engine: Engine, tmp_path: P
         lexical_body = lexical.json()
         assert lexical_body["hits"]
         assert lexical_body["hits"][0]["lexical"]["field_scores"]
+        assert lexical_body["policy"]["version"] == "stage8.retrieval.v2"
+        named = {"mode": "lexical", "query": "get user", "policy": "stage8.retrieval.v1"}
+        original = client.post(scope + "/search", json=named).json()
+        assert original["policy"]["version"] == "stage8.retrieval.v1"
+        assert set(original["hits"][0]["lexical"]["field_scores"]) <= {
+            "content",
+            "symbol",
+            "path",
+            "metadata",
+        }
+        unknown = client.post(scope + "/search", json={**named, "policy": "stage8.retrieval.v0"})
+        assert unknown.status_code == 422
         assert lexical_body["components"]["semantic"]["state"] == "not_requested"
         assert provider.document_calls == provider.query_calls == 0
 
@@ -151,7 +163,7 @@ def test_exact_and_lexical_api_need_no_embeddings(pg_engine: Engine, tmp_path: P
         assert context_body["items"]
         assert context_body["budget"]["measurement"] == {
             "unit": "utf8_bytes",
-            "policy": "canonical-json-evidence.v1",
+            "policy": "canonical-json-evidence.v2",
             "exact": True,
             "tokenizer_id": None,
             "tokenizer_revision": None,

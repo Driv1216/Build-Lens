@@ -12,7 +12,9 @@ durable step row per run and ordinal advanced by compare-and-set on its expected
 the pending native request ID is persisted before dispatch; nothing is held locked across I/O;
 every resume rereads trust, revocation, policy and input authority. A step is never executed
 twice: a dispatch interrupted by a crash settles as ``unavailable`` with an unknown outcome
-instead of being re-run.
+instead of being re-run, on the next read of the run or the next advance. Trust is read again
+inside the transaction that admits a step, so no step starts after a committed revocation.
+Cancelling or fencing a run closes every open step and the run together.
 
 Trust decisions are terminal-only and bind the exact closure digest. Quarantined, rejected
 and revoked packages never appear in model-facing discovery. Bundled scripts are never run.
@@ -114,6 +116,9 @@ _TRACE_OPERATIONS = frozenset(
     {"skills.import", "skills.trust", "skills.discover", "skills.run", "skills.advance"}
 )
 _DISPATCH_GRACE_SECONDS = 60.0
+_REVOKED_CODES = frozenset({"SKILL_VERSION_REVOKED", "SKILL_VERSION_UNTRUSTED"})
+_OPEN_STEPS: frozenset[str] = frozenset({"pending", "waiting_approval"})
+_CLOSE_ATTEMPTS = 6
 _STEP_SECONDS = 30.0
 _DESCRIPTION_LIMIT = 240
 _WORD = re.compile(r"[a-z0-9]{3,}")
@@ -126,6 +131,20 @@ class SkillSettings:
     external_enabled: bool = False
     budget: ImportBudget = SKILL_IMPORT_BUDGET
     upload_seconds: int = UPLOAD_SECONDS
+
+
+@dataclass(frozen=True, slots=True)
+class _Observation:
+    """What an admitted step produced, before it is settled."""
+
+    updates: dict[str, object]
+    evidence: int = 0
+    loaded: int = 0
+    provider: int = 0
+
+
+def _unavailable(code: str) -> _Observation:
+    return _Observation({"status": "unavailable", "outcome": "unavailable", "code": _code(code)})
 
 
 class SystemClock:
@@ -225,7 +244,6 @@ class SkillService:
         self._trace = trace or SkillTrace(None)
         self._installed: set[UUID] = set()
         self._inflight: set[tuple[UUID, int]] = set()
-        self._guard = asyncio.Lock()
 
     # ------------------------------------------------------------------ shared
 
@@ -1452,9 +1470,24 @@ class SkillService:
 
     async def run(self, project: UUID, run_id: UUID) -> Json:
         self._enabled()
-        run = await self._db(self._store.run, project, run_id)
-        steps = await self._db(self._store.steps, project, run_id)
+        run, steps = await self._load(project, run_id)
+        if any(self._abandoned(run, step) for step in steps):
+            try:
+                run, steps = await self._recover(run, steps)
+            except ExternalError as error:
+                if error.kind not in {"revision_conflict", "duplicate_intent"}:
+                    raise
+                run, steps = await self._load(project, run_id)
         return self._run_view(run, steps)
+
+    async def _load(self, project: UUID, run_id: UUID) -> tuple[SkillRun, list[SkillRunStep]]:
+        """One consistent pair: every step change also moves the run's revision."""
+        for _attempt in range(_CLOSE_ATTEMPTS):
+            run = await self._db(self._store.run, project, run_id)
+            steps = await self._db(self._store.steps, project, run_id)
+            if (await self._db(self._store.run, project, run_id)).revision == run.revision:
+                return run, steps
+        raise skill_error("revision_conflict", "SKILL_RUN_REVISION_CHANGED")
 
     async def runs(self, project: UUID, cursor: str | None, limit: int) -> Page:
         self._enabled()
@@ -1538,6 +1571,7 @@ class SkillService:
         updates: dict[str, object],
         run_updates: Callable[[SkillRun], dict[str, object]] | None = None,
         audit: SkillAuditEvent | None = None,
+        trusted: tuple[UUID, ...] = (),
     ) -> tuple[SkillRun, SkillRunStep]:
         """CAS one step on its generation and the run on its revision. A concurrent run
         revision change (for example a cancel) is retried against the fresh run; a step
@@ -1560,6 +1594,7 @@ class SkillService:
                     next_run,
                     current.revision,
                     audit,
+                    trusted,
                 )
             except ExternalError as error:
                 if error.code != "SKILL_RUN_REVISION_CHANGED":
@@ -1606,12 +1641,11 @@ class SkillService:
         expected_revision: int,
         link: StepLink | None,
     ) -> Json:
-        run = await self._db(self._store.run, project, run_id)
+        run, steps = await self._load(project, run_id)
         if run.revision != expected_revision:
             raise skill_error("revision_conflict", "SKILL_RUN_REVISION_CHANGED")
         if run.state in TERMINAL_RUN_STATES:
             raise skill_error("revision_conflict", "SKILL_RUN_TERMINAL")
-        steps = await self._db(self._store.steps, project, run_id)
         run, steps = await self._recover(run, steps)
         fence = await self._recheck(run)
         if fence is not None:
@@ -1647,8 +1681,17 @@ class SkillService:
                 return self._run_view(run, steps)
             run = await self._finalize(actor, run, steps)
             return self._run_view(run, steps)
-        run, settled = await self._execute(actor, run, target, by_ordinal, link)
-        steps = [settled if step.ordinal == settled.ordinal else step for step in steps]
+        try:
+            run, _settled = await self._execute(actor, run, target, by_ordinal, link)
+        except ExternalError as error:
+            if error.code not in _REVOKED_CODES:
+                raise
+            run, steps = await self._load(project, run_id)
+            if run.state in TERMINAL_RUN_STATES:
+                raise skill_error("revision_conflict", "SKILL_RUN_TERMINAL") from None
+            run, steps = await self._fence(actor, run, steps, error.code)
+            return self._run_view(run, steps)
+        run, steps = await self._load(project, run_id)
         if run.state in TERMINAL_RUN_STATES:
             # Cancelled or fenced while the step was in flight: keep its settlement visible
             # in the result without admitting anything further.
@@ -1692,18 +1735,24 @@ class SkillService:
             for need in step.spec.needs
         )
 
+    def _abandoned(self, run: SkillRun, step: SkillRunStep) -> bool:
+        """A dispatch this process does not own and whose deadline is well past."""
+        return (
+            step.status == "dispatching"
+            and (run.id, step.ordinal) not in self._inflight
+            and self._clock.epoch() >= (step.dispatch_deadline or 0) + _DISPATCH_GRACE_SECONDS
+        )
+
     async def _recover(
         self, run: SkillRun, steps: list[SkillRunStep]
     ) -> tuple[SkillRun, list[SkillRunStep]]:
         """Settle a dispatch whose owner is gone. Its outcome is unknown, so the step is not
         executed again; it settles ``unavailable`` and missing evidence propagates."""
         result: list[SkillRunStep] = []
+        recovered = False
         for step in steps:
             if step.status == "dispatching":
-                async with self._guard:
-                    owned = (run.id, step.ordinal) in self._inflight
-                deadline = step.dispatch_deadline or 0
-                if owned or self._clock.epoch() < deadline + _DISPATCH_GRACE_SECONDS:
+                if not self._abandoned(run, step):
                     raise skill_error("duplicate_intent", "SKILL_STEP_IN_FLIGHT")
                 run, step = await self._transition(
                     run,
@@ -1714,6 +1763,7 @@ class SkillService:
                         "outcome": "unavailable",
                         "code": "SKILL_STEP_OUTCOME_UNKNOWN",
                         "dispatch_deadline": None,
+                        "waiting": None,
                     },
                     lambda current: {
                         "pending_native_request_id": None,
@@ -1730,7 +1780,10 @@ class SkillService:
                         {"ordinal": step.ordinal},
                     ),
                 )
+                recovered = True
             result.append(step)
+        if recovered and run.state in TERMINAL_RUN_STATES:
+            run = await self._finalize(None, run, result, forced=run.state, code=run.code)
         return run, result
 
     async def _fence(
@@ -1738,16 +1791,48 @@ class SkillService:
     ) -> tuple[SkillRun, list[SkillRunStep]]:
         """Stop new admissions. Settled steps keep their records; any in-flight dispatch is
         left to settle through its own compare-and-set."""
-        result: list[SkillRunStep] = []
-        for step in steps:
-            if step.status in {"pending", "waiting_approval"}:
-                run, step = await self._transition(
-                    run, step, (step.status,), {"status": "blocked", "code": code}
+        return await self._close(actor, run, steps, "blocked", "blocked", code, code)
+
+    async def _close(
+        self,
+        actor: Actor,
+        run: SkillRun,
+        steps: list[SkillRunStep],
+        state: RunState,
+        status: StepStatus,
+        step_code: str,
+        run_code: str | None,
+    ) -> tuple[SkillRun, list[SkillRunStep]]:
+        """Close every open step and the run in one transaction. A step settled or admitted
+        meanwhile is read again and kept, so the run is never closed by halves."""
+        for _attempt in range(_CLOSE_ATTEMPTS):
+            now = self._clock.now()
+            closing = {
+                step.ordinal: step.model_copy(
+                    update={
+                        "status": status,
+                        "code": step_code,
+                        "generation": step.generation + 1,
+                        "updated_at": now,
+                    }
                 )
-            result.append(step)
-        if not any(step.status == "dispatching" for step in result):
-            run = await self._finalize(actor, run, result, forced="blocked", code=code)
-        return run, result
+                for step in steps
+                if step.status in _OPEN_STEPS
+            }
+            closed = [closing.get(step.ordinal, step) for step in steps]
+            finished, audit = await self._finished(actor, run, closed, state, run_code)
+            try:
+                await self._db(
+                    self._store.close_run, finished, run.revision, list(closing.values()), audit
+                )
+                return finished, closed
+            except ExternalError as error:
+                if error.kind != "revision_conflict":
+                    raise
+            run, steps = await self._load(run.project, run.id)
+            if run.state in TERMINAL_RUN_STATES:
+                raise skill_error("revision_conflict", "SKILL_RUN_TERMINAL")
+        raise skill_error("revision_conflict", "SKILL_RUN_REVISION_CHANGED")
 
     async def _propagate(
         self, run: SkillRun, steps: list[SkillRunStep]
@@ -1842,8 +1927,15 @@ class SkillService:
         inputs: Json,
         seconds: float,
     ) -> tuple[SkillRun, SkillRunStep, UUID]:
-        """Persist the pending native request ID before any dispatch."""
+        """Persist the pending native request ID before any dispatch. The same transaction
+        requires the run to be open and every pinned version to be approved still."""
         request = uuid4()
+
+        def admitted(current: SkillRun) -> dict[str, object]:
+            if current.state in TERMINAL_RUN_STATES:
+                raise skill_error("revision_conflict", "SKILL_RUN_TERMINAL")
+            return {"state": "running", "pending_native_request_id": request}
+
         run, step = await self._transition(
             run,
             step,
@@ -1854,7 +1946,7 @@ class SkillService:
                 "inputs": inputs,
                 "dispatch_deadline": self._clock.epoch() + seconds,
             },
-            lambda current: {"state": "running", "pending_native_request_id": request},
+            admitted,
             self._event(
                 run.project,
                 None,
@@ -1865,8 +1957,50 @@ class SkillService:
                 "SKILL_STEP_ADMITTED",
                 {"ordinal": step.ordinal, "operation": step.spec.operation},
             ),
+            tuple(sorted({run.version, *run.pinned_versions})),
         )
         return run, step, request
+
+    async def _perform(
+        self,
+        run: SkillRun,
+        step: SkillRunStep,
+        request: UUID,
+        work: Callable[[], Awaitable[_Observation]],
+        deadline_code: str = "SKILL_STEP_DEADLINE",
+    ) -> tuple[SkillRun, SkillRunStep]:
+        """Run the work of an admitted step once and settle whatever happens to it. Only a
+        dead process or an unreachable database leaves the step to be recovered later."""
+        key = (run.id, step.ordinal)
+        self._inflight.add(key)
+        started = time.monotonic()
+
+        async def settle(done: _Observation) -> tuple[SkillRun, SkillRunStep]:
+            return await self._settle(
+                run,
+                step,
+                {"attempt_ref": str(request), "waiting": None} | done.updates,
+                evidence=done.evidence,
+                loaded=done.loaded,
+                provider=done.provider,
+                elapsed=time.monotonic() - started,
+            )
+
+        try:
+            try:
+                done = await work()
+            except TimeoutError:
+                done = _unavailable(deadline_code)
+            except ExternalError as error:
+                done = _unavailable(error.code)
+            except asyncio.CancelledError:
+                await asyncio.shield(settle(_unavailable("SKILL_STEP_INTERRUPTED")))
+                raise
+            except Exception:
+                done = _unavailable("SKILL_STEP_FAULT")
+            return await settle(done)
+        finally:
+            self._inflight.discard(key)
 
     async def _settle(
         self,
@@ -1938,39 +2072,24 @@ class SkillService:
         run, step, request = await self._dispatching(
             run, step, ("pending",), payload | {SNAPSHOT_ARGUMENT: str(scope)}, seconds
         )
-        key = (run.id, step.ordinal)
-        async with self._guard:
-            self._inflight.add(key)
-        started = time.monotonic()
-        try:
-            try:
-                result = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        self._native.invoke,
-                        run.project,
-                        scope,
-                        others,
-                        definition.tool,
-                        payload,
-                        run=run.id,
-                        fence=step.generation,
-                        checkpoint=step.ordinal,
-                        seconds=seconds,
-                    ),
-                    timeout=seconds + 5,
-                )
-            except TimeoutError:
-                return await self._settle(
-                    run,
-                    step,
-                    {
-                        "status": "unavailable",
-                        "outcome": "unavailable",
-                        "code": "SKILL_STEP_DEADLINE",
-                        "attempt_ref": str(request),
-                    },
-                    elapsed=time.monotonic() - started,
-                )
+        tool = definition.tool
+
+        async def work() -> _Observation:
+            result = await asyncio.wait_for(
+                asyncio.to_thread(
+                    self._native.invoke,
+                    run.project,
+                    scope,
+                    others,
+                    tool,
+                    payload,
+                    run=run.id,
+                    fence=step.generation,
+                    checkpoint=step.ordinal,
+                    seconds=seconds,
+                ),
+                timeout=seconds + 5,
+            )
             receipt = result.receipt
             outcome: NativeOutcome = "unavailable"
             code = receipt.code
@@ -1982,12 +2101,10 @@ class SkillService:
                 if missing:
                     code = "SKILL_EXPECTED_OUTPUT_MISSING"
                 elif run.usage.evidence_bytes + size > run.budget.max_evidence_bytes:
-                    code, size = "SKILL_EVIDENCE_BUDGET_EXHAUSTED", 0
+                    code = "SKILL_EVIDENCE_BUDGET_EXHAUSTED"
                 else:
                     outcome, output = "satisfied", result.data
-            return await self._settle(
-                run,
-                step,
+            return _Observation(
                 {
                     "status": outcome,
                     "outcome": outcome,
@@ -2001,11 +2118,9 @@ class SkillService:
                     "gaps": tuple(receipt.gaps),
                 },
                 evidence=size if output is not None else 0,
-                elapsed=time.monotonic() - started,
             )
-        finally:
-            async with self._guard:
-                self._inflight.discard(key)
+
+        return await self._perform(run, step, request, work)
 
     async def _reference_step(
         self, run: SkillRun, step: SkillRunStep, arguments: Json
@@ -2040,41 +2155,33 @@ class SkillService:
                 run, step, ("pending",), "SKILL_LOADED_TEXT_EXCEEDED"
             )
         run, step, request = await self._dispatching(run, step, ("pending",), {"path": path}, 10)
-        data = await self._db(
-            self._quarantine.read, run.project, version.artifact.key, path, remaining
-        )
-        if bytes_digest(data) != entry.digest:
-            return await self._settle(
-                run,
-                step,
-                {
-                    "status": "unavailable",
-                    "outcome": "unavailable",
-                    "code": "SKILL_ARTIFACT_INTEGRITY_FAILED",
-                    "attempt_ref": str(request),
-                },
-            )
         reference = f"{version.id}:{entry.digest[:16]}"
-        return await self._settle(
-            run,
-            step,
-            {
-                "status": "satisfied",
-                "outcome": "satisfied",
-                "attempt_ref": str(request),
-                "result_ref": reference,
-                "output_digest": entry.digest,
-                "output": {
-                    "path": path,
-                    "digest": entry.digest,
-                    "bytes": len(data),
-                    "text": data.decode("utf-8"),
-                    "untrusted_package_text": True,
+
+        async def work() -> _Observation:
+            data = await self._db(
+                self._quarantine.read, run.project, version.artifact.key, path, remaining
+            )
+            if bytes_digest(data) != entry.digest:
+                return _unavailable("SKILL_ARTIFACT_INTEGRITY_FAILED")
+            return _Observation(
+                {
+                    "status": "satisfied",
+                    "outcome": "satisfied",
+                    "result_ref": reference,
+                    "output_digest": entry.digest,
+                    "output": {
+                        "path": path,
+                        "digest": entry.digest,
+                        "bytes": len(data),
+                        "text": data.decode("utf-8"),
+                        "untrusted_package_text": True,
+                    },
+                    "loaded_ref_ids": (reference,),
                 },
-                "loaded_ref_ids": (reference,),
-            },
-            loaded=len(data),
-        )
+                loaded=len(data),
+            )
+
+        return await self._perform(run, step, request, work)
 
     async def _link_step(
         self,
@@ -2151,64 +2258,33 @@ class SkillService:
             {key: str(value) for key, value in record.items()},
             _STEP_SECONDS,
         )
-        key = (run.id, step.ordinal)
-        async with self._guard:
-            self._inflight.add(key)
-        try:
-            try:
-                inspection = await asyncio.wait_for(
-                    self._links.inspect(run.project, kind, record), timeout=_STEP_SECONDS
-                )
-            except (ExternalError, TimeoutError) as error:
-                code = error.code if isinstance(error, ExternalError) else "SKILL_LINK_DEADLINE"
-                return await self._settle(
-                    run,
-                    step,
-                    {
-                        "status": "unavailable",
-                        "outcome": "unavailable",
-                        "code": _code(code),
-                        "attempt_ref": str(request),
-                        "waiting": None,
-                    },
-                )
+
+        async def work() -> _Observation:
+            inspection = await asyncio.wait_for(
+                self._links.inspect(run.project, kind, record), timeout=_STEP_SECONDS
+            )
             output: Json = dict(inspection.observed) | {
                 "reference": inspection.reference,
                 "remote_observation": inspection.remote_observation,
             }
             size = len(canonical(output))
             if run.usage.evidence_bytes + size > run.budget.max_evidence_bytes:
-                return await self._settle(
-                    run,
-                    step,
-                    {
-                        "status": "unavailable",
-                        "outcome": "unavailable",
-                        "code": "SKILL_EVIDENCE_BUDGET_EXHAUSTED",
-                        "attempt_ref": str(request),
-                        "waiting": None,
-                    },
-                )
-            return await self._settle(
-                run,
-                step,
+                return _unavailable("SKILL_EVIDENCE_BUDGET_EXHAUSTED")
+            return _Observation(
                 {
                     "status": inspection.outcome,
                     "outcome": inspection.outcome,
                     "code": _code(inspection.code),
-                    "attempt_ref": str(request),
                     "result_ref": inspection.reference,
                     "output_digest": skill_digest(output, domain="skill-output.v1"),
                     "output": output,
-                    "waiting": None,
                     "link": {"kind": kind, **{name: str(value) for name, value in record.items()}},
                 },
                 evidence=size,
                 provider=1 if definition.remote_observation else 0,
             )
-        finally:
-            async with self._guard:
-                self._inflight.discard(key)
+
+        return await self._perform(run, step, request, work, "SKILL_LINK_DEADLINE")
 
     # ------------------------------------------------------------------ finalize and cancel
 
@@ -2221,6 +2297,17 @@ class SkillService:
         forced: RunState | None = None,
         code: str | None = None,
     ) -> SkillRun:
+        finished, audit = await self._finished(actor, run, steps, forced, code)
+        return await self._db(self._store.update_run, finished, run.revision, audit)
+
+    async def _finished(
+        self,
+        actor: Actor | None,
+        run: SkillRun,
+        steps: Sequence[SkillRunStep],
+        forced: RunState | None,
+        code: str | None,
+    ) -> tuple[SkillRun, SkillAuditEvent]:
         result = await self._result(run, steps, forced)
         audit = self._event(
             run.project,
@@ -2232,22 +2319,18 @@ class SkillService:
             "SKILL_RUN_" + result.completion.upper(),
             {"verification": result.verification, "digest": result.digest},
         )
-        return await self._db(
-            self._store.update_run,
-            run.model_copy(
-                update={
-                    "state": result.completion,
-                    "verification_outcome": result.verification,
-                    "result": result,
-                    "code": code,
-                    "pending_native_request_id": None,
-                    "revision": run.revision + 1,
-                    "updated_at": self._clock.now(),
-                }
-            ),
-            run.revision,
-            audit,
+        finished = run.model_copy(
+            update={
+                "state": result.completion,
+                "verification_outcome": result.verification,
+                "result": result,
+                "code": code,
+                "pending_native_request_id": None,
+                "revision": run.revision + 1,
+                "updated_at": self._clock.now(),
+            }
         )
+        return finished, audit
 
     async def _result(
         self, run: SkillRun, steps: Sequence[SkillRunStep], forced: RunState | None
@@ -2369,23 +2452,14 @@ class SkillService:
         self._enabled()
 
         async def compute() -> Json:
-            run = await self._db(self._store.run, project, run_id)
+            run, steps = await self._load(project, run_id)
             if run.revision != expected_revision:
                 raise skill_error("revision_conflict", "SKILL_RUN_REVISION_CHANGED")
             if run.state in TERMINAL_RUN_STATES:
                 raise skill_error("revision_conflict", "SKILL_RUN_TERMINAL")
-            steps = await self._db(self._store.steps, project, run_id)
-            updated: list[SkillRunStep] = []
-            for step in steps:
-                if step.status in {"pending", "waiting_approval"}:
-                    run, step = await self._transition(
-                        run,
-                        step,
-                        (step.status,),
-                        {"status": "cancelled", "code": "SKILL_RUN_CANCELLED"},
-                    )
-                updated.append(step)
-            run = await self._finalize(actor, run, updated, forced="cancelled")
+            run, updated = await self._close(
+                actor, run, steps, "cancelled", "cancelled", "SKILL_RUN_CANCELLED", None
+            )
             return self._run_view(run, updated) | {
                 "in_flight": [step.ordinal for step in updated if step.status == "dispatching"]
             }

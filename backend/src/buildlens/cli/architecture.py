@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import tempfile
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -18,10 +16,9 @@ import typer
 from buildlens.application.architecture import ArchitectureService, Assertion
 from buildlens.application.architecture_queries import ArchitectureQueries
 from buildlens.application.architecture_rules import ArchitectureRulesService
-from buildlens.core.config import get_settings
+from buildlens.cli.local import local_runtime
 from buildlens.domain.architecture import CLASS_SETS, DEFAULT_CLASS_SET, MODULE_EDGE_KINDS
 from buildlens.infrastructure.runtime import (
-    LocalRuntime,
     architecture_rules_service,
     architecture_service,
 )
@@ -35,22 +32,13 @@ def _emit(value: Any) -> None:
     typer.echo(json.dumps(value, indent=2, sort_keys=True, default=str))
 
 
-@contextmanager
-def _runtime() -> Iterator[LocalRuntime]:
-    runtime = LocalRuntime(get_settings())
-    try:
-        yield runtime
-    finally:
-        asyncio.run(runtime.close())
-
-
 def _service(call: Callable[[ArchitectureService], Any]) -> None:
-    with _runtime() as runtime:
+    with local_runtime() as runtime:
         _emit(call(architecture_service(runtime)))
 
 
 def _queries(call: Callable[[ArchitectureQueries], Any]) -> None:
-    with _runtime() as runtime:
+    with local_runtime() as runtime:
         _emit(call(ArchitectureQueries(architecture_service(runtime))))
 
 
@@ -196,7 +184,7 @@ def export(
     """Write the verified module graph (resolved internal edges) as JSON or Graphviz DOT."""
     if class_set not in CLASS_SETS:
         raise typer.BadParameter(f"Unknown class set {class_set!r}.")
-    with _runtime() as runtime:
+    with local_runtime() as runtime:
         service = architecture_service(runtime)
         value, reasons, loaded = service.graph(project, snapshot, run)
         edges = sorted(
@@ -258,7 +246,7 @@ app.add_typer(rules_app, name="rules")
 
 
 def _rules(call: Callable[[ArchitectureRulesService], Any]) -> None:
-    with _runtime() as runtime:
+    with local_runtime() as runtime:
         _emit(call(architecture_rules_service(runtime)))
 
 
@@ -328,7 +316,7 @@ def eval_module_units(
     """Export the verified run's per-unit module-edge output (write-once)."""
     from buildlens.infrastructure.runtime import architecture_evaluation_service
 
-    with _runtime() as runtime:
+    with local_runtime() as runtime:
         value = architecture_evaluation_service(runtime).module_units(
             project, snapshot, run, corpus_tree_sha256
         )
@@ -375,7 +363,7 @@ def eval_api_packet(
     )
     from buildlens.infrastructure.runtime import architecture_evaluation_service
 
-    with _runtime() as runtime:
+    with local_runtime() as runtime:
         packet, answers = architecture_evaluation_service(runtime).api_packet(
             project, snapshot, run, _read_json(preregistration), corpus_tree_sha256
         )

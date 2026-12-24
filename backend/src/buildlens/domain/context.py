@@ -8,13 +8,16 @@ from uuid import UUID
 
 from buildlens.domain.embeddings import EmbeddingRun
 from buildlens.domain.processing import Chunk, ChunkSpan, ProcessingRun
-from buildlens.domain.retrieval import RetrievalHit, RetrievalMode
+from buildlens.domain.retrieval import RetrievalHit, RetrievalMode, RetrievalPolicy
 
 RankingPolicy: TypeAlias = Literal["local_cross_encoder", "retrieval_order"]
-RerankerState: TypeAlias = Literal["completed", "not_requested", "not_needed"]
+RerankerState: TypeAlias = Literal[
+    "completed", "not_requested", "not_needed", "skipped_query_limit"
+]
 DecisionDisposition: TypeAlias = Literal["included", "excluded", "observed"]
 
-CONTEXT_POLICY_VERSION = "stage9.context.v1"
+CONTEXT_POLICY_VERSION = "stage9.context.v2"
+RERANK_INPUT_FORMAT = "query-path-symbol-passage.v2"
 CONTEXT_CANDIDATE_DEPTH = 100
 RERANK_CANDIDATE_DEPTH = 32
 SEED_COUNT = 8
@@ -80,9 +83,47 @@ class RerankResult:
 
 
 @dataclass(frozen=True, slots=True)
+class RerankPassage:
+    """What the reranker reads for one chunk: its place in the project, then its source."""
+
+    id: UUID
+    content: str
+
+
+def rerank_passage(chunk: Chunk, qualified_name: str | None) -> RerankPassage:
+    """Build the ``query-path-symbol-passage.v2`` input. Only the first window has the header."""
+    names = (chunk.locator, qualified_name, " > ".join(chunk.heading_path), chunk.json_path)
+    return RerankPassage(chunk.id, "\n".join((*filter(None, names), chunk.content)))
+
+
+def evidence_projection(
+    evidence_id: str, chunk: Chunk, qualified_name: str | None
+) -> dict[str, object]:
+    """Describe one evidence item to a model: citation id, place, name and exact source.
+
+    Record identifiers, hashes and offsets stay in the server-side record; a model cannot use
+    them, and they took a third or more of the evidence allowance.
+    """
+    value: dict[str, object] = {
+        "content": chunk.content,
+        "evidence_id": evidence_id,
+        "kind": chunk.kind,
+        "lines": f"{chunk.span.start_line}-{chunk.span.end_line}",
+        "locator": chunk.locator,
+    }
+    if qualified_name:
+        value["symbol"] = qualified_name
+    if chunk.heading_path:
+        value["heading_path"] = list(chunk.heading_path)
+    if chunk.json_path:
+        value["json_path"] = chunk.json_path
+    return value
+
+
+@dataclass(frozen=True, slots=True)
 class ContextMeasurement:
     unit: Literal["utf8_bytes"] = "utf8_bytes"
-    policy: str = "canonical-json-evidence.v1"
+    policy: str = "canonical-json-evidence.v2"
     exact: bool = True
     tokenizer_id: str | None = None
     tokenizer_revision: str | None = None
@@ -125,6 +166,7 @@ class ContextEvidenceItem:
     rerank_window_count: int | None
     rerank_winning_window: int | None
     context_cost: int
+    qualified_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +179,7 @@ class ContextRetrievalSummary:
     exact_count: int
     lexical_count: int
     semantic_count: int
+    policy: RetrievalPolicy
 
 
 @dataclass(frozen=True, slots=True)

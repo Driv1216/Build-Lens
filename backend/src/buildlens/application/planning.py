@@ -28,7 +28,19 @@ from buildlens.application.plan_acquisition import Acquisition
 from buildlens.application.plan_state import Candidate, Pending, Plans, PlanState
 from buildlens.application.planning_reasoning import assess, change_digest, derive
 from buildlens.application.processing import ProcessingService
+from buildlens.application.routing import (
+    Routes,
+    approval_digest,
+    disclosure_class,
+    need,
+    require_admission,
+    result_codes,
+    route_of,
+    routed_generator,
+    sendable,
+)
 from buildlens.application.tool_intelligence import IntelligenceTools
+from buildlens.application.tool_policy import POLICY_VERSION, Disclosure
 from buildlens.application.tool_sources import Inventory, SourceTools, safe_locator
 from buildlens.application.tools import ConfirmedImpact, Scope, ToolError, Work, screen_output
 from buildlens.application.tracing import traced
@@ -76,7 +88,9 @@ class Planning:
         slots: BoundedSemaphore,
         active: dict[UUID, Event],
         active_lock: Lock,
+        routes: Routes | None = None,
     ) -> None:
+        self.routes = routes
         self.store, self.inventory, self.authority = store, inventory, authority
         self.acquisition, self.intelligence, self.processing = acquisition, intelligence, processing
         self.sources = sources
@@ -694,7 +708,7 @@ class Planning:
         )
         generator = None
         try:
-            generator = self.generator()
+            generator = await asyncio.to_thread(self._planner, state)
             if state.provider_calls >= 2:
                 raise ToolError("PLAN_PROVIDER_CALL_LIMIT")
             if state.provider_calls == 1 and not state.supplemental_done:
@@ -704,21 +718,32 @@ class Planning:
             outbound = await self._thread(
                 self._outbound, state, generator, ids, nonce, work, work=work
             )
+            require_admission(generator, outbound)
+            route = route_of(generator)
             state.pending = Pending(
                 nonce=nonce,
-                digest=outbound.digest,
+                digest=approval_digest(outbound.digest, route),
+                route=route,
                 configuration_digest=digest(generator.config.as_dict()),
                 evidence_ids=ids,
                 expires_at=min(state.expires_at, time() + self.limits.ttl),
             )
             state.status = "awaiting_outbound"
             return {
-                "digest": outbound.digest,
+                "digest": state.pending.digest,
                 "provider": outbound.provider,
                 "model": outbound.model,
                 "destination": generator.config.base_url or outbound.provider,
                 "canonical": outbound.data.decode(),
                 "expires_at": state.pending.expires_at,
+                **(
+                    {
+                        "request_digest": outbound.digest,
+                        "route": route.model_dump(mode="json") | {"label": route.label},
+                    }
+                    if route
+                    else {}
+                ),
             }
         finally:
             try:
@@ -726,6 +751,43 @@ class Planning:
                     await generator.close()
             finally:
                 await asyncio.to_thread(self._finish, state, began)
+
+    @staticmethod
+    def _disclosures(state: PlanState) -> list[Disclosure]:
+        """What the prompt is built from. A result without provenance is unknown."""
+        values = [Disclosure.model_validate(item) for item in state.import_disclosures]
+        for receipt in sorted({str(item["receipt"]) for item in state.recipes}):
+            found = state.disclosures.get(receipt)
+            values.append(
+                Disclosure.model_validate(found)
+                if found is not None
+                else Disclosure(content_digest="0" * 64)
+            )
+        return values
+
+    def _planner(self, state: PlanState, pending: Pending | None = None) -> StructuredGenerator:
+        """Choose a model for a preview, or rebuild exactly the approved one."""
+        factory = cast(Callable[[], StructuredGenerator], self.generator)
+        if pending is not None:
+            return routed_generator(
+                self.routes, factory, state.project, route=pending.route, inline_schema=False
+            )
+        schema = _provider_schema()
+        fixed = len(_INSTRUCTIONS.encode()) + len(canonical_json(schema))
+        return routed_generator(
+            self.routes,
+            factory,
+            state.project,
+            need=need(
+                "planning",
+                _INSTRUCTIONS,
+                max(0, self.limits.input_tokens - fixed),
+                schema,
+                self.limits.output_tokens,
+                disclosure=disclosure_class(self._disclosures(state)),
+                inline_schema=False,
+            ),
+        )
 
     def _outbound(
         self,
@@ -735,13 +797,16 @@ class Planning:
         nonce: UUID,
         work: Work,
     ) -> CanonicalOutbound:
-        from buildlens.application.tool_policy import Disclosure
+        route = route_of(generator)
 
-        if any(not Disclosure.model_validate(item).external() for item in state.import_disclosures):
+        def allowed(value: object) -> bool:
+            disclosure = Disclosure.model_validate(value)
+            return sendable(disclosure, route.locality) if route else disclosure.external()
+
+        if any(not allowed(item) for item in state.import_disclosures):
             raise ToolError("PLAN_IMPORT_DISCLOSURE_DENIED", "denied")
         if any(
-            str(receipt) not in state.disclosures
-            or not Disclosure.model_validate(state.disclosures[str(receipt)]).external()
+            str(receipt) not in state.disclosures or not allowed(state.disclosures[str(receipt)])
             for receipt in {str(item["receipt"]) for item in state.recipes}
         ):
             raise ToolError("PLAN_DISCLOSURE_PROVENANCE_REQUIRED", "denied")
@@ -771,8 +836,6 @@ class Planning:
         obligations, _, checks, _ = derive(
             state.intent, state.draft, state.evidence, state.analysis
         )
-        from buildlens.application.tool_policy import POLICY_VERSION
-
         content: dict[str, Any] = {
             "native_policy_version": POLICY_VERSION,
             "intent": state.intent.model_dump(mode="json"),
@@ -902,8 +965,8 @@ class Planning:
         )
         generator = None
         try:
-            generator = self.generator()
             pending = cast(Pending, state.pending)
+            generator = await asyncio.to_thread(self._planner, state, pending)
             outbound = await self._thread(
                 self._outbound,
                 state,
@@ -914,7 +977,7 @@ class Planning:
                 work=work,
             )
             if (
-                outbound.digest != confirmation
+                approval_digest(outbound.digest, pending.route) != confirmation
                 or digest(generator.config.as_dict()) != pending.configuration_digest
             ):
                 raise ToolError("OUTBOUND_PREVIEW_CHANGED", "conflict")
@@ -935,6 +998,11 @@ class Planning:
                         "provider": outbound.provider,
                         "model": outbound.model,
                         "status": "admitted",
+                        **(
+                            {"route": pending.route.model_dump(mode="json")}
+                            if pending.route
+                            else {}
+                        ),
                     }
                 )
                 return current
@@ -970,6 +1038,7 @@ class Planning:
                     await self._thread(self._accept_draft, state, draft, work, work=work)
                 else:
                     state.gaps.append(f"PROVIDER_{response.state.upper()}")
+                    state.gaps.extend(result_codes(response))
             except ProviderCallError as error:
                 state.gaps.append(f"PROVIDER_{error.code.upper()}")
                 state.provider_activity[-1]["status"] = error.code

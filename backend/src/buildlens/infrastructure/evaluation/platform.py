@@ -7,7 +7,8 @@ from time import monotonic_ns
 from typing import Any
 from uuid import UUID, uuid4, uuid5
 
-from sqlalchemy import select
+from sqlalchemy import exists, func, or_, select, text
+from sqlalchemy.dialects.postgresql import insert
 
 from buildlens.application.evaluation_metrics import score_result
 from buildlens.application.experiments import (
@@ -15,13 +16,16 @@ from buildlens.application.experiments import (
     calibration,
     evaluate,
     matrix,
+    model_recorded,
     project_trace,
     report,
+    resolution,
 )
+from buildlens.application.paired_inference import LEGACY_BOOTSTRAP
 from buildlens.application.tools import ToolError, screen_output
 from buildlens.application.tracing import Episode, span
 from buildlens.domain.context import ContextResult
-from buildlens.domain.experiments import G_FAMILIES, Assessment, Register, Revision
+from buildlens.domain.experiments import G_FAMILIES, Assessment, Case, Register, Revision
 from buildlens.domain.retrieval import RetrievalResult
 from buildlens.domain.source import digest
 from buildlens.infrastructure.evaluation import milestone_g
@@ -32,8 +36,119 @@ from buildlens.infrastructure.persistence.models import ProjectVersionRecord
 from buildlens.infrastructure.persistence.observatory import Data, Records
 from buildlens.infrastructure.runtime import context_service, retrieval_service
 
+MEMBER_KINDS = {"input": {}, "query": {"kind": "query"}, "cluster": {"kind": "cluster"}}
+
+
+def case_identities(case: Case) -> dict[str, str]:
+    """Digests that must not cross into or out of a calibration or holdout split.
+
+    ``input`` identities name exact inputs. ``query`` ignores the snapshot, so asking the same
+    question of a later snapshot is still the same question. ``cluster`` treats the operator's
+    cluster label as project-wide: cases that share one are declared dependent."""
+    query = " ".join((case.query or "").casefold().split())
+    inputs = (
+        {milestone_g.identity(case.binding)}
+        if case.binding
+        else {digest(["trace", str(k)]) for k in case.traces.values()}
+        if case.traces
+        else {digest(["query", str(case.snapshot), query])}
+    )
+    found = dict.fromkeys(inputs, "input")
+    if query:
+        found[digest(["query-text", query])] = "query"
+    found[digest(["cluster", case.cluster])] = "cluster"
+    return found
+
 
 class Platform(Records):
+    def _index(self, dataset: UUID, split: str, identities: dict[str, str]) -> None:
+        self.s.execute(
+            insert(db.MEMBERS)
+            .values(
+                [
+                    dict(
+                        project_id=self.project,
+                        id=uuid5(dataset, identity),
+                        dataset=dataset,
+                        payload=MEMBER_KINDS[kind],
+                        fingerprint=digest(MEMBER_KINDS[kind]),
+                        identity_digest=identity,
+                        split=split,
+                    )
+                    for identity, kind in sorted(identities.items())
+                ]
+            )
+            .on_conflict_do_nothing()
+        )
+
+    def _index_earlier(self) -> None:
+        """Add query and cluster identities for revisions frozen before they were indexed."""
+        m, d = db.MEMBERS.c, db.DATASETS.c
+        indexed = exists().where(
+            m.project_id == d.project_id, m.dataset == d.id, m.payload["kind"].astext == "cluster"
+        )
+        for row in self.s.execute(self.query(db.DATASETS).where(~indexed)).all():
+            if digest(row.payload) != row.fingerprint:
+                raise ToolError("RECORD_INTEGRITY", "integrity_failed")
+            earlier = Revision.model_validate(row.payload)
+            self._index(
+                row.id,
+                earlier.split,
+                {k: v for case in earlier.cases for k, v in case_identities(case).items()},
+            )
+
+    def _overlap(self, dataset: UUID) -> int:
+        """Identities of this dataset that also occur in a dataset of another split."""
+        own, other = db.MEMBERS.alias(), db.MEMBERS.alias()
+        return (
+            self.s.scalar(
+                select(func.count(func.distinct(own.c.identity_digest))).where(
+                    own.c.project_id == self.project,
+                    own.c.dataset == dataset,
+                    exists().where(
+                        other.c.project_id == self.project,
+                        other.c.identity_digest == own.c.identity_digest,
+                        other.c.split != own.c.split,
+                    ),
+                )
+            )
+            or 0
+        )
+
+    def _prior_registrations(self, dataset: UUID, before: Any = None) -> int:
+        """Experiments that used, or can still use, any holdout case or cluster of ``dataset``.
+        A registration cancelled before its first trial never looked at the holdout."""
+        own, other = db.MEMBERS.alias(), db.MEMBERS.alias()
+        x = db.EXPERIMENTS.c
+        shared = (
+            select(other.c.dataset)
+            .join(own, own.c.identity_digest == other.c.identity_digest)
+            .where(
+                own.c.project_id == self.project,
+                own.c.dataset == dataset,
+                other.c.project_id == self.project,
+                other.c.split == "holdout",
+            )
+        )
+        query = (
+            select(func.count())
+            .select_from(db.EXPERIMENTS)
+            .where(
+                x.project_id == self.project,
+                or_(x.dataset == dataset, x.dataset.in_(shared)),
+                or_(x.state != "cancelled", x.payload["cursor"].as_integer() > 0),
+            )
+        )
+        if before is not None:
+            query = query.where(x.created_at < before)
+        return self.s.scalar(query) or 0
+
+    def _serialize(self) -> None:
+        self.s.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"),
+            {"key": int.from_bytes(self.project.bytes[8:], "big", signed=True)},
+        )
+
     def revision(self, revision: Revision, *, fixtures: str | None = None) -> UUID:
         data = revision.model_dump(mode="json")
         if revision.family in G_FAMILIES:
@@ -45,37 +160,30 @@ class Platform(Records):
             if previous.family != revision.family:
                 raise ToolError("FAMILY_CHANGED", "invalid")
         screen_output(data)
-        identities: set[str] = set()
+        identities: dict[str, str] = {}
+        clusters: dict[str, str] = {}
         for case in revision.cases:
-            ids = (
-                {milestone_g.identity(case.binding)}
-                if case.binding
-                else {digest(["trace", str(k)]) for k in case.traces.values()}
-                if case.traces
-                else {
-                    digest(
-                        [
-                            "query",
-                            str(case.snapshot),
-                            " ".join((case.query or "").casefold().split()),
-                        ]
-                    )
-                }
-            )
-            if identities & ids and revision.split == "holdout":
-                raise ToolError("DUPLICATE_HOLDOUT_INPUT", "invalid")
+            ids = case_identities(case)
+            if revision.split == "holdout":
+                if any(kind == "input" and k in identities for k, kind in ids.items()):
+                    raise ToolError("DUPLICATE_HOLDOUT_INPUT", "invalid")
+                if any(
+                    clusters.setdefault(k, case.cluster) != case.cluster
+                    for k, kind in ids.items()
+                    if kind == "query"
+                ):
+                    raise ToolError("HOLDOUT_CLUSTER_SPLIT", "invalid")
             identities.update(ids)
         # Serialize concurrent registrations while testing isolation across dataset names.
-        from sqlalchemy import text
-
-        self.s.execute(
-            text("SELECT pg_advisory_xact_lock(:key)"),
-            {"key": int.from_bytes(self.project.bytes[8:], "big", signed=True)},
-        )
+        self._serialize()
+        if self.s.scalar(select(db.DATASETS.c.id).filter_by(project_id=self.project, id=key)):
+            self.get(db.DATASETS, key)
+            return key
+        self._index_earlier()
         from buildlens.infrastructure.evaluation.media import groups, persist
 
         media_ids = groups(self.s, self.project, revision)
-        identities.update(media_ids)
+        identities.update(dict.fromkeys(media_ids, "input"))
         existing_splits = set(
             self.s.scalars(
                 select(db.MEMBERS.c.split).where(
@@ -113,26 +221,7 @@ class Platform(Records):
                 project_trace(self.get(db.TRACES, trace).payload, revision.family)
         self.put(db.DATASETS, data, key, family=revision.family)
         persist(self.s, self.project, key, revision.split, media_ids)
-        from sqlalchemy.dialects.postgresql import insert
-
-        self.s.execute(
-            insert(db.MEMBERS)
-            .values(
-                [
-                    dict(
-                        project_id=self.project,
-                        id=uuid5(key, identity),
-                        dataset=key,
-                        payload={},
-                        fingerprint=digest({}),
-                        identity_digest=identity,
-                        split=revision.split,
-                    )
-                    for identity in sorted(identities)
-                ]
-            )
-            .on_conflict_do_nothing()
-        )
+        self._index(key, revision.split, identities)
         return key
 
     def authority(self, revision: Revision, fixtures: str | None = None) -> Data:
@@ -197,6 +286,8 @@ class Platform(Records):
         ):
             raise ToolError("MEDIA_EVALUATION_POLICY_REQUIRED", "invalid")
         cells = matrix(revision, plan)
+        if any(value is None for value in self._models(revision, plan).values()):
+            raise ToolError("GENERATION_MODEL_UNRECORDED", "conflict")
         key = uuid5(self.project, "registration/" + str(plan.request))
         authority = self.authority(revision, fixtures)
         native = revision.family in G_FAMILIES
@@ -222,13 +313,19 @@ class Platform(Records):
             matrix_digest=digest(cells),
             expected=len(cells),
         )
+        self._serialize()
         existing = self.s.scalar(
             select(db.EXPERIMENTS.c.id).filter_by(project_id=self.project, id=key)
         )
         if existing:
-            if self.get(db.EXPERIMENTS, key).payload["contract"] != contract:
+            recorded = self.get(db.EXPERIMENTS, key).payload["contract"]
+            if {k: v for k, v in recorded.items() if k not in {"estimator", "holdout"}} != contract:
                 raise ToolError("REQUEST_REUSED", "conflict")
             return key
+        contract["estimator"] = resolution(revision, plan)["estimator"]
+        if revision.split == "holdout":
+            self._index_earlier()
+            contract["holdout"] = {"prior_registrations": self._prior_registrations(plan.dataset)}
         self.put(
             db.EXPERIMENTS,
             dict(contract=contract, state="ready", cursor=0),
@@ -252,6 +349,40 @@ class Platform(Records):
             ],
         )
         return key
+
+    def _models(self, revision: Revision, plan: Register) -> dict[str, bool | None]:
+        return {
+            arm.name: model_recorded(
+                arm.generation_model,
+                [self.get(db.TRACES, case.traces[arm.name]).payload for case in revision.cases],
+            )
+            for arm in plan.arms
+            if arm.generation_model
+        }
+
+    def registration(self, key: UUID) -> Data:
+        """What the operator should see on registering: the limits of this design."""
+        run = self.get(db.EXPERIMENTS, key)
+        revision, plan = self.design(run)
+        return dict(
+            id=str(key),
+            resolution=resolution(revision, plan),
+            holdout=self._holdout(run) if revision.split == "holdout" else None,
+        )
+
+    def _holdout(self, run: Any) -> Data:
+        recorded = run.payload["contract"].get("holdout")
+        prior = (
+            recorded["prior_registrations"]
+            if recorded
+            else self._prior_registrations(run.dataset, run.created_at)
+        )
+        return dict(
+            prior_registrations=prior,
+            reused=prior > 0,
+            basis="recorded" if recorded else "derived_from_retained_registrations",
+            shared_with_other_splits=self._overlap(run.dataset),
+        )
 
     def design(self, row: Any) -> tuple[Revision, Register]:
         c = row.payload["contract"]
@@ -497,7 +628,25 @@ class Platform(Records):
                     if len(selected) == 1:
                         pairs.append((adjudicated[0], selected[0]))
             rows.append(data)
-        result = report(revision, plan, rows)
+        # A contract without an estimator was registered when only the bootstrap existed.
+        result = report(
+            revision, plan, rows, run.payload["contract"].get("estimator", LEGACY_BOOTSTRAP)
+        )
+        if result["decision"] == "mechanics_only":
+            return result
+        if models := self._models(revision, plan):
+            result["generation_model_name_matches"] = models
+        if revision.split == "holdout":
+            holdout = result["holdout"] = self._holdout(run)
+            result["decision_qualifiers"] = [
+                label
+                for label, applies in (
+                    ("holdout_reused", holdout["reused"]),
+                    ("holdout_overlaps_other_split", holdout["shared_with_other_splits"]),
+                    ("legacy_estimator", result["estimator"] == LEGACY_BOOTSTRAP),
+                )
+                if applies
+            ]
         if judge:
             result["calibration"] = calibration(pairs)
             if (

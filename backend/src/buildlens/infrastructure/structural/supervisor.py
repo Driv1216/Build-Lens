@@ -8,7 +8,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
-from functools import partial
+from functools import cache, partial
 from multiprocessing.connection import Connection
 from queue import Empty, Queue
 from threading import Thread
@@ -16,7 +16,12 @@ from typing import Any, cast
 from uuid import UUID, uuid4
 
 from buildlens.application.processors import process_source
-from buildlens.domain.extractors import PYTHON_LITERALS, TS_LITERALS, extractor_contract
+from buildlens.domain.extractors import (
+    PYTHON_LITERALS,
+    SYNTAX_ONLY_LANGUAGES,
+    TS_LITERALS,
+    extractor_contract,
+)
 from buildlens.domain.inspection import InspectionError, InspectionResult
 from buildlens.domain.processing import Chunk, ProcessingDiagnostic, ProcessorContract
 from buildlens.domain.source import ContentRejectedError, digest
@@ -93,6 +98,8 @@ def _extract(
             language="Python",
             extractions=extractions,
         )
+    if language in SYNTAX_ONLY_LANGUAGES:
+        return _syntax_only(args, raw.data, started, fingerprint)
     from buildlens.infrastructure.structural import typescript
 
     if not canary:
@@ -128,6 +135,49 @@ def _extract(
             if extraction.outcome == "parsed" and canary[0] is None
             else ()
         ),
+    )
+
+
+@cache
+def _syntax_canary(language: str) -> str | None:
+    """Checked once per worker process and language."""
+    from buildlens.infrastructure.structural.syntax_canary import verify_canary
+
+    return verify_canary(language)
+
+
+def _syntax_only(
+    args: tuple[Any, ...], data: bytes, started: datetime, fingerprint: str
+) -> ArtifactAnalysis:
+    from buildlens.infrastructure.structural import syntax_only
+
+    analysis_id, version_id, artifact_id, _root, locator, _max, _expected, language, _symbols = args
+    code = _syntax_canary(language)
+    result = (
+        syntax_only.failure(language, data, code)
+        if code is not None
+        else syntax_only.extract(language, locator, data)
+    )
+    return ArtifactAnalysis(
+        uuid4(),
+        analysis_id,
+        version_id,
+        artifact_id,
+        locator,
+        result.outcome,
+        started,
+        datetime.now(UTC),
+        result.encoding,
+        result.line_count,
+        False,
+        result.diagnostics,
+        result.symbols,
+        (),
+        input_fingerprint=fingerprint,
+        bytes_consumed=len(data),
+        language=language,
+        declaration_extraction_id=result.extraction.id if result.outcome == "parsed" else None,
+        extractions=(result.extraction,),
     )
 
 

@@ -36,12 +36,7 @@ from buildlens.domain.evaluation import (
     digest,
     primitive,
 )
-from buildlens.domain.retrieval import (
-    CANDIDATE_DEPTH,
-    RETRIEVAL_POLICY_VERSION,
-    RRF_CONSTANT,
-    RetrievalResult,
-)
+from buildlens.domain.retrieval import RetrievalResult, policy_record
 
 
 class CorpusStore(Protocol):
@@ -90,7 +85,7 @@ def error_code(error: Exception) -> str:
         "ContextInputError": "CONTEXT_INPUT_INVALID",
         "EmbeddingUnavailableError": "EMBEDDING_UNAVAILABLE",
         "EmbeddingBusyError": "EMBEDDING_BUSY",
-        "EmbeddingTimeoutError": "EMBEDDING_TIMEOUT",
+        "SearchTimeoutError": "SEARCH_TIMEOUT",
         "GenerationNotConfiguredError": "GENERATION_NOT_CONFIGURED",
         "GenerationConfigurationInvalidError": "GENERATION_CONFIGURATION_INVALID",
         "GenerationUnavailableError": "GENERATION_UNAVAILABLE",
@@ -104,6 +99,7 @@ def error_code(error: Exception) -> str:
         "GenerationCitationInvalidError": "GENERATION_CITATION_INVALID",
         "GenerationRefusedError": "GENERATION_REFUSED",
         "AskInputError": "ASK_INPUT_INVALID",
+        "AskSensitiveContentError": "ASK_SENSITIVE_CONTENT",
     }
     return codes.get(name, "OPERATION_FAILED")
 
@@ -133,6 +129,7 @@ def project_observations(
         result["retrieval_summary"] = {
             "requested_mode": retrieved.requested_mode,
             "executed_mode": retrieved.executed_mode,
+            "policy": retrieved.policy,
             "exact": primitive(retrieved.exact),
             "lexical": primitive(retrieved.lexical),
             "semantic": primitive(retrieved.semantic),
@@ -313,11 +310,8 @@ class EvaluationRunner:
             "case_selection": selection,
             "variants": VARIANTS,
             "filters": {c.id: primitive(c.filters) for c in dataset.cases if c.id in selection},
-            "retrieval_policy": {
-                "version": RETRIEVAL_POLICY_VERSION,
-                "rrf_constant": RRF_CONSTANT,
-                "candidate_depth": CANDIDATE_DEPTH,
-            },
+            # Taken from the first observed search, never assumed; None until one has run.
+            "retrieval_policy": None,
             "implementation": implementation,
             "started_at": datetime.now(UTC).isoformat(),
             "status": "running",
@@ -407,6 +401,13 @@ class EvaluationRunner:
                         or observed_retrieval["executed_mode"] != mode
                     ):
                         outcome, code = "invalid", "VARIANT_SUBSTITUTED"
+                    if observed_retrieval:
+                        observed_policy = policy_record(observed_retrieval["policy"])
+                        if manifest["retrieval_policy"] is None:
+                            manifest["retrieval_policy"] = observed_policy
+                        elif manifest["retrieval_policy"] != observed_policy:
+                            outcome, code = "invalid", "RETRIEVAL_POLICY_CHANGED"
+                            manifest["comparison_valid"] = False
                     binding = bindings.get(case.id)
                     metrics: dict[str, Any]
                     try:

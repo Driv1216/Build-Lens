@@ -202,6 +202,7 @@ def test_search_reads_latest_candidate_and_recovery_keeps_charged_work(tmp_path:
             "blob": baseline.files["src/main.py"].fingerprint,
             "line": 1,
             "column": 1,
+            "snippet": "x = 1",
         }
     ]
     with pytest.raises(ToolError, match="BUILD_CHECKPOINT_CHANGED"):

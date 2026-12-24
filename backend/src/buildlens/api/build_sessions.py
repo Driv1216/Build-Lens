@@ -24,6 +24,7 @@ def _external_pairing(settings: object, pairing: bool) -> bool:
         getattr(settings, "external_connections_enabled", False)
         or getattr(settings, "skills_enabled", False)
         or getattr(settings, "reviews_enabled", False)
+        or getattr(settings, "api_pairing_required", False)
     )
 
 

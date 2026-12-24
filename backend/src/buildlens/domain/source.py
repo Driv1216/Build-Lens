@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import re
@@ -11,22 +10,12 @@ import tokenize
 from importlib.metadata import version
 from io import BytesIO
 
+from buildlens.domain.secret_scan import find_secret, find_secret_in
+
 READER_VERSION = "posix-secure-reader.v3"
-SCREENING_VERSION = "secret-screen.v2"
+SCREENING_VERSION = "secret-screen.v3"
 PARSER_VERSION = "python-ast.v2"
 PROCESSING_VERSION = "stage5.native.v2"
-
-_TOKEN = re.compile(r"(?<![A-Za-z0-9_])(ghp_[A-Za-z0-9]{36})(?![A-Za-z0-9_])")
-_PEM = re.compile(
-    r"-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----\s*([A-Za-z0-9+/=\s]+?)\s*"
-    r"-----END (?:[A-Z ]+ )?PRIVATE KEY-----",
-    re.S,
-)
-_OPENSSH = re.compile(
-    r"-----BEGIN OPENSSH PRIVATE KEY-----\s*([A-Za-z0-9+/=\s]+?)\s*"
-    r"-----END OPENSSH PRIVATE KEY-----",
-    re.S,
-)
 
 
 class ContentRejectedError(Exception):
@@ -36,21 +25,17 @@ class ContentRejectedError(Exception):
 
 
 def screen_content(source: str) -> None:
-    """Reject only recognizable secret evidence; never include a match in errors."""
-    for match in _TOKEN.finditer(source):
-        payload = match.group(1)[4:]
-        if len(set(payload)) >= 8:
-            raise ContentRejectedError("RECOGNIZABLE_GITHUB_TOKEN")
-    for matcher, magic in ((_OPENSSH, b"openssh-key-v1\x00"), (_PEM, None)):
-        for match in matcher.finditer(source):
-            try:
-                data = base64.b64decode(re.sub(r"\s+", "", match.group(1)), validate=True)
-            except Exception:
-                continue
-            if (magic is not None and data.startswith(magic)) or (
-                magic is None and len(data) >= 32 and data[:1] == b"0"
-            ):
-                raise ContentRejectedError("PRIVATE_KEY_MATERIAL")
+    """Reject recognizable secret evidence; never include a match in errors."""
+    finding = find_secret(source)
+    if finding is not None:
+        raise ContentRejectedError(finding.code)
+
+
+def screen_value(value: object) -> None:
+    """Reject a JSON-like value when any of its strings holds recognizable secret evidence."""
+    finding = find_secret_in(value)
+    if finding is not None:
+        raise ContentRejectedError(finding.code)
 
 
 def decode_source(data: bytes, python: bool = False) -> tuple[str, str]:

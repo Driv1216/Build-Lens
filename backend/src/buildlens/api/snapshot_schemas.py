@@ -52,6 +52,21 @@ class SnapshotResponse(BaseModel):
     warnings: list[WarningResponse]
 
 
+class SnapshotItemResponse(BaseModel):
+    id: UUID
+    sequence: int
+    scan_completed_at: datetime
+    scan_status: Literal["complete", "partial"]
+    branch: str | None
+    head_commit: str | None
+    dirty: bool | None
+
+
+class SnapshotPageResponse(BaseModel):
+    items: list[SnapshotItemResponse]
+    next_cursor: str | None
+
+
 class ArtifactResponse(BaseModel):
     id: UUID
     kind: str

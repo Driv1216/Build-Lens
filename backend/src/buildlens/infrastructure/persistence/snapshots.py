@@ -7,10 +7,15 @@ from datetime import datetime
 from typing import Any, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session, sessionmaker
 
-from buildlens.application.snapshots import SnapshotConflictError, SnapshotStore
+from buildlens.application.snapshots import (
+    FileEvidence,
+    SnapshotConflictError,
+    SnapshotItem,
+    SnapshotStore,
+)
 from buildlens.domain.entities import Artifact, Project, ProjectVersion
 from buildlens.domain.fingerprints import ContentFingerprint, FingerprintCoverage
 from buildlens.domain.repository_snapshot import (
@@ -219,6 +224,62 @@ class SqlAlchemySnapshotStore(SnapshotStore):
                 base.order_by(ArtifactRecord.locator).limit(limit).offset(offset)
             ).all()
             return [_artifact(record) for record in records], total
+
+    def file_evidence(self, snapshot_id: UUID) -> dict[str, FileEvidence]:
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(
+                    ArtifactRecord.locator,
+                    ArtifactRecord.fingerprint_status,
+                    ArtifactRecord.content_digest,
+                    ArtifactRecord.size_bytes,
+                    ArtifactRecord.fingerprint_diagnostic,
+                ).where(
+                    ArtifactRecord.project_version_id == snapshot_id,
+                    ArtifactRecord.fingerprint_status.in_(("fingerprinted", "unavailable")),
+                )
+            )
+            return {row[0]: FileEvidence(row[1], row[2], row[3], row[4]) for row in rows}
+
+    def page(
+        self, project_id: UUID, limit: int, before: tuple[int, UUID] | None
+    ) -> list[SnapshotItem]:
+        query = (
+            select(
+                ProjectVersionRecord.id,
+                ProjectVersionRecord.sequence,
+                ProjectVersionRecord.scan_completed_at,
+                ProjectVersionRecord.scan_status,
+                ProjectVersionRecord.git_metadata,
+            )
+            .where(
+                ProjectVersionRecord.project_id == project_id,
+                ProjectVersionRecord.scan_completed_at.is_not(None),
+                ProjectVersionRecord.scan_status.is_not(None),
+            )
+            .order_by(ProjectVersionRecord.sequence.desc(), ProjectVersionRecord.id.desc())
+            .limit(limit)
+        )
+        if before is not None:
+            query = query.where(
+                tuple_(ProjectVersionRecord.sequence, ProjectVersionRecord.id) < before
+            )
+        with self._session_factory() as session:
+            items = []
+            for row in session.execute(query):
+                git = cast(dict[str, Any], row.git_metadata or {})
+                items.append(
+                    SnapshotItem(
+                        row.id,
+                        row.sequence,
+                        row.scan_completed_at,
+                        row.scan_status,
+                        git.get("branch"),
+                        git.get("head_commit"),
+                        git.get("dirty"),
+                    )
+                )
+            return items
 
     def save(self, version: ProjectVersion, artifacts: list[Artifact]) -> ProjectVersion:
         with self._session_factory.begin() as session:

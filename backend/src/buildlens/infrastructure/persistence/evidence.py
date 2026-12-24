@@ -327,7 +327,9 @@ class Evidence:
                 and self.authenticate
                 and all(self.authenticate(item) for item in v.receipts)
             ):
-                checked = verify(v.scope, v.obligations, v.checks, v.receipts, self.authenticate)
+                checked = verify(
+                    v.scope, v.obligations, v.checks, v.receipts, self.authenticate, v.terms
+                )
                 if checked != v.report:
                     raise corrupt
                 basis = "verification"

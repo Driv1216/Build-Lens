@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import Field, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
+from buildlens.application.routing import RouteRefusedError, RouteStaleError
 from buildlens.application.tools import Scope, ToolError, Work
 from buildlens.domain.planning import Draft, Intent
 from buildlens.domain.tools import Contract, Json
@@ -66,9 +67,12 @@ def _error(error: ToolError) -> HTTPException:
         "integrity_failed": 409,
         "failed": 503,
     }.get(error.outcome, 404 if error.code.endswith("NOT_FOUND") else 503)
-    return HTTPException(
-        status, {"code": error.code, "message": error.code.replace("_", " ").title()}
-    )
+    detail = {"code": error.code, "message": error.code.replace("_", " ").title()}
+    if isinstance(error, RouteStaleError):
+        detail["reason"] = error.reason
+    elif isinstance(error, RouteRefusedError) and error.decision is not None:
+        detail["decision"] = str(error.decision)
+    return HTTPException(status, detail)
 
 
 async def _body(request: Request, schema: type[T]) -> T:

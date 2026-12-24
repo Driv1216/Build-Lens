@@ -6,11 +6,27 @@ from random import Random
 from statistics import mean
 from typing import Any
 
+from buildlens.application.agent_experiments import mechanics_report, require_offline
 from buildlens.application.architecture_evaluation import wilson
 from buildlens.application.diagnosis import inspect_trace
 from buildlens.application.flow_evaluation import lcs_length
+from buildlens.application.paired_inference import (
+    Estimator,
+    compare_paired,
+    estimator_for,
+    smallest_resolvable_margin,
+)
 from buildlens.application.tools import ToolError
-from buildlens.domain.experiments import G_FAMILIES, STRATEGIES, Oracle, Register, Revision
+from buildlens.domain.agent_experiments import AgentTaskBinding
+from buildlens.domain.experiments import (
+    G_FAMILIES,
+    MODEL_TASK_FAMILY,
+    STRATEGIES,
+    GenerationModel,
+    Oracle,
+    Register,
+    Revision,
+)
 from buildlens.domain.source import digest
 
 Data = dict[str, Any]
@@ -38,6 +54,7 @@ OPERATIONS = {
     "external_integration": ("external.",),
     "skill_execution": ("skills.",),
     "semantic_review": ("reviews.",),
+    "agent_orchestration": ("evaluation.trial",),
 }
 
 
@@ -179,6 +196,20 @@ def strategy_design(dataset: Revision, registration: Register) -> bool:
     candidate so the existing critical veto applies to the candidate. Frozen fixtures are
     deterministic, so repeats are fixed at one."""
     arms = registration.arms
+    if dataset.family == "agent_orchestration":
+        if (
+            len(arms) != 2
+            or not registration.model_source
+            or any(
+                not isinstance(case.binding, AgentTaskBinding)
+                or case.binding.model_source != registration.model_source
+                for case in dataset.cases
+            )
+        ):
+            return False
+        require_offline(registration.model_source)
+    elif registration.model_source is not None:
+        return False
     if dataset.family not in G_FAMILIES:
         return not any(a.strategy for a in arms)
     baselines, candidates = STRATEGIES[dataset.family]
@@ -199,6 +230,40 @@ def strategy_design(dataset: Revision, registration: Register) -> bool:
     return True
 
 
+def model_design(dataset: Revision, registration: Register) -> bool:
+    """A model comparison names a model on both arms, for the same task and prompt contract, in
+    the family that scores that task. It needs retained generations: no executor here calls a
+    model, so a fresh retrieval trial labelled with a model would be evidence of nothing."""
+    models = [arm.generation_model for arm in registration.arms if arm.generation_model]
+    if not models:
+        return True
+    return (
+        len(models) == len(registration.arms) == 2
+        and bool(dataset.cases[0].traces)
+        and MODEL_TASK_FAMILY.get(models[0].task) == dataset.family
+        and models[0].task == models[1].task
+        and models[0].contract_digest == models[1].contract_digest
+        and models[0].config_profile_digest != models[1].config_profile_digest
+    )
+
+
+def model_recorded(model: GenerationModel, traces: list[Data]) -> bool | None:
+    """Whether every trace recorded generations by one model of the declared provider.
+
+    ``None`` means it did not, so the arm's label has no support. Otherwise the result says
+    whether the returned model name was the declared one; providers may return a dated alias."""
+    provider, _, name = model.model_key.partition("/")
+    seen: set[str | None] = set()
+    for trace in traces:
+        usage = [e["attributes"] for e in trace["events"] if e["kind"] == "usage"]
+        if not usage or any(item.get("provider") != provider for item in usage):
+            return None
+        seen.update(item.get("model_digest") for item in usage)
+    if len(seen) != 1 or None in seen:
+        return None
+    return seen == {digest(name)}
+
+
 def matrix(dataset: Revision, registration: Register) -> list[Data]:
     names = [a.name for a in registration.arms]
     replay = dataset.cases[0].traces
@@ -207,6 +272,7 @@ def matrix(dataset: Revision, registration: Register) -> list[Data]:
         len(set(names)) != len(names)
         or len(names) * registration.repeats * len(dataset.cases) > 512
         or not strategy_design(dataset, registration)
+        or not model_design(dataset, registration)
         or replay
         and (set(names) != set(replay) or registration.repeats != 1)
         or not native
@@ -229,13 +295,55 @@ def matrix(dataset: Revision, registration: Register) -> list[Data]:
     return result
 
 
-def report(dataset: Revision, registration: Register, rows: list[Data]) -> Data:
+def resolution(dataset: Revision, registration: Register) -> Data:
+    """What this design could establish, before any trial runs."""
+    sizes = Counter(case.cluster for case in dataset.cases)
+    estimator = estimator_for(sizes.values(), registration.repeats)
+    smallest = smallest_resolvable_margin(len(sizes), estimator)
+    return dict(
+        estimator=estimator,
+        clusters=len(sizes),
+        margin=registration.margin,
+        smallest_resolvable_margin=smallest,
+        resolvable=bool(
+            smallest is not None
+            and smallest <= registration.margin
+            and len(sizes) >= registration.min_clusters
+        ),
+        qualification=(
+            "Smallest loss that a run without any observed difference could rule out. "
+            "A smaller margin needs observed improvements or more independent clusters."
+        ),
+    )
+
+
+def dataset_resolution(dataset: Revision) -> Data:
+    """Smallest margins this dataset can support, for one trial per case and for repeats."""
+    sizes = Counter(case.cluster for case in dataset.cases)
+    return dict(
+        clusters=len(sizes),
+        single_trial=smallest_resolvable_margin(len(sizes), estimator_for(sizes.values(), 1)),
+        repeated_trials=smallest_resolvable_margin(len(sizes), estimator_for(sizes.values(), 2)),
+    )
+
+
+def report(
+    dataset: Revision,
+    registration: Register,
+    rows: list[Data],
+    estimator: Estimator | None = None,
+) -> Data:
+    """Score a run. ``estimator`` is the one its contract recorded; the default is the one a
+    new registration of this design would record."""
+    estimator = estimator or resolution(dataset, registration)["estimator"]
     arms = [a.name for a in registration.arms]
     expected = matrix(dataset, registration)
     indexed = {(r["case"], r["arm"], r["repeat"]): r for r in rows}
     valid = {(r["case"], r["arm"], r["repeat"]) for r in expected}
     if len(indexed) != len(rows) or not indexed.keys() <= valid:
         raise ToolError("EXPERIMENT_MEMBERSHIP_INVALID", "integrity_failed")
+    if dataset.family == "agent_orchestration":
+        return mechanics_report(len(expected), rows)
     results: Data = {}
     deltas: dict[str, list[float]] = defaultdict(list)
     veto, missing = False, 0
@@ -304,27 +412,37 @@ def report(dataset: Revision, registration: Register, rows: list[Data]) -> Data:
             and dataset.split == "holdout"
             else None
         )
-    cluster_means = [mean(xs) for xs in deltas.values()]
-    n = len(cluster_means)
-    interval = None
-    decision = "inconclusive"
-    if not missing and n >= registration.min_clusters:
-        rng = Random(registration.seed)
-        samples = sorted(mean(rng.choices(cluster_means, k=n)) for _ in range(2000))
-        interval = [samples[49], samples[1949]]
-        if interval[1] < -registration.margin:
-            decision = "regression"
-        elif interval[0] > -registration.margin and len(set(cluster_means)) > 1:
-            decision = "noninferior"
+    comparison = compare_paired(
+        [mean(xs) for xs in deltas.values()],
+        margin=registration.margin,
+        estimator=estimator,
+        min_clusters=registration.min_clusters,
+        seed=registration.seed,
+    )
     descriptive = bool(dataset.cases[0].traces) or dataset.split != "holdout"
+    decision, reason = (
+        ("blocked", "CRITICAL_FAILURE")
+        if veto
+        else ("descriptive", "NOT_AN_INDEPENDENT_HOLDOUT")
+        if descriptive
+        else ("inconclusive", "SINGLE_ARM")
+        if len(arms) == 1
+        else ("inconclusive", "TRIALS_UNRESOLVED")
+        if missing
+        else (comparison.decision, comparison.reason)
+    )
     return dict(
         expected=len(expected),
         unresolved=missing,
         arms=results,
-        paired_clusters=n,
-        delta=mean(cluster_means) if n else None,
-        ci95=interval,
-        decision="blocked" if veto else "descriptive" if descriptive else decision,
+        paired_clusters=comparison.clusters,
+        delta=comparison.delta,
+        ci95=list(comparison.ci95) if comparison.ci95 and not missing else None,
+        decision=decision,
+        reason=reason,
+        estimator=estimator,
+        margin=registration.margin,
+        smallest_resolvable_margin=comparison.resolvable_margin,
         estimand="equal-cluster mean of within-case success differences",
         qualification=(
             "Recorded trials only. Intervals assume independent clusters. "

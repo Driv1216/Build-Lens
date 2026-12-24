@@ -6,7 +6,6 @@ import importlib.metadata
 import math
 import multiprocessing
 import os
-import sys
 import time
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
@@ -14,16 +13,24 @@ from pathlib import Path
 from typing import Any, cast
 from uuid import UUID
 
-from buildlens.application.context import ContextInputError, ContextUnavailableError
+from buildlens.application.context import ContextUnavailableError, RerankQueryLimitError
 from buildlens.application.embeddings import ModelCacheStatus
-from buildlens.domain.context import RerankerContract, RerankResult
-from buildlens.domain.processing import Chunk
+from buildlens.domain.context import (
+    RERANK_INPUT_FORMAT,
+    RerankerContract,
+    RerankPassage,
+    RerankResult,
+)
+from buildlens.infrastructure.model_process import resident_bytes, stop_process
 from buildlens.infrastructure.reranking.model_cache import (
     MODEL_ID,
     MODEL_REVISION,
     snapshot_path,
     verify_snapshot,
 )
+
+# The versions scoring was verified with. Anything else is refused rather than trusted silently.
+TESTED_VERSIONS = {"torch": "2.8.0", "transformers": "4.56.2"}
 
 
 def _version(package: str) -> str:
@@ -36,7 +43,7 @@ def _version(package: str) -> str:
 def local_contract(revision: str = MODEL_REVISION, batch_size: int = 8) -> RerankerContract:
     return RerankerContract(
         provider="buildlens.transformers-cross-encoder",
-        provider_version="1.0.0",
+        provider_version="2.0.0",
         model_id=MODEL_ID,
         model_revision=revision,
         tokenizer_id=MODEL_ID,
@@ -44,7 +51,7 @@ def local_contract(revision: str = MODEL_REVISION, batch_size: int = 8) -> Reran
         backend="pytorch",
         device="cpu",
         precision="float32",
-        input_format="query-passage-pair.v1",
+        input_format=RERANK_INPUT_FORMAT,
         sequence_limit=512,
         query_token_limit=128,
         window_policy="consecutive-non-overlapping-passage-token-ids.v1",
@@ -255,19 +262,20 @@ class SupervisedCrossEncoder:
         return self._contract
 
     def status(self) -> ModelCacheStatus:
-        available, reason = verify_snapshot(self._path, self._contract.model_revision)
-        if sys.version_info[:2] != (3, 11):
-            return ModelCacheStatus(False, str(self._path), "RERANKER_PYTHON_UNSUPPORTED")
-        if "not-installed" in (
-            self._contract.transformers_version,
-            self._contract.torch_version,
-            _version("psutil"),
-        ):
+        installed = {
+            "torch": self._contract.torch_version,
+            "transformers": self._contract.transformers_version,
+        }
+        if "not-installed" in (*installed.values(), _version("psutil")):
             return ModelCacheStatus(False, str(self._path), "RERANKER_DEPENDENCIES_MISSING")
+        # A local build suffix such as "+cpu" names the same release.
+        if any(value.partition("+")[0] != TESTED_VERSIONS[key] for key, value in installed.items()):
+            return ModelCacheStatus(False, str(self._path), "RERANKER_DEPENDENCIES_UNTESTED")
+        available, reason = verify_snapshot(self._path, self._contract.model_revision)
         return ModelCacheStatus(available, str(self._path), reason)
 
     def score(
-        self, query: str, candidates: list[Chunk], timeout_seconds: float
+        self, query: str, candidates: list[RerankPassage], timeout_seconds: float
     ) -> list[RerankResult]:
         if timeout_seconds <= 0:
             raise ContextUnavailableError("Reranking timed out.")
@@ -289,7 +297,7 @@ class SupervisedCrossEncoder:
         if not response.get("ok"):
             code = response.get("code")
             if code == "RERANKER_QUERY_TOKEN_LIMIT":
-                raise ContextInputError("Query exceeds the reranker token limit.")
+                raise RerankQueryLimitError
             self._replace()
             raise ContextUnavailableError("Reranking inference failed.")
         raw = cast(list[dict[str, object]], response.get("results", []))
@@ -379,14 +387,7 @@ class SupervisedCrossEncoder:
         raise ContextUnavailableError("Reranking worker timed out.")
 
     def _rss_bytes(self) -> int | None:
-        if self._process is None or self._process.pid is None:
-            return None
-        try:
-            import psutil
-
-            return int(psutil.Process(self._process.pid).memory_info().rss)
-        except Exception:
-            return None
+        return resident_bytes(self._process)
 
     def _replace(self) -> None:
         process, connection = self._process, self._connection
@@ -395,12 +396,7 @@ class SupervisedCrossEncoder:
         self._loaded = False
         if connection is not None:
             connection.close()
-        if process is not None and process.is_alive():
-            process.terminate()
-            process.join(timeout=1)
-            if process.is_alive():
-                process.kill()
-                process.join(timeout=1)
+        stop_process(process)
 
     def close(self) -> None:
         if self._connection is not None and self._process is not None and self._process.is_alive():

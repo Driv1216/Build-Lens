@@ -21,9 +21,9 @@ def test_python_nested_call_identity_includes_its_end_position(tmp_path: Path) -
 
 def test_typescript_checker_enumerates_without_executing_repository_source(tmp_path: Path) -> None:
     root = Path(__file__).parents[3]
-    package = root / "frontend/node_modules/typescript"
+    package = root / "backend/scripts/typescript_oracle/node_modules/typescript"
     if not shutil.which("node") or not package.is_dir():
-        pytest.skip("Lab differential tool requires Node and the frontend TypeScript package")
+        pytest.skip("Requires Node and `npm ci` in backend/scripts/typescript_oracle")
     (tmp_path / "app.ts").write_text(
         "throw new Error('source must never execute');\n"
         "function run() { return factory().method('é'); }\n"

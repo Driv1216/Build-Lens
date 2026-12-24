@@ -13,11 +13,45 @@ RetrievalMode: TypeAlias = Literal["exact", "lexical", "semantic", "hybrid"]
 ScoreKind: TypeAlias = Literal["exact", "lexical", "cosine", "rrf"]
 ComponentState: TypeAlias = Literal["not_requested", "completed"]
 ExactField: TypeAlias = Literal["symbol_name", "symbol_qualified_name", "locator"]
-LexicalField: TypeAlias = Literal["content", "symbol", "path", "metadata"]
+# v1 reports content, symbol, path and metadata; v2 reports header and content.
+LexicalField: TypeAlias = Literal["content", "symbol", "path", "metadata", "header"]
+RetrievalPolicy: TypeAlias = Literal["stage8.retrieval.v1", "stage8.retrieval.v2"]
 
-RETRIEVAL_POLICY_VERSION = "stage8.retrieval.v1"
+RETRIEVAL_V1: RetrievalPolicy = "stage8.retrieval.v1"
+RETRIEVAL_V2: RetrievalPolicy = "stage8.retrieval.v2"
+RETRIEVAL_POLICIES = (RETRIEVAL_V1, RETRIEVAL_V2)
 CANDIDATE_DEPTH = 100
 RRF_CONSTANT = 60
+
+
+@dataclass(frozen=True, slots=True)
+class LexicalParameters:
+    """BM25F constants, frozen before evaluation. A change needs a new retrieval policy."""
+
+    document_contract: str
+    k1: float
+    b: float
+    header_weight: float
+
+
+LEXICAL_V2 = LexicalParameters("lexical-document.v2", 0.9, 0.4, 3.0)
+
+
+def policy_record(policy: RetrievalPolicy) -> dict[str, object]:
+    """What a run manifest needs to name the ranking exactly."""
+    record: dict[str, object] = {
+        "version": policy,
+        "rrf_constant": RRF_CONSTANT,
+        "candidate_depth": CANDIDATE_DEPTH,
+    }
+    if policy == RETRIEVAL_V2:
+        record["lexical"] = {
+            "documents": LEXICAL_V2.document_contract,
+            "k1": LEXICAL_V2.k1,
+            "b": LEXICAL_V2.b,
+            "header_weight": LEXICAL_V2.header_weight,
+        }
+    return record
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,3 +144,4 @@ class RetrievalResult:
     returned_count: int
     hits: tuple[RetrievalHit, ...]
     final_candidate_cap_truncated: bool = False
+    policy: RetrievalPolicy = RETRIEVAL_V1

@@ -36,7 +36,7 @@ ALIAS_FILES = {
         "@router.get('/users')\ndef list_users():\n    return []\n"
     ),
     "web/package.json": json.dumps({"name": "web", "dependencies": {"react": "^18", "zod": "^3"}}),
-    # JSONC with comments, trailing commas, extends and paths: never read by Stage 14.
+    # JSONC with comments, trailing commas, extends and paths.
     "web/tsconfig.base.json": '{\n  // shared\n  "compilerOptions": {"strict": true,},\n}\n',
     "web/tsconfig.json": (
         '{\n  "extends": "./tsconfig.base.json", // base\n  "compilerOptions": {\n'
@@ -64,6 +64,10 @@ ALIAS_FILES = {
 }
 
 
+# The same aliases when their configuration cannot be read: every one must stay unknown.
+UNREADABLE_ALIAS_FILES = ALIAS_FILES | {"web/tsconfig.json": '{"compilerOptions": {"paths": '}
+
+
 def _built(engine: Engine, root: Path, files: dict[str, str], name: str) -> Any:
     write(root, files)
     stack = CatalogStack(engine, root, name)
@@ -83,20 +87,39 @@ def _designed(name: str) -> dict[str, Any]:
 def test_f_mod_meets_its_designed_oracle(pg_engine: Engine, tmp_path: Path) -> None:
     stack, snapshot, _, evaluation = _built(pg_engine, tmp_path, REPOSITORY, "F-mod eval")
     system = evaluation.module_units(stack.project.id, snapshot.id, None, TREE)
-    result = score_fixture_units(approved(), _designed("f_mod.units.json"), system)
+    result = score_fixture_units(approved(), _designed("f_mod.v2.units.json"), system)
     assert result["overall"] == "passed", result["criteria"]
-    assert result["summary"]["outcomes"]["emitted_correct"] == 10
-    assert result["summary"]["outcomes"]["correct_abstention"] == 1  # the alias import
+    assert result["summary"]["outcomes"]["emitted_correct"] == 3
+    # The alias import and seven names of packages that no manifest of this fixture declares.
+    assert result["summary"]["outcomes"]["correct_abstention"] == 8
     assert result["undesigned_system_units"] == []
+    _only_undeclared_packages_moved("f_mod", system)
+
+
+def _only_undeclared_packages_moved(fixture: str, system: Any) -> None:
+    """The frozen Stage 14 oracle differs from the current result by abstentions alone."""
+    current = _designed(f"{fixture}.v2.units.json")
+    undeclared = {unit["unit"] for unit in current["units"] if unit.get("undeclared")}
+    frozen = score_fixture_units(approved(), _designed(f"{fixture}.units.json"), system)
+    moved = {
+        unit["unit"]: unit["outcome"]
+        for unit in frozen["units"]
+        if unit["outcome"] not in {"emitted_correct", "correct_abstention"}
+    }
+    assert set(moved) == undeclared
+    assert not any(outcome.startswith("emitted") for outcome in moved.values()), moved
 
 
 def test_f_alias_abstains_on_every_alias_and_gates_absence(
     pg_engine: Engine, tmp_path: Path
 ) -> None:
-    stack, snapshot, service, evaluation = _built(pg_engine, tmp_path, ALIAS_FILES, "F-alias")
+    stack, snapshot, service, evaluation = _built(
+        pg_engine, tmp_path, UNREADABLE_ALIAS_FILES, "F-alias"
+    )
     system = evaluation.module_units(stack.project.id, snapshot.id, None, TREE)
-    result = score_fixture_units(approved(), _designed("f_alias.units.json"), system)
+    result = score_fixture_units(approved(), _designed("f_alias.v2.units.json"), system)
     assert result["overall"] == "passed", result["criteria"]
+    _only_undeclared_packages_moved("f_alias", system)
     aliases = [unit for unit in result["units"] if unit.get("alias")]
     assert len(aliases) == 4 and {unit["outcome"] for unit in aliases} == {"correct_abstention"}
     run, _, loaded = service.graph(stack.project.id, snapshot.id, None)
@@ -118,6 +141,31 @@ def test_f_alias_abstains_on_every_alias_and_gates_absence(
     cited = {str(ref.get("locator")) for item in refs for ref in item}
     assert "web/src/api/users.ts" in cited
     assert not {locator for locator in cited if "tsconfig" in locator}
+
+
+def test_aliases_stated_in_a_commented_tsconfig_resolve(pg_engine: Engine, tmp_path: Path) -> None:
+    stack, snapshot, service, evaluation = _built(pg_engine, tmp_path, ALIAS_FILES, "F-alias read")
+    system = evaluation.module_units(stack.project.id, snapshot.id, None, TREE)
+    targets = {
+        "web/src/api/users.ts|import|@/lib/client|1": "web/src/lib/client.ts",
+        "web/src/pages/Users.tsx|import|@/api/users|1": "web/src/api/users.ts",
+        "web/src/pages/Users.tsx|import|@/lib/format|1": "web/src/lib/format.ts",
+        "web/src/main.tsx|import|@/pages/Users|1": "web/src/pages/Users.tsx",
+    }
+    oracle = _designed("f_alias.v2.units.json")
+    for unit in oracle["units"]:
+        if unit.get("alias"):
+            unit |= {"label": "module", "targets": [targets.pop(unit["unit"])]}
+    assert not targets
+    result = score_fixture_units(approved(), oracle, system)
+    assert result["overall"] == "passed", result["criteria"]
+    loaded = service.graph(stack.project.id, snapshot.id, None)[2]
+    calls = [edge for edge in loaded.edges.values() if edge.kind == "calls_endpoint"]
+    assert len(calls) == 1
+    codes = {diagnostic.code for diagnostic in loaded.stored.diagnostics}
+    # Every import is now accounted for, so the unused declaration can be stated.
+    assert "WRAPPER_BINDING_UNKNOWN" not in codes
+    assert "DECLARED_NOT_OBSERVED_IMPORTED" in codes
 
 
 def test_api_packet_is_blind_verified_and_tamper_evident(pg_engine: Engine, tmp_path: Path) -> None:

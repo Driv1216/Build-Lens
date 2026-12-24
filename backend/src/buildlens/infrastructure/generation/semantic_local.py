@@ -3,11 +3,18 @@
 It is labelled "loopback endpoint": BuildLens cannot prove that a model behind it is local.
 No redirects, no proxy environment, no retries, no health or ``/models`` probe, and a capped
 streamed response. Construction and rendering make no request.
+
+It serves Ollama, LM Studio, llama.cpp and MLX servers. Ollama can drop the start of an over-long
+prompt and still answer, and MLX ignores the requested schema. So when a context window is
+declared (``LocalLimits``), a request that may not fit is refused before it is sent, and a reply
+is ``incomplete`` when its prompt count suggests truncation, its model is another one, or its
+JSON does not satisfy the schema. The truncation check is a heuristic and can be wrong either way.
 """
 
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -20,8 +27,15 @@ from buildlens.application.outbound_gate import (
     ProviderResult,
     canonical_json,
 )
+from buildlens.application.routing import (
+    ContextAdmissionError,
+    MeasuredResult,
+    input_tokens_upper,
+    message_bytes,
+)
 from buildlens.application.tracing import metered, traced
 from buildlens.domain.semantic_generation import ProviderConfig
+from buildlens.infrastructure.generation.local_schema import conforms
 from buildlens.infrastructure.generation.semantic_common import (
     SCHEMA_NAME,
     UNTRUSTED_PREFIX,
@@ -33,6 +47,16 @@ from buildlens.infrastructure.generation.semantic_common import (
 ADAPTER_VERSION = "semantic-loopback-chat-completions.v1"
 RESPONSE_CAP_BYTES = 1_048_576
 _PATH = "/v1/chat/completions"
+SUSPECT_BYTES_PER_TOKEN = 12
+"""Fewer prompt tokens than bytes/12 is implausible for code or prose (about 3 to 4 bytes a
+token), so part of the prompt was probably dropped."""
+
+
+@dataclass(frozen=True, slots=True)
+class LocalLimits:
+    """The context window the operator declared for this server and model."""
+
+    context_tokens: int
 
 
 def normalize_base_url(value: str | None) -> str:
@@ -62,7 +86,9 @@ class LoopbackGenerator:
         model: str,
         max_output_tokens: int,
         transport: httpx.AsyncBaseTransport | None = None,
+        limits: LocalLimits | None = None,
     ) -> None:
+        self._limits = limits
         self._error: str | None = None
         try:
             self._base_url: str | None = normalize_base_url(base_url)
@@ -110,6 +136,36 @@ class LoopbackGenerator:
             {"temperature": 0, "max_tokens": max_output_tokens, "stream": False},
         )
 
+    def admits(self, canonical: CanonicalOutbound) -> bool:
+        """Whether the request certainly fits the declared window. Always true without one."""
+        if self._limits is None:
+            return True
+        reserved = canonical.settings.get("max_tokens", self._max_output_tokens)
+        return bool(input_tokens_upper(canonical) + reserved <= self._limits.context_tokens)
+
+    def _findings(
+        self,
+        canonical: CanonicalOutbound,
+        text: str,
+        prompt_tokens: int | None,
+        returned: str | None,
+    ) -> tuple[str, ...]:
+        if self._limits is None:
+            return ()
+        found = []
+        if (
+            prompt_tokens is None
+            or prompt_tokens >= self._limits.context_tokens
+            or prompt_tokens * SUSPECT_BYTES_PER_TOKEN < message_bytes(canonical)
+        ):
+            found.append("LOCAL_CONTEXT_SUSPECT")
+        if returned is not None and _name(returned) != _name(canonical.model):
+            found.append("LOCAL_MODEL_MISMATCH")
+        requested = canonical.body.get("response_format")
+        if requested and not conforms(text, requested["json_schema"]["schema"]):
+            found.append("LOCAL_SCHEMA_INVALID")
+        return tuple(found)
+
     def _get_client(self, timeout: float) -> httpx.AsyncClient:
         if self._base_url is None:
             raise ProviderCallError("configuration_invalid")
@@ -128,6 +184,8 @@ class LoopbackGenerator:
         self, canonical: CanonicalOutbound, ticket: GateTicket, timeout_seconds: float
     ) -> ProviderResult:
         ticket.redeem(canonical)
+        if not self.admits(canonical):
+            raise ContextAdmissionError
         client = self._get_client(timeout_seconds)
         payload = canonical_json({"model": canonical.model, **canonical.body, **canonical.settings})
         try:
@@ -177,17 +235,34 @@ class LoopbackGenerator:
             if finish == "content_filter"
             else "incomplete"
         )
-        return ProviderResult(
-            text if isinstance(text, str) else "",
+        text = text if isinstance(text, str) else ""
+        returned = parsed.get("model") if isinstance(parsed.get("model"), str) else None
+        incoming = _count(usage.get("prompt_tokens"))
+        outgoing = _count(usage.get("completion_tokens"))
+        findings = self._findings(canonical, text, incoming, returned)
+        if findings and state == "completed":
+            state = "incomplete"
+        return MeasuredResult(
+            text,
             state,
-            parsed.get("model") if isinstance(parsed.get("model"), str) else None,
-            usage.get("prompt_tokens") if isinstance(usage.get("prompt_tokens"), int) else None,
-            usage.get("completion_tokens")
-            if isinstance(usage.get("completion_tokens"), int)
-            else None,
+            returned,
+            incoming,
+            outgoing,
+            finish_reason=finish if isinstance(finish, str) else None,
+            billed_output_tokens=outgoing,
+            diagnostics=findings,
         )
 
     async def close(self) -> None:
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+
+
+def _count(value: object) -> int | None:
+    return value if type(value) is int else None
+
+
+def _name(model: str) -> str:
+    """Ollama reports an untagged model with or without its implied ``latest`` tag."""
+    return model.removesuffix(":latest")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
 from threading import Lock
@@ -37,7 +37,10 @@ from buildlens.domain.context import (
     RankingPolicy,
     RerankerContract,
     RerankerState,
+    RerankPassage,
     RerankResult,
+    evidence_projection,
+    rerank_passage,
 )
 from buildlens.domain.embeddings import EmbeddingRun
 from buildlens.domain.processing import Chunk, ProcessingRun
@@ -64,12 +67,23 @@ class ContextLimitError(ValueError):
     pass
 
 
+class RerankQueryLimitError(Exception):
+    """The question has more tokens than the reranker accepts; nothing was scored."""
+
+
+SymbolNames = Mapping[UUID, str]
+
+
+def _name(chunk: Chunk, names: SymbolNames) -> str | None:
+    return names.get(chunk.symbol_id) if chunk.symbol_id else None
+
+
 class Reranker(Protocol):
     @property
     def contract(self) -> RerankerContract: ...
     def status(self) -> ModelCacheStatus: ...
     def score(
-        self, query: str, candidates: list[Chunk], timeout_seconds: float
+        self, query: str, candidates: list[RerankPassage], timeout_seconds: float
     ) -> list[RerankResult]: ...
     def close(self) -> None: ...
 
@@ -104,55 +118,34 @@ class ContextSizer:
 
     measurement = ContextMeasurement()
 
-    @staticmethod
-    def _chunk(value: Chunk) -> dict[str, object]:
-        return {
-            "artifact_id": str(value.artifact_id),
-            "artifact_processing_id": str(value.artifact_processing_id),
-            "chunk_id": str(value.id),
-            "content": value.content,
-            "content_hash": value.content_hash,
-            "heading_path": list(value.heading_path),
-            "json_path": value.json_path,
-            "kind": value.kind,
-            "locator": value.locator,
-            "ordinal": value.ordinal,
-            "part_index": value.part_index,
-            "span": {
-                "end_column": value.span.end_column,
-                "end_line": value.span.end_line,
-                "end_offset": value.span.end_offset,
-                "start_column": value.span.start_column,
-                "start_line": value.span.start_line,
-                "start_offset": value.span.start_offset,
-            },
-            "stable_key": value.stable_key,
-            "symbol_id": str(value.symbol_id) if value.symbol_id else None,
-            "symbol_identity_id": (
-                str(value.symbol_identity_id) if value.symbol_identity_id else None
-            ),
-            "unit_anchor": value.unit_anchor,
-        }
-
-    def serialize(self, query: str, chunks: list[Chunk]) -> bytes:
+    def serialize(self, query: str, chunks: list[Chunk], names: SymbolNames | None = None) -> bytes:
+        known = names or {}
         return json.dumps(
-            {"evidence": [self._chunk(item) for item in chunks], "query": query},
+            {
+                "evidence": [
+                    evidence_projection(f"E{index}", item, _name(item, known))
+                    for index, item in enumerate(chunks, 1)
+                ],
+                "query": query,
+            },
             ensure_ascii=False,
             separators=(",", ":"),
             sort_keys=True,
         ).encode("utf-8")
 
-    def measure(self, query: str, chunks: list[Chunk]) -> int:
-        return len(self.serialize(query, chunks))
+    def measure(self, query: str, chunks: list[Chunk], names: SymbolNames | None = None) -> int:
+        return len(self.serialize(query, chunks, names))
 
-    def budget(self, query: str, chunks: list[Chunk], limit: int) -> ContextBudget:
+    def budget(
+        self, query: str, chunks: list[Chunk], limit: int, names: SymbolNames | None = None
+    ) -> ContextBudget:
         framing = self.measure(query, [])
         previous = framing
         costs: list[tuple[UUID, int]] = []
         included: list[Chunk] = []
         for chunk in chunks:
             included.append(chunk)
-            current = self.measure(query, included)
+            current = self.measure(query, included, names)
             costs.append((chunk.id, current - previous))
             previous = current
         return ContextBudget(
@@ -193,6 +186,7 @@ class ContextService:
         store: ContextEvidenceStore,
         *,
         sizer: ContextSizer | None = None,
+        symbol_names: Callable[[set[UUID]], SymbolNames] | None = None,
         request_timeout_seconds: float = 120,
         rerank_timeout_seconds: float = 45,
         byte_limit: int = CONTEXT_BYTE_LIMIT,
@@ -216,6 +210,7 @@ class ContextService:
         self._runtime = runtime
         self._store = store
         self._sizer = sizer or ContextSizer()
+        self._symbol_names = symbol_names
         self._request_timeout = request_timeout_seconds
         self._rerank_timeout = rerank_timeout_seconds
         self._byte_limit = byte_limit
@@ -323,9 +318,12 @@ class ContextService:
         candidates = self._deduplicate_and_validate(retrieved.hits, decisions)
         self._check_source_bound(item.hit.chunk for item in candidates)
 
+        # A neighbour always shares its seed's symbol, so these names cover the whole package.
+        names = self._names(item.hit.chunk for item in candidates)
+
         eligible: list[_RankedCandidate] = []
         for candidate in candidates:
-            if self._sizer.measure(query, [candidate.hit.chunk]) > self._byte_limit:
+            if self._sizer.measure(query, [candidate.hit.chunk], names) > self._byte_limit:
                 decisions.append(
                     self._decision(candidate, "filter", "excluded", "item_exceeds_budget")
                 )
@@ -340,8 +338,13 @@ class ContextService:
             reranker_state = "not_needed"
             ranked = []
         else:
-            reranker_state = "completed"
-            ranked = self._rerank(query, eligible, deadline, decisions)
+            try:
+                ranked = self._rerank(query, eligible, names, deadline, decisions)
+                reranker_state = "completed"
+            except RerankQueryLimitError:
+                # Reported in the result: the evidence keeps retrieval order, unranked.
+                ranked = eligible
+                reranker_state = "skipped_query_limit"
 
         observation = capture(
             "ranking",
@@ -370,7 +373,7 @@ class ContextService:
         included_ids: set[UUID] = set()
         for candidate in seeds:
             draft = _Draft(candidate.hit.chunk, candidate, True)
-            if self._try_pack(query, packed, draft):
+            if self._try_pack(query, packed, draft, names):
                 included_ids.add(draft.chunk.id)
                 decisions.append(self._decision(candidate, "packing", "included", "included_seed"))
             else:
@@ -414,9 +417,9 @@ class ContextService:
                 existing.parents.update(supported)
                 continue
             draft = _Draft(chunk, direct_candidate, False, set(supported))
-            if self._sizer.measure(query, [chunk]) > self._byte_limit:
+            if self._sizer.measure(query, [chunk], names) > self._byte_limit:
                 reason = "item_exceeds_budget"
-            elif self._try_pack(query, packed, draft):
+            elif self._try_pack(query, packed, draft, names):
                 included_ids.add(chunk.id)
                 packed_by_id[chunk.id] = draft
                 decisions.append(
@@ -449,9 +452,9 @@ class ContextService:
             deadline,
         )
         chunks = [item.chunk for item in packed]
-        budget = self._sizer.budget(query, chunks, self._byte_limit)
+        budget = self._sizer.budget(query, chunks, self._byte_limit, names)
         costs = dict(budget.per_item_costs)
-        items = tuple(self._evidence(item, costs[item.chunk.id]) for item in packed)
+        items = tuple(self._evidence(item, costs[item.chunk.id], names) for item in packed)
         summary = ContextRetrievalSummary(
             retrieved.requested_mode,
             retrieved.executed_mode,
@@ -464,6 +467,7 @@ class ContextService:
             retrieved.exact.candidate_count,
             retrieved.lexical.candidate_count,
             retrieved.semantic.candidate_count,
+            retrieved.policy,
         )
         result = ContextResult(
             project_id,
@@ -545,19 +549,25 @@ class ContextService:
             )
         return RankingObservation("stage11.observation.v1", 100, 32, tuple(entries))
 
+    def _names(self, chunks: Iterable[Chunk]) -> SymbolNames:
+        symbols = {chunk.symbol_id for chunk in chunks if chunk.symbol_id is not None}
+        return self._symbol_names(symbols) if symbols and self._symbol_names else {}
+
+    def rerank_passages(self, chunks: list[Chunk]) -> list[RerankPassage]:
+        """The passages this service would score, for callers comparing against its ranking."""
+        names = self._names(chunks)
+        return [rerank_passage(chunk, _name(chunk, names)) for chunk in chunks]
+
     @traced("context._rerank")
     def _rerank(
         self,
         query: str,
         candidates: list[_RankedCandidate],
+        names: SymbolNames,
         deadline: float,
         decisions: list[ContextDecision],
     ) -> list[_RankedCandidate]:
         admitted = candidates[:RERANK_CANDIDATE_DEPTH]
-        for candidate in candidates[RERANK_CANDIDATE_DEPTH:]:
-            decisions.append(
-                self._decision(candidate, "rerank_admission", "excluded", "outside_rerank_depth")
-            )
         from buildlens.application.tools import active_work
 
         work = active_work.get()
@@ -568,10 +578,19 @@ class ContextService:
         try:
             timeout = min(self._rerank_timeout, max(0.001, deadline - time.monotonic()))
             values = self._runtime.provider.score(
-                query, [candidate.hit.chunk for candidate in admitted], timeout
+                query,
+                [
+                    rerank_passage(candidate.hit.chunk, _name(candidate.hit.chunk, names))
+                    for candidate in admitted
+                ],
+                timeout,
             )
         finally:
             self._runtime.lock.release()
+        for candidate in candidates[RERANK_CANDIDATE_DEPTH:]:
+            decisions.append(
+                self._decision(candidate, "rerank_admission", "excluded", "outside_rerank_depth")
+            )
         self._check_deadline(deadline)
         expected = {candidate.hit.chunk.id for candidate in admitted}
         if len(values) != len(admitted) or {value.chunk_id for value in values} != expected:
@@ -757,11 +776,11 @@ class ContextService:
         before, after = (seed, value) if seed.part_index < value.part_index else (value, seed)
         return before.span.end_offset == after.span.start_offset
 
-    def _try_pack(self, query: str, packed: list[_Draft], item: _Draft) -> bool:
+    def _try_pack(self, query: str, packed: list[_Draft], item: _Draft, names: SymbolNames) -> bool:
         if len(packed) >= self._item_limit:
             return False
         proposed = [value.chunk for value in packed] + [item.chunk]
-        if self._sizer.measure(query, proposed) > self._byte_limit:
+        if self._sizer.measure(query, proposed, names) > self._byte_limit:
             return False
         packed.append(item)
         return True
@@ -818,7 +837,7 @@ class ContextService:
         )
 
     @staticmethod
-    def _evidence(value: _Draft, cost: int) -> ContextEvidenceItem:
+    def _evidence(value: _Draft, cost: int, names: SymbolNames) -> ContextEvidenceItem:
         rerank = value.candidate.rerank if value.candidate else None
         return ContextEvidenceItem(
             value.chunk,
@@ -831,6 +850,7 @@ class ContextService:
             rerank.window_count if rerank else None,
             rerank.winning_window if rerank else None,
             cost,
+            _name(value.chunk, names),
         )
 
     def _check_source_bound(self, chunks: Iterable[Chunk]) -> None:

@@ -2,9 +2,14 @@
 
 Rules (versioned in ``domain.flow.RULES``) apply in order and the first match wins:
 local reaching definitions → enclosing scopes → module bindings → imports (Stage 13
-``ImportResolver``) → builtins; attribute chains through modules, classes (C3 MRO over resolved
-bases), local constructors and annotations. **No name is ever matched across files by text**:
-a cross-file edge always goes through an import binding or a Stage 14 element.
+``import-resolution.v2``) → builtins; attribute chains through modules, classes (C3 MRO over
+resolved bases), local constructors, annotations and return types. **No name is ever matched
+across files by text**: a cross-file edge always goes through an import binding or a Stage 14
+element.
+
+A receiver keeps the class it was found through (``Target.receiver``) and whether that class is
+exact, so dispatch candidates are the overrides that receiver can actually reach. What cannot be
+resolved becomes an ``unresolved`` edge with a code; it is never dropped.
 """
 
 from __future__ import annotations
@@ -18,11 +23,11 @@ from buildlens.application.flow_inputs import (
     Emitter,
     FlowInput,
     ScopeView,
+    anonymous_values,
     call_key,
     scope_key,
 )
-from buildlens.application.semantic_catalog import ImportResolver
-from buildlens.domain.flow import FANOUT, RULES
+from buildlens.domain.flow import FANOUT, RULES, UNRESOLVED_NAMES
 from buildlens.domain.flow_evidence import FlowCallsite
 
 _BUILTINS = {
@@ -176,6 +181,43 @@ _REGISTRATION_TAILS = {
 }
 _CLI_TAILS = {"command", "callback", "group"}
 _CONTEXT_MANAGERS = {"contextlib.contextmanager", "contextlib.asynccontextmanager"}
+# Bases that add no methods a repository call could reach.
+_INERT_BASES = {
+    "abc.ABC",
+    "typing.Generic",
+    "typing.Protocol",
+    "typing_extensions.Protocol",
+    "typing_extensions.Generic",
+}
+_SELF_TYPES = {"typing.Self", "typing_extensions.Self"}
+_ITERABLES = {
+    "list", "set", "frozenset", "tuple", "deque", "List", "Set", "FrozenSet", "Tuple", "Deque",
+    "Sequence", "MutableSequence", "Iterable", "Iterator", "Collection", "AbstractSet",
+    "AsyncIterable", "AsyncIterator", "Generator", "AsyncGenerator",
+}  # fmt: skip
+_YIELDING = {
+    "Iterator",
+    "Iterable",
+    "Generator",
+    "AsyncIterator",
+    "AsyncIterable",
+    "AsyncGenerator",
+}
+# External calls that run a coroutine object given as their first argument later, as a task.
+_TASK_STARTERS = {
+    "asyncio.create_task",
+    "asyncio.ensure_future",
+    "asyncio.run_coroutine_threadsafe",
+}
+# External calls that run a callable in another thread: the position of that callable.
+_THREAD_RUNNERS = {
+    "asyncio.to_thread": 0,
+    "anyio.to_thread.run_sync": 0,
+    "starlette.concurrency.run_in_threadpool": 0,
+    "fastapi.concurrency.run_in_threadpool": 0,
+}
+_EXECUTORS = ("concurrent.futures.ThreadPoolExecutor", "concurrent.futures.ProcessPoolExecutor")
+_VALUES = {"instance", "ext_instance", "class", "scope", "module", "coroutine", "generator"}
 _NORETURN = {
     "typing.NoReturn",
     "typing.Never",
@@ -199,13 +241,19 @@ class Target:
     """What a name, attribute or call denotes. ``tier``/``conditions`` record how it was found."""
 
     # scope | class | module | external | builtin | instance | ext_instance | param | unknown |
-    # generator (an un-run generator iterator) | context_manager | generator_method
+    # generator (an un-run generator iterator) | coroutine (an un-awaited call) |
+    # context_manager | generator_method | super
     kind: str
     locator: str | None = None
     scope: str | None = None
     name: str | None = None
     tier: str = "derived"
     conditions: tuple[str, ...] = ()
+    # The class a member was looked up on, and whether the object is exactly that class (it was
+    # constructed here) rather than possibly a subclass. ``after`` marks a ``super()`` lookup.
+    receiver: tuple[str, str] | None = None
+    exact: bool = False
+    after: bool = False
 
     def weaker(self, tier: str, *conditions: str) -> Target:
         order = ("observed", "derived", "inferred", "unknown")
@@ -217,6 +265,19 @@ class Target:
 
 def _unknown(code: str) -> Target:
     return Target("unknown", name=code, tier="unknown", conditions=(code,))
+
+
+@dataclass(frozen=True, slots=True)
+class _Dependency:
+    """One ``Depends(...)``: where it is written, its call, and its provider (``None`` for
+    ``Depends()``, whose provider is the annotated class)."""
+
+    view: ScopeView
+    call: dict[str, Any]
+    provider: dict[str, Any] | None
+    name: str | None = None
+    annotation: dict[str, Any] | None = None
+    via: str = "parameter"
 
 
 @dataclass(slots=True)
@@ -263,7 +324,19 @@ class PythonFlow:
                 ):
                     info.methods[child_view.input.scope.name] = child
             self.classes[(locator, key)] = info
-        self.resolver = ImportResolver(inp.locators)
+        self.modules, self.exports = facts.modules, facts.exports
+        self._subclasses: dict[tuple[str, str], list[tuple[str, str]]] | None = None
+        self._fields: dict[tuple[tuple[str, str], str], list[Target]] = {}
+        self._returned: dict[tuple[str, str], list[Target]] = {}
+        self._active: set[tuple[Any, ...]] = set()
+        self._cut = 0
+        self._called: dict[tuple[str, str, int], list[Target]] = {}
+        self._routers: _Routers | None = None
+        self.known = {
+            v.input.scope.name
+            for v in self.views.values()
+            if v.input.scope.name and v.input.scope.kind in {"function", "method", "class_body"}
+        }
         self._mro: dict[tuple[str, str], tuple[list[tuple[str, str]], bool]] = {}
         self._decorators: dict[tuple[str, str], list[str]] = {}
         # FastAPI bookkeeping for the response boundary: injected dependencies per dependant,
@@ -325,8 +398,21 @@ class PythonFlow:
             return [Target("builtin", name=name, tier="observed")]
         module = self.views.get((view.input.locator, "m"))
         if module is not None and module.input.scope.summary.get("star_imports"):
-            return [_unknown("STAR_IMPORT")]
+            return self._exported(view.input.locator, name, depth) or [_unknown("STAR_IMPORT")]
         return [_unknown("NAME_UNRESOLVED")]
+
+    def _exported(self, locator: str, name: str, depth: int) -> list[Target]:
+        """A name that reaches a module through ``import *`` or a package's submodules."""
+        found = self.exports.symbol(locator, name)
+        if found.status != "resolved" or not found.locator or depth > 6:
+            return []
+        if found.name is None:
+            targets = [Target("module", found.locator)]
+        elif found.locator == locator:
+            return []
+        else:
+            targets = self.module_member(found.locator, found.name, depth + 1)
+        return [t.weaker(found.tier, *found.conditions) for t in targets]
 
     def _bound(
         self, view: ScopeView | None, name: str, node: int | None, depth: int
@@ -345,7 +431,10 @@ class PythonFlow:
     def _merge(targets: list[Target], definitions: int) -> list[Target]:
         unique: dict[tuple[Any, ...], Target] = {}
         for t in targets:
-            unique.setdefault((t.kind, t.locator, t.scope, t.name), t)
+            key = (t.kind, t.locator, t.scope, t.name)
+            seen = unique.setdefault(key, t)
+            if seen.exact and not t.exact:
+                unique[key] = replace(seen, exact=False)
         values = list(unique.values())
         if len(values) > 1 or definitions > 1 and any(t.kind == "unknown" for t in values):
             values = [t.weaker("inferred", "MULTIPLE_REACHING_DEFINITIONS") for t in values]
@@ -358,19 +447,23 @@ class PythonFlow:
             key = value.get("key")
             if key is None:
                 return [_unknown("SCOPE_NOT_PLANNED")]
-            return [Target("class" if (locator, key) in self.classes else "scope", locator, key)]
+            if (locator, key) in self.classes:
+                return [Target("class", locator, key, exact=True)]
+            return [Target("scope", locator, key)]
         if kind == "import":
             return self.import_target(locator, value, depth, binding["name"])
         if kind == "param":
-            return [self.param_target(view, int(value.get("index", 0)), depth)]
+            return self.param_targets(view, int(value.get("index", 0)), depth)
         if kind == "with_as":
-            entered = value.get("from") or {}
-            if entered.get("k") == "call":
-                made = self.call_result(view, entered, binding["node"], depth)
-                if any(t.kind == "context_manager" for t in made):
-                    return [_unknown("YIELDED_VALUE")]
-                return [t.weaker("inferred", "CONTEXT_ENTER_RETURNS_INSTANCE") for t in made]
-            return [_unknown("CONTEXT_VALUE_UNKNOWN")]
+            return [
+                entered
+                for t in self.value_targets(view, value.get("from") or {}, binding["node"], depth)
+                for entered in self._entered(t, depth)
+            ] or [_unknown("CONTEXT_VALUE_UNKNOWN")]
+        if kind == "for_target" and value.get("k") == "iter_item":
+            return self.elements(view, value.get("from") or {}, binding["node"], depth) or [
+                _unknown("VALUE_KIND_FOR_TARGET")
+            ]
         if kind == "annotation":
             typed = self.type_of(view, (value.get("shape") or {}), depth)
             return (
@@ -400,8 +493,244 @@ class PythonFlow:
         if k == "call":
             return self.call_result(view, value, node, depth)
         if k == "await":
-            return [_unknown("AWAITED_VALUE")]
+            values: list[Target] = []
+            for t in self.value_targets(view, value.get("value") or {}, node, depth + 1):
+                values += (
+                    self.returned(t, depth)
+                    if t.kind == "coroutine"
+                    else [_unknown("AWAITED_VALUE")]
+                )
+            return values or [_unknown("AWAITED_VALUE")]
         return [_unknown("VALUE_" + str(k).upper())]
+
+    def _entered(self, manager: Target, depth: int) -> list[Target]:
+        """What ``with manager as x`` binds."""
+        if manager.kind == "context_manager":
+            made = self.views.get((manager.locator or "", manager.scope or ""))
+            return (self._yielded(made, depth) if made else []) or [_unknown("YIELDED_VALUE")]
+        if manager.kind in {"instance", "coroutine"} and manager.locator and manager.scope:
+            for name in ("__enter__", "__aenter__") if manager.kind == "instance" else ():
+                enter, _ = self.method((manager.locator, manager.scope), name)
+                if enter is not None:
+                    found = self.returned(replace(enter, receiver=manager.receiver), depth)
+                    typed = [t for t in found if t.kind != "unknown"]
+                    if typed:
+                        return [t.weaker(manager.tier, *manager.conditions) for t in typed]
+        return [manager.weaker("inferred", "CONTEXT_ENTER_RETURNS_INSTANCE")]
+
+    def _yielded(self, made: ScopeView, depth: int) -> list[Target]:
+        annotation = made.input.scope.summary.get("return_annotation") or {}
+        if annotation.get("k") != "subscript" or _tail(annotation.get("value") or {}) not in (
+            _YIELDING
+        ):
+            return []
+        items = annotation.get("index") or [{}]
+        typed = self.type_of(self.parent_view(made) or made, items[0], depth + 1)
+        return [t.weaker("inferred", "RETURN_ANNOTATION_TRUSTED") for t in typed]
+
+    def elements(
+        self, view: ScopeView, shape: dict[str, Any], node: int | None, depth: int
+    ) -> list[Target]:
+        """The items of an iterated value: a literal collection's members, or the element type
+        its annotation declares."""
+        if depth > 6:
+            return []
+        if shape.get("k") == "collection" and shape.get("t") != "dict":
+            items = [
+                t.weaker("inferred", "ITERATED_COLLECTION_ITEM")
+                for item in shape.get("items") or []
+                for t in self.value_targets(view, item, node, depth + 1)
+            ]
+            if int(shape.get("size") or 0) > len(shape.get("items") or []):
+                items.append(_unknown("COLLECTION_TRUNCATED"))
+            return self._merge(items, 1) if any(t.kind in _VALUES for t in items) else []
+        declared = self.declared(view, shape, node, depth + 1)
+        if declared is None:
+            defined = self.definition(view, shape, depth + 1)
+            if defined is not None and defined[1]["kind"] in {"assign", "annassign"}:
+                value = defined[1].get("value") or {}
+                if value.get("k") == "collection":
+                    return self.elements(defined[0], value, defined[1]["node"], depth + 1)
+            return []
+        owner, annotation = declared
+        if annotation.get("k") != "subscript" or _tail(annotation.get("value") or {}) not in (
+            _ITERABLES
+        ):
+            return []
+        items_ = annotation.get("index") or [{}]
+        return [
+            t.weaker("inferred", "ELEMENT_TYPE_FROM_ANNOTATION")
+            for t in self.type_of(owner, items_[0], depth + 1)
+        ]
+
+    def declared(
+        self, view: ScopeView, shape: dict[str, Any], node: int | None, depth: int
+    ) -> tuple[ScopeView, dict[str, Any]] | None:
+        """The annotation of a parameter, variable, attribute or called function, with the scope
+        that evaluates it. Not inferred: ``None`` when nothing is written."""
+        if shape.get("k") == "call":
+            for t in self.callee_targets(view, shape.get("callee") or {}, node, depth + 1):
+                made = (
+                    self.views.get((t.locator or "", t.scope or "")) if t.kind == "scope" else None
+                )
+                annotation = made.input.scope.summary.get("return_annotation") if made else None
+                if made is not None and annotation:
+                    return self.parent_view(made) or made, annotation
+            return None
+        if shape.get("k") == "attr" and len(shape.get("path") or []) == 1:
+            for t in self.callee_targets(view, shape.get("root") or {}, node, depth + 1):
+                if t.kind == "instance" and t.locator and t.scope:
+                    found = self._field_annotation((t.locator, t.scope), shape["path"][0])
+                    if found is not None:
+                        return found
+            return None
+        if shape.get("k") != "name":
+            return None
+        cursor: ScopeView | None = view
+        while cursor is not None and shape["id"] not in cursor.by_name:
+            cursor = self.parent_view(cursor)
+        for binding in cursor.by_name[shape["id"]] if cursor is not None else ():
+            assert cursor is not None
+            if binding["kind"] == "annotation":
+                return cursor, (binding.get("value") or {}).get("shape") or {}
+            if binding["kind"] == "param":
+                index = int((binding.get("value") or {}).get("index", 0))
+                annotation = (
+                    cursor.parameters[index].get("annotation")
+                    if index < len(cursor.parameters)
+                    else None
+                )
+                if annotation:
+                    return self.parent_view(cursor) or cursor, annotation
+        return None
+
+    def definition(
+        self, view: ScopeView, shape: dict[str, Any], depth: int = 0
+    ) -> tuple[ScopeView, dict[str, Any]] | None:
+        """The one module, class or local binding a name stands for, through imports; ``None``
+        when there are several or it cannot be found."""
+        if depth > 8:
+            return None
+        if shape.get("k") == "attr" and len(shape.get("path") or []) == 1:
+            modules = [
+                t
+                for t in self.callee_targets(view, shape.get("root") or {}, None, 1)
+                if t.kind == "module"
+            ]
+            module = self.views.get((modules[0].locator or "", "m")) if len(modules) == 1 else None
+            return (
+                self.definition(module, {"k": "name", "id": shape["path"][0]}, depth + 1)
+                if module
+                else None
+            )
+        if shape.get("k") != "name":
+            return None
+        cursor: ScopeView | None = view
+        while cursor is not None and (
+            shape["id"] not in cursor.by_name
+            or cursor is not view
+            and cursor.input.scope.kind == "class_body"
+        ):
+            cursor = self.parent_view(cursor)
+        if cursor is None:
+            return None
+        bindings = [b for b in cursor.by_name[shape["id"]] if b["kind"] != "annotation"]
+        if len(bindings) != 1:
+            return None
+        binding = bindings[0]
+        if binding["kind"] != "import":
+            return cursor, binding
+        value = binding.get("value") or {}
+        if value.get("name") is None:
+            return None
+        resolved = self.modules.python(
+            cursor.input.locator,
+            module=value.get("module"),
+            name=value["name"],
+            level=int(value.get("level") or 0),
+        )
+        if resolved.status != "resolved" or resolved.submodule or not resolved.locator:
+            return None
+        found = self.exports.symbol(resolved.locator, str(value["name"]))
+        locator, name = (
+            (found.locator, found.name)
+            if found.status == "resolved" and found.locator and found.name
+            else (resolved.locator, value["name"])
+        )
+        module = self.views.get((locator, "m"))
+        return (
+            self.definition(module, {"k": "name", "id": name}, depth + 1)
+            if module is not None and name in module.by_name
+            else None
+        )
+
+    def returned(self, function: Target, depth: int) -> list[Target]:
+        """What a repository function returns: its annotation, else what its ``return``
+        statements resolve to. Coroutines give the awaited value."""
+        view = self.views.get((function.locator or "", function.scope or ""))
+        if view is None or depth > 6:
+            return [_unknown("CALL_RESULT_UNKNOWN")]
+        key = (view.input.locator, view.input.scope.key)
+        values = self._returned.get(key)
+        if values is None:
+            if ("returned", key) in self._active:
+                self._cut += 1
+                return [_unknown("CALL_RESULT_RECURSION")]
+            cut = self._cut
+            self._active.add(("returned", key))
+            try:
+                values = self._return_types(view)
+            finally:
+                self._active.discard(("returned", key))
+            if self._cut == cut:
+                self._returned[key] = values
+        if not self._transparent(view):
+            values = [t.weaker("inferred", "DECORATOR_MAY_WRAP") for t in values]
+        if function.receiver is not None:
+            own = {view.input.scope.parent_key or ""}
+            values = [
+                replace(t, locator=function.receiver[0], scope=function.receiver[1])
+                if t.name == "Self" and t.scope in own
+                else t
+                for t in values
+            ]
+        return [t.weaker(function.tier, *function.conditions) for t in values]
+
+    def _return_types(self, view: ScopeView) -> list[Target]:
+        summary, outer = view.input.scope.summary, self.parent_view(view) or view
+        annotation = summary.get("return_annotation")
+        if annotation:
+            named = self.callee_targets(outer, annotation, None, 1)
+            parent = view.input.scope.parent_key
+            if (
+                parent
+                and view.input.scope.kind == "method"
+                and any(t.kind == "external" and t.name in _SELF_TYPES for t in named)
+            ):
+                return [
+                    Target(
+                        "instance",
+                        view.input.locator,
+                        parent,
+                        name="Self",
+                        tier="inferred",
+                        conditions=("RETURN_ANNOTATION_TRUSTED",),
+                    )
+                ]
+            typed = self.type_of(outer, annotation, 1)
+            if typed:
+                return [t.weaker("inferred", "RETURN_ANNOTATION_TRUSTED") for t in typed]
+        found: list[Target] = []
+        for shape in summary.get("returns") or []:
+            if shape.get("k") != "lit":
+                found += self.value_targets(view, shape, None, 1)
+        typed = [t for t in found if t.kind in _VALUES]
+        if not typed:
+            return [_unknown("CALL_RESULT_UNKNOWN")]
+        partial = ("RETURN_PARTIALLY_RESOLVED",) if len(typed) < len(found) else ()
+        return self._merge(
+            [t.weaker("inferred", "RETURN_VALUE_INFERRED", *partial) for t in typed], 1
+        )
 
     def call_result(
         self, view: ScopeView, shape: dict[str, Any], node: int | None, depth: int
@@ -411,8 +740,21 @@ class PythonFlow:
         for t in self.callee_targets(view, shape.get("callee") or {}, node, depth + 1):
             if t.kind == "class":
                 results.append(
-                    Target("instance", t.locator, t.scope, tier=t.tier, conditions=t.conditions)
+                    Target(
+                        "instance",
+                        t.locator,
+                        t.scope,
+                        tier=t.tier,
+                        conditions=t.conditions,
+                        exact=t.exact,
+                    )
                 )
+            elif t.kind == "external" and t.name == "functools.partial":
+                first = (shape.get("args") or [{}])[0]
+                results += [
+                    v.weaker("inferred", "PARTIAL_APPLICATION")
+                    for v in self.value_targets(view, first, node, depth + 1)
+                ]
             elif t.kind == "external":
                 results.append(
                     Target(
@@ -446,8 +788,17 @@ class PythonFlow:
                             conditions=t.conditions,
                         )
                     )
+                elif kind == "coroutine_function":
+                    results.append(replace(t, kind="coroutine"))
                 else:
-                    results.append(_unknown("CALL_RESULT_UNKNOWN"))
+                    results += self.returned(t, depth + 1)
+            elif t.kind == "instance" and t.locator and t.scope:
+                call, _ = self.method((t.locator, t.scope), "__call__")
+                results += (
+                    self.returned(call.weaker(t.tier, *t.conditions), depth + 1)
+                    if call is not None
+                    else [_unknown("CALL_RESULT_UNKNOWN")]
+                )
             elif t.kind == "ext_instance" and (t.name or "").endswith("sessionmaker"):
                 results.append(
                     Target(
@@ -480,34 +831,46 @@ class PythonFlow:
             value.get("name"),
             int(value.get("level") or 0),
         )
-        row = (
-            {"form": "from", "from_module": module, "name": name, "level": level}
-            if name is not None
-            else {"form": "import", "name": module, "level": 0}
-        )
-        resolved = self.resolver.python(locator, row)
-        if resolved.status == "external":
+        resolved = self.modules.python(locator, module=module, name=name, level=level)
+        undeclared = resolved.reason == "PACKAGE_NOT_DECLARED"
+        if resolved.status == "external" or undeclared:
+            # A package no manifest declares is still outside the repository when no repository
+            # file could be meant; the missing declaration is stated.
             qual = f"{module}.{name}" if name else module
+            if name is None and "." in module and bound == module.split(".")[0]:
+                qual = bound  # ``import a.b`` binds ``a``
             return [
                 Target(
                     "external",
                     name=qual,
-                    tier="derived",
-                    conditions=(f"EXTERNAL_PACKAGE:{module.split('.')[0]}",),
+                    tier="inferred" if undeclared else "derived",
+                    conditions=(
+                        f"EXTERNAL_PACKAGE:{module.split('.')[0]}",
+                        *((resolved.reason,) if undeclared else resolved.conditions),
+                    ),
                 )
             ]
         if resolved.status != "resolved" or resolved.locator is None:
-            return [_unknown(f"IMPORT_{resolved.status.upper()}")]
+            code = "AMBIGUOUS" if resolved.status == "ambiguous" else "NOT_FOUND"
+            return [
+                Target(
+                    "unknown",
+                    name=f"IMPORT_{code}",
+                    tier="unknown",
+                    conditions=(f"IMPORT_{code}", resolved.reason),
+                )
+            ]
         if name is None or resolved.submodule:
             if name is None and "." in module and bound == module.split(".")[0]:
                 # ``import a.b`` binds ``a``; attribute access walks submodules.
-                head = self.resolver.python(
-                    locator, {"form": "import", "name": module.split(".")[0], "level": 0}
-                )
+                head = self.modules.python(locator, module=module.split(".")[0])
                 if head.status == "resolved" and head.locator:
-                    return [Target("module", head.locator)]
-            return [Target("module", resolved.locator)]
-        return self.module_member(resolved.locator, name, depth + 1)
+                    return [Target("module", head.locator).weaker(head.tier, *head.conditions)]
+            return [Target("module", resolved.locator).weaker(resolved.tier, *resolved.conditions)]
+        return [
+            t.weaker(resolved.tier, *resolved.conditions)
+            for t in self.module_member(resolved.locator, name, depth + 1)
+        ]
 
     def module_member(self, locator: str, name: str, depth: int) -> list[Target]:
         if depth > 6:
@@ -515,11 +878,9 @@ class PythonFlow:
         module = self.views.get((locator, "m"))
         if module is not None and name in module.by_name:
             return self._bound(module, name, None, depth)
-        package = locator.rsplit("/", 1)[0] if locator.endswith("/__init__.py") else None
-        if package is not None:
-            for candidate in (f"{package}/{name}.py", f"{package}/{name}/__init__.py"):
-                if candidate in self.inp.locators:
-                    return [Target("module", candidate)]
+        found = self._exported(locator, name, depth)
+        if found:
+            return found
         if module is None:
             return [_unknown("MODULE_NOT_EXTRACTED")]
         if module.input.scope.summary.get("star_imports"):
@@ -529,22 +890,34 @@ class PythonFlow:
     # ----------------------------------------------------------------- types and classes
 
     def type_of(self, view: ScopeView, shape: dict[str, Any], depth: int) -> list[Target]:
-        """Instance targets for an annotation (``X``, ``m.X``, ``Annotated[X, …]``, ``Optional[X]``)."""  # noqa: E501
+        """Instance targets for an annotation: ``X``, ``m.X``, ``Annotated[X, …]``, unions and
+        ``Optional``, ``type[X]`` and aliases of any of these."""
         k = shape.get("k")
+        if depth > 8:
+            return []
+        if k == "union":
+            items = [i for i in shape.get("items") or [] if i.get("t") != "none"]
+            return self._alternatives(view, items, depth)
         if k == "subscript":
             head = shape.get("value") or {}
-            head_name = (
-                head.get("id") if head.get("k") == "name" else (head.get("path") or [None])[-1]
-            )
+            head_name = _tail(head)
             index = shape.get("index") or []
-            if head_name in {"Annotated", "Optional"} and index:
+            if head_name in {"Annotated", "Final", "ClassVar"} and index:
                 return self.type_of(view, index[0], depth + 1)
+            if head_name in {"Optional", "Union"} and index:
+                items = [i for i in index if i.get("t") != "none"]
+                return self._alternatives(view, items, depth)
+            if head_name in {"type", "Type"} and index:
+                return [
+                    replace(t, kind="class", exact=False)
+                    for t in self.type_of(view, index[0], depth + 1)
+                    if t.kind == "instance"
+                ]
             # Generic external types keep their head (``sessionmaker[Session]``).
-            return [t for t in self.type_of(view, head, depth + 1)]
+            return self.type_of(view, head, depth + 1)
         if k in {"name", "attr"}:
-            found = self.callee_targets(view, shape, None, depth + 1)
             values: list[Target] = []
-            for t in found:
+            for t in self.callee_targets(view, shape, None, min(depth + 1, 5)):
                 if t.kind == "class":
                     values.append(
                         Target("instance", t.locator, t.scope, tier=t.tier, conditions=t.conditions)
@@ -553,14 +926,39 @@ class PythonFlow:
                     values.append(
                         Target("ext_instance", name=t.name, tier=t.tier, conditions=t.conditions)
                     )
-            return values
+            if values:
+                return values
+            aliased = self.alias(view, shape, depth)
+            if aliased is not None:
+                return self.type_of(aliased[0], aliased[1], depth + 1)
         return []
 
-    def param_target(self, view: ScopeView, index: int, depth: int) -> Target:
+    def _alternatives(
+        self, view: ScopeView, items: list[dict[str, Any]], depth: int
+    ) -> list[Target]:
+        found = [t for item in items for t in self.type_of(view, item, depth + 1)]
+        if len(items) < 2:
+            return found
+        return [t.weaker("inferred", "UNION_ALTERNATIVES") for t in found]
+
+    def alias(
+        self, view: ScopeView, shape: dict[str, Any], depth: int = 0
+    ) -> tuple[ScopeView, dict[str, Any]] | None:
+        """The aliased annotation behind ``Name = Annotated[…]`` or ``type Name = …``, possibly
+        imported, with the scope that evaluates it."""
+        found = self.definition(view, shape, depth)
+        if found is None or found[1]["kind"] not in {"assign", "annassign", "type_alias"}:
+            return None
+        value = found[1].get("value") or {}
+        return (
+            (found[0], value) if value.get("k") in {"subscript", "union", "name", "attr"} else None
+        )
+
+    def param_targets(self, view: ScopeView, index: int, depth: int) -> list[Target]:
         scope = view.input.scope
         params = view.parameters
         if index >= len(params):
-            return _unknown("PARAMETER_UNKNOWN")
+            return [_unknown("PARAMETER_UNKNOWN")]
         param = params[index]
         if index == 0 and scope.kind == "method":
             parent = scope.parent_key
@@ -568,68 +966,104 @@ class PythonFlow:
                 decorators = {_tail(d) for d in scope.summary.get("decorators") or []}
                 if "staticmethod" in decorators:
                     pass
-                elif "classmethod" in decorators:
-                    return Target("class", view.input.locator, parent)
+                elif "classmethod" in decorators or scope.name in {
+                    "__new__",
+                    "__init_subclass__",
+                    "__class_getitem__",
+                }:
+                    return [Target("class", view.input.locator, parent)]
                 else:
-                    return Target("instance", view.input.locator, parent)
+                    return [Target("instance", view.input.locator, parent)]
+        outer = self.parent_view(view) or view
+        dependency = self.dependency(view, param)
         annotation = param.get("annotation")
+        if annotation and str(param.get("kind")).startswith("variadic"):
+            annotation = None
         if annotation:
-            typed = self.type_of(view, annotation, depth)
+            typed = self.type_of(outer, annotation, depth)
             if typed:
-                return typed[0].weaker("inferred", "ANNOTATION_TRUSTED")
-        default = param.get("default") or {}
-        provider = self.depends_provider(view, default)
-        if provider is not None:
-            outer = self.parent_view(view) or view
-            for t in self.callee_targets(outer, provider, None, depth + 1):
+                return [t.weaker("inferred", "ANNOTATION_TRUSTED") for t in typed]
+        if dependency is not None and dependency.provider is not None:
+            for t in self.callee_targets(dependency.view, dependency.provider, None, depth + 1):
                 provided = self.provider_type(t, depth)
                 if provided is not None:
-                    return provided.weaker("inferred", "DEPENDS_PROVIDER_RETURN_TYPE")
-        return Target(
-            "param",
-            view.input.locator,
-            scope.key,
-            name=param.get("name"),
-            tier="unknown",
-            conditions=("CALLABLE_PARAMETER",),
-        )
+                    return [provided.weaker("inferred", "DEPENDS_PROVIDER_RETURN_TYPE")]
+        return [
+            Target(
+                "param",
+                view.input.locator,
+                scope.key,
+                name=param.get("name"),
+                tier="unknown",
+                conditions=("CALLABLE_PARAMETER",),
+            )
+        ]
 
     def provider_type(self, provider: Target, depth: int) -> Target | None:
-        view = (
-            self.views.get((provider.locator or "", provider.scope or ""))
-            if provider.kind == "scope"
-            else None
-        )
+        if provider.kind == "class" and provider.locator and provider.scope:
+            return replace(provider, kind="instance")
+        if provider.kind != "scope":
+            return None
+        view = self.views.get((provider.locator or "", provider.scope or ""))
         if view is None:
             return None
-        for shape in view.input.scope.summary.get("returns") or []:
-            if shape.get("k") == "call":
-                for t in self.call_result(view, shape, None, depth + 1):
-                    if t.kind in {"instance", "ext_instance"}:
-                        return t
+        found = self._yielded(view, depth) or self.returned(provider, depth + 1)
+        return next((t for t in found if t.kind in {"instance", "ext_instance"}), None)
+
+    # ----------------------------------------------------------------- FastAPI dependencies
+
+    def dependency(self, view: ScopeView, param: dict[str, Any]) -> _Dependency | None:
+        """The ``Depends``/``Security`` declaration of a parameter: its default, or the metadata
+        of its ``Annotated`` annotation, written in place or through an alias."""
+        outer = self.parent_view(view) or view
+        found = self.depends(outer, param.get("default") or {})
+        if found is not None:
+            return replace(found, name=param.get("name"), annotation=param.get("annotation"))
+        where, shape = outer, param.get("annotation") or {}
+        for _ in range(6):
+            if shape.get("k") == "subscript" and _tail(shape.get("value") or {}) == "Annotated":
+                items = shape.get("index") or [{}]
+                for extra in reversed(items[1:]):
+                    found = self.depends(where, extra)
+                    if found is not None:
+                        return replace(found, name=param.get("name"), annotation=items[0])
+                shape = items[0]
+                continue
+            if shape.get("k") not in {"name", "attr"}:
+                return None
+            aliased = self.alias(where, shape)
+            if aliased is None:
+                return None
+            where, shape = aliased
         return None
 
-    def depends_provider(self, view: ScopeView, default: dict[str, Any]) -> dict[str, Any] | None:
-        """The provider shape of ``Depends(p)``/``Security(p)`` (the callee bound to FastAPI)."""
-        if default.get("k") != "call":
+    def depends(self, view: ScopeView, shape: dict[str, Any]) -> _Dependency | None:
+        """``Depends(p)``/``Security(p)`` when the callee is bound to FastAPI's, under any name."""
+        if shape.get("k") == "name":
+            defined = self.definition(view, shape)
+            value = (defined[1].get("value") or {}) if defined else {}
+            return self.depends(defined[0], value) if defined and value.get("k") == "call" else None
+        if shape.get("k") != "call":
             return None
-        if _tail(default.get("callee") or {}) not in {"Depends", "Security"}:
+        bound = self.callee_targets(view, shape.get("callee") or {}, None, 0)
+        if not any(
+            t.kind == "external"
+            and (t.name or "").startswith("fastapi")
+            and (t.name or "").rsplit(".", 1)[-1] in {"Depends", "Security"}
+            for t in bound
+        ):
             return None
-        parent = self.parent_view(view) or view
-        bound = self.callee_targets(parent, default.get("callee") or {}, None, 0)
-        if not any(t.kind == "external" and (t.name or "").startswith("fastapi") for t in bound):
-            return None
-        args = default.get("args") or []
-        if args:
-            return dict(args[0])
-        for kw in default.get("kwargs") or []:
+        args = shape.get("args") or []
+        provider = dict(args[0]) if args else None
+        for kw in shape.get("kwargs") or []:
             if kw.get("kw") == "dependency":
-                return dict(kw.get("shape") or {})
-        return {"k": "class_dependency"}
+                provider = dict(kw.get("shape") or {})
+        return _Dependency(view, shape, provider)
 
     def mro(self, cls: tuple[str, str]) -> tuple[list[tuple[str, str]], bool]:
         """C3 linearisation over resolved repository bases; ``complete`` is False when a base is
-        external, builtin other than ``object``, or unresolved (``MRO_INCOMPLETE``)."""
+        external (other than ``object``, ``ABC``, ``Generic`` and ``Protocol``) or unresolved:
+        a method may then come from a base that is not visible (``MRO_INCOMPLETE``)."""
         if cls in self._mro:
             return self._mro[cls]
         self._mro[cls] = ([cls], False)  # cycle guard
@@ -642,14 +1076,20 @@ class PythonFlow:
         complete = True
         base_mros: list[list[tuple[str, str]]] = []
         for base in info.bases:
-            targets = self.callee_targets(defining, base, None, 1) if defining else []
+            targets = self.base_targets(defining, base) if defining else []
             classes = [t for t in targets if t.kind == "class" and t.locator and t.scope]
-            if len(classes) == 1:
+            if len(classes) == 1 == len(targets):
                 sub, ok = self.mro((classes[0].locator, classes[0].scope))  # type: ignore[arg-type]
                 base_mros.append(list(sub))
                 complete = complete and ok
             elif not (
-                len(targets) == 1 and targets[0].kind == "builtin" and targets[0].name == "object"
+                len(targets) == 1
+                and (
+                    targets[0].kind == "builtin"
+                    and targets[0].name == "object"
+                    or targets[0].kind == "external"
+                    and targets[0].name in _INERT_BASES
+                )
             ):
                 complete = False
         merged = _c3([cls], base_mros + [[m[0] for m in base_mros]] if base_mros else [])
@@ -657,45 +1097,122 @@ class PythonFlow:
         self._mro[cls] = result
         return result
 
+    def base_targets(self, defining: ScopeView, base: dict[str, Any]) -> list[Target]:
+        """A base class, without its type arguments (``Repo[Item]``)."""
+        shape = base.get("value") or {} if base.get("k") == "subscript" else base
+        return self.callee_targets(defining, shape, None, 1)
+
     def method(self, cls: tuple[str, str], name: str) -> tuple[Target | None, bool]:
         order, complete = self.mro(cls)
+        found = self._method_in(order, name)
+        if found is None:
+            return None, complete
+        sure = found.receiver == cls or complete
+        return replace(
+            found.weaker("derived" if sure else "inferred", *(() if sure else ("MRO_INCOMPLETE",))),
+            receiver=cls,
+        ), complete
+
+    def _method_in(self, order: list[tuple[str, str]], name: str) -> Target | None:
+        """The first definition of ``name`` in an MRO; ``receiver`` is the defining class."""
         for item in order:
             info = self.classes.get(item)
             if info and name in info.methods:
-                tier = "derived" if item == cls or complete else "inferred"
-                conditions = () if item == cls or complete else ("MRO_INCOMPLETE",)
-                return Target(
-                    "scope", item[0], info.methods[name], tier=tier, conditions=conditions
-                ), complete
-        return None, complete
+                return Target("scope", item[0], info.methods[name], receiver=item)
+        return None
 
     def subclasses(self, cls: tuple[str, str]) -> list[tuple[str, str]]:
-        return [other for other in self.classes if other != cls and cls in self.mro(other)[0]]
+        if self._subclasses is None:
+            found: dict[tuple[str, str], list[tuple[str, str]]] = {}
+            for other in self.classes:
+                for base in self.mro(other)[0]:
+                    if base != other:
+                        found.setdefault(base, []).append(other)
+            self._subclasses = found
+        return self._subclasses.get(cls, [])
 
-    def field_type(self, cls: tuple[str, str], attribute: str, depth: int) -> list[Target]:
-        """``self.attr`` types from stores in the class's methods (``__init__`` first)."""
-        order, _ = self.mro(cls)
-        for item in order:
-            info = self.classes.get(item)
-            if info is None:
-                continue
-            for method_name in sorted(info.methods, key=lambda n: n != "__init__"):
-                view = self.views.get((item[0], info.methods[method_name]))
-                if view is None:
+    def _field_annotation(
+        self, cls: tuple[str, str], attribute: str
+    ) -> tuple[ScopeView, dict[str, Any]] | None:
+        """The declared type of an attribute: ``x: T`` in a class body or ``self.x: T``."""
+        for item in self.mro(cls)[0]:
+            body = self.views.get(item)
+            for binding in body.by_name.get(attribute, []) if body else []:
+                if binding["kind"] == "annotation" and body is not None:
+                    return body, (binding.get("value") or {}).get("shape") or {}
+            for view, name in self._method_views(item):
+                for binding in view.by_name.get(f"{name}.{attribute}", []):
+                    if binding["kind"] == "attribute_annotation":
+                        return view, (binding.get("value") or {}).get("shape") or {}
+        return None
+
+    def _method_views(self, cls: tuple[str, str]) -> list[tuple[ScopeView, str]]:
+        """A class's methods with the name of their first parameter, ``__init__`` first."""
+        info = self.classes.get(cls)
+        found: list[tuple[ScopeView, str]] = []
+        for method in sorted(info.methods, key=lambda n: (n != "__init__", n)) if info else ():
+            assert info is not None
+            view = self.views.get((cls[0], info.methods[method]))
+            if view is not None and view.parameters:
+                found.append((view, str(view.parameters[0].get("name"))))
+        return found
+
+    def field_type(self, cls: tuple[str, str], attribute: str) -> list[Target]:
+        """``self.attr``: its declared type, else every value the class and its bases store in
+        it. Different stored types are alternatives; a store that does not resolve is stated."""
+        key = (cls, attribute)
+        if key in self._fields:
+            return self._fields[key]
+        if ("field", *key) in self._active:
+            self._cut += 1
+            return [_unknown("FIELD_TYPE_RECURSION")]
+        cut = self._cut
+        self._active.add(("field", *key))
+        try:
+            values = self._field_types(cls, attribute)
+        finally:
+            self._active.discard(("field", *key))
+        if self._cut == cut:
+            self._fields[key] = values
+        return values
+
+    def _field_types(self, cls: tuple[str, str], attribute: str) -> list[Target]:
+        declared = self._field_annotation(cls, attribute)
+        if declared is not None:
+            typed = self.type_of(declared[0], declared[1], 1)
+            if typed:
+                return [t.weaker("inferred", "FIELD_ANNOTATION_TRUSTED") for t in typed]
+        found: list[Target] = []
+        unresolved = False
+        for item in self.mro(cls)[0]:
+            body = self.views.get(item)
+            stores = [
+                (body, binding)
+                for binding in (body.by_name.get(attribute, []) if body else [])
+                if binding["kind"] in {"assign", "annassign"}
+            ]
+            for view, name in self._method_views(item):
+                stores += [
+                    (view, binding)
+                    for binding in view.by_name.get(f"{name}.{attribute}", [])
+                    if binding["kind"] == "attribute_store"
+                ]
+            for owner, store in stores:
+                value = store.get("value") or {}
+                if owner is None or value.get("t") == "none":
                     continue
-                stores = view.by_name.get(f"self.{attribute}") or []
-                for store in stores:
-                    found = self.value_targets(
-                        view, store.get("value") or {}, store["node"], depth + 1
-                    )
-                    typed = [
-                        t
-                        for t in found
-                        if t.kind in {"instance", "ext_instance", "class", "scope", "module"}
-                    ]
-                    if typed:
-                        return [t.weaker("inferred", "FIELD_TYPE_FROM_ASSIGNMENT") for t in typed]
-        return [_unknown("RECEIVER_TYPE_UNKNOWN")]
+                made = self.value_targets(owner, value, store["node"], 1)
+                found += [t for t in made if t.kind in _VALUES]
+                unresolved = unresolved or any(t.kind not in _VALUES for t in made)
+        if not found:
+            return [_unknown("RECEIVER_TYPE_UNKNOWN")]
+        values = self._merge(found, 1)
+        conditions = (
+            "FIELD_TYPE_FROM_ASSIGNMENT",
+            *(("FIELD_ASSIGNED_SEVERAL_TYPES",) if len(values) > 1 else ()),
+            *(("FIELD_STORE_UNRESOLVED",) if unresolved else ()),
+        )
+        return [t.weaker("inferred", *conditions) for t in values]
 
     # ----------------------------------------------------------------- callees
 
@@ -714,8 +1231,16 @@ class PythonFlow:
         return [_unknown("DYNAMIC_CALLEE")]
 
     def attribute(
-        self, view: ScopeView, shape: dict[str, Any], node: int | None, depth: int, *, final: bool
+        self,
+        view: ScopeView,
+        shape: dict[str, Any],
+        node: int | None,
+        depth: int,
+        *,
+        final: bool,
+        read: list[Target] | None = None,
     ) -> list[Target]:
+        """Follow an attribute chain. ``read`` collects the property getters it runs."""
         root = shape.get("root") or {}
         path = list(shape.get("path") or [])
         if root.get("k") == "call" and _tail(root.get("callee") or {}) == "super":
@@ -732,9 +1257,29 @@ class PythonFlow:
             last = index == len(path) - 1
             nxt: list[Target] = []
             for t in current:
-                nxt.extend(self._member(t, attribute, last and final, depth))
+                for found in self._member(t, attribute, last and final, depth):
+                    getter = self._getter(found)
+                    if getter is None:
+                        nxt.append(found)
+                        continue
+                    if read is not None:
+                        read.append(found)
+                    nxt += [
+                        _unknown("PROPERTY_VALUE_UNKNOWN") if v.kind == "unknown" else v
+                        for v in self.returned(found, depth + 1)
+                    ]
             current = self._merge(nxt, 1)
         return current
+
+    def _getter(self, t: Target) -> ScopeView | None:
+        """The method behind a property found through an instance."""
+        if t.kind != "scope" or t.receiver is None:
+            return None
+        view = self.views.get((t.locator or "", t.scope or ""))
+        if view is None or view.input.scope.kind != "method":
+            return None
+        names = set(self.decorator_names(view))
+        return view if names & {"property", "functools.cached_property"} else None
 
     def _super(self, view: ScopeView) -> list[Target]:
         cursor: ScopeView | None = view
@@ -743,19 +1288,10 @@ class PythonFlow:
         if cursor is None or not cursor.input.scope.parent_key:
             return [_unknown("SUPER_OUTSIDE_METHOD")]
         cls = (cursor.input.locator, cursor.input.scope.parent_key)
-        order, complete = self.mro(cls)
+        order, _ = self.mro(cls)
         if len(order) < 2:
             return [_unknown("MRO_INCOMPLETE")]
-        nxt = order[1]
-        return [
-            Target(
-                "instance",
-                nxt[0],
-                nxt[1],
-                conditions=() if complete else ("MRO_INCOMPLETE",),
-                tier="derived" if complete else "inferred",
-            )
-        ]
+        return [Target("super", *cls)]
 
     def _member(self, t: Target, attribute: str, final: bool, depth: int) -> list[Target]:
         if t.kind == "module" and t.locator:
@@ -763,21 +1299,45 @@ class PythonFlow:
                 x.weaker(t.tier, *t.conditions)
                 for x in self.module_member(t.locator, attribute, depth + 1)
             ]
+        if t.kind == "super" and t.locator and t.scope:
+            cls = (t.locator, t.scope)
+            order, complete = self.mro(cls)
+            found = self._method_in(order[1:], attribute)
+            if found is None:
+                return [_unknown("ATTRIBUTE_NOT_FOUND" if complete else "MRO_INCOMPLETE")]
+            weak = () if complete else ("MRO_INCOMPLETE",)
+            return [
+                replace(
+                    found.weaker("derived" if complete else "inferred", *weak),
+                    receiver=cls,
+                    after=True,
+                )
+            ]
         if t.kind in {"class", "instance"} and t.locator and t.scope:
             cls = (t.locator, t.scope)
             found, complete = self.method(cls, attribute)
             if found is not None:
-                return [found.weaker(t.tier, *t.conditions)]
-            info = self.classes.get(cls)
-            if info is not None and t.kind == "instance" and not final:
-                return [
-                    x.weaker(t.tier, *t.conditions) for x in self.field_type(cls, attribute, depth)
-                ]
-            if info is not None and t.kind == "instance" and final:
-                typed = self.field_type(cls, attribute, depth)
-                if any(x.kind in {"scope"} for x in typed):
-                    return typed
-            return [_unknown("MRO_INCOMPLETE" if not complete else "ATTRIBUTE_NOT_FOUND")]
+                return [replace(found.weaker(t.tier, *t.conditions), exact=t.exact)]
+            if t.kind == "instance":
+                typed = self.field_type(cls, attribute)
+                if any(x.kind != "unknown" for x in typed):
+                    return [x.weaker(t.tier, *t.conditions) for x in typed]
+            below = not t.exact and any(
+                self._method_in(self.mro(sub)[0], attribute) for sub in self.subclasses(cls)
+            )
+            return [
+                Target(
+                    "unknown",
+                    name="ATTRIBUTE_ONLY_IN_SUBCLASSES"
+                    if below
+                    else "ATTRIBUTE_NOT_FOUND"
+                    if complete
+                    else "MRO_INCOMPLETE",
+                    scope=attribute if below else None,
+                    tier="unknown",
+                    receiver=cls if below else None,
+                )
+            ]
         if t.kind == "external":
             return [
                 Target(
@@ -806,6 +1366,8 @@ class PythonFlow:
     def run(self) -> None:
         for (locator, key), view in sorted(self.views.items()):
             sc = view.input
+            decorators = self.decorator_names(view)
+            cls = (locator, key if sc.scope.kind == "class_body" else sc.scope.parent_key or "")
             node = self.em.node(
                 scope_key(locator, key),
                 "function" if sc.scope.kind in {"function", "method"} else "scope",
@@ -818,6 +1380,16 @@ class PythonFlow:
                     "truncated": sc.scope.truncated,
                     "identity": self.identity_of.get((locator, key)),
                     "language": "Python",
+                    **({"decorators": decorators} if decorators else {}),
+                    # A base that is not visible may call or override members of the class.
+                    **(
+                        {"bases_incomplete": True}
+                        if sc.scope.kind in {"method", "class_body"}
+                        and cls in self.classes
+                        and not self.mro(cls)[1]
+                        else {}
+                    ),
+                    **self._unresolved_references(view),
                 },
                 [self.em.scope_ev(sc)],
             )
@@ -839,6 +1411,8 @@ class PythonFlow:
                 )
             for callsite in sc.scope.callsites:
                 self.callsite(view, callsite)
+            self.declarations(view)
+            self.references(view)
             self.iteration(view)
             self.managers(view)
             self.transactions(view)
@@ -854,6 +1428,22 @@ class PythonFlow:
                         {"phase": "definition", "cfg_node": cfg_node},
                         [self.em.scope_ev(sc)],
                     )
+        for locator, key in anonymous_values(self.views):
+            view = self.views[(locator, key)]
+            self.em.uses(
+                "references_value",
+                scope_key(locator, view.input.scope.parent_key or "m"),
+                [
+                    (
+                        scope_key(locator, key),
+                        "observed",
+                        ("FUNCTION_VALUE_CREATED_HERE",),
+                        view.input.scope.span.start_line,
+                    )
+                ],
+                RULES["references"],
+                [self.em.scope_ev(view.input)],
+            )
 
     def callsite(self, view: ScopeView, callsite: FlowCallsite) -> None:
         sc, em = view.input, self.em
@@ -884,7 +1474,7 @@ class PythonFlow:
             {"ordinal": callsite.ordinal},
             [ev],
         )
-        targets = self.callee_targets(view, callsite.callee, callsite.cfg_node)
+        targets = [called for t in self.targets(view, callsite) for called in self.called(t)]
         if len(targets) > FANOUT:
             em.edge(
                 "unresolved",
@@ -900,6 +1490,22 @@ class PythonFlow:
         for t in targets:
             self.emit_target(view, callsite, key, ev, t)
         self.frameworks(view, callsite, key, ev, targets)
+
+    def targets(self, view: ScopeView, callsite: FlowCallsite) -> list[Target]:
+        """Resolved callees of a callsite, computed once."""
+        key = (view.input.locator, view.input.scope.key, callsite.ordinal)
+        if key not in self._called:
+            self._called[key] = self.callee_targets(view, callsite.callee, callsite.cfg_node)
+        return self._called[key]
+
+    def called(self, t: Target) -> list[Target]:
+        """What runs when ``t`` is called: an instance runs its class's ``__call__``."""
+        if t.kind != "instance":
+            return [t]
+        return [
+            x if x.kind != "unknown" else _unknown("INSTANCE_NOT_CALLABLE")
+            for x in self._member(t, "__call__", True, 1)
+        ]
 
     def emit_target(
         self, view: ScopeView, callsite: FlowCallsite, key: str, ev: str, t: Target
@@ -935,14 +1541,10 @@ class PythonFlow:
                 [ev],
             )
             self.callbacks(view, callsite, key, ev, callee)
-            if (
-                t.tier != "unknown"
-                and callee
-                and callee.input.scope.kind == "method"
-                and callsite.callee.get("k") == "attr"
-            ):
-                self.dispatch(callsite, key, ev, t)
-                self.protocol_candidates(key, ev, callee)
+            if t.tier != "unknown" and callee and callee.input.scope.kind == "method":
+                self.dispatch(key, ev, t)
+                if not t.after:
+                    self.protocol_candidates(key, ev, callee)
         elif t.kind == "generator_method" and t.locator and t.scope:
             relation, thrown = _GENERATOR_METHODS[t.name or ""]
             em.edge(
@@ -957,7 +1559,7 @@ class PythonFlow:
             )
         elif t.kind == "class" and t.locator and t.scope:
             self.construct(callsite, key, ev, t)
-        elif t.kind in {"external", "method_of_ext"}:
+        elif t.kind in {"external", "method_of_ext", "ext_instance"}:
             package = (t.name or "?").split(".")[0]
             boundary = em.node(
                 f"external:{package}", "integration_boundary", package, None, {"package": package}
@@ -1015,17 +1617,35 @@ class PythonFlow:
                 {},
                 [ev],
             )
+            if code == "ATTRIBUTE_ONLY_IN_SUBCLASSES" and t.receiver is not None:
+                self._candidates(key, ev, t.receiver, str(t.scope), None, False)
 
-    def dispatch(self, callsite: FlowCallsite, key: str, ev: str, t: Target) -> None:
+    def dispatch(self, key: str, ev: str, t: Target) -> None:
+        """Overrides the receiver may select at run time. None when its class is exact."""
         callee = self.views.get((t.locator or "", t.scope or ""))
-        if callee is None or not callee.input.scope.parent_key or not callee.input.scope.name:
+        if t.exact or t.receiver is None or callee is None or not callee.input.scope.name:
             return
-        cls = (callee.input.locator, callee.input.scope.parent_key)
-        candidates: list[Target] = []
-        for sub in self.subclasses(cls):
-            info = self.classes[sub]
-            if callee.input.scope.name in info.methods:
-                candidates.append(Target("scope", sub[0], info.methods[callee.input.scope.name]))
+        self._candidates(
+            key, ev, t.receiver, callee.input.scope.name, (t.locator or "", t.scope or ""), t.after
+        )
+
+    def _candidates(
+        self,
+        key: str,
+        ev: str,
+        receiver: tuple[str, str],
+        name: str,
+        found: tuple[str, str] | None,
+        after: bool,
+    ) -> None:
+        """``dispatch_candidate`` edges for subclasses of ``receiver``. ``after`` looks the name
+        up behind ``receiver`` in each subclass's MRO, as a cooperative ``super()`` call does."""
+        candidates: dict[tuple[str, str], None] = {}
+        for sub in self.subclasses(receiver):
+            order = self.mro(sub)[0]
+            chosen = self._method_in(order[order.index(receiver) + 1 :] if after else order, name)
+            if chosen is not None and (chosen.locator or "", chosen.scope or "") != found:
+                candidates[(chosen.locator or "", chosen.scope or "")] = None
         if len(candidates) > FANOUT:
             self.em.edge(
                 "unresolved",
@@ -1034,21 +1654,126 @@ class PythonFlow:
                 "unknown",
                 RULES["py_resolution"],
                 ("DISPATCH_FANOUT",),
-                {},
+                {"candidates": len(candidates)},
                 [ev],
             )
             return
-        for c in candidates:
+        for locator, scope in sorted(candidates):
             self.em.edge(
                 "dispatch_candidate",
                 key,
-                scope_key(c.locator or "", c.scope or ""),
+                scope_key(locator, scope),
                 "inferred",
                 RULES["py_resolution"],
-                ("VIRTUAL_DISPATCH_CANDIDATES",),
+                ("COOPERATIVE_SUPER_CANDIDATES" if after else "VIRTUAL_DISPATCH_CANDIDATES",),
                 {},
                 [ev],
             )
+
+    # ----------------------------------------------------------------- declarations and values
+
+    def _use(self, relation: str, view: ScopeView, uses: list[tuple[Target, int | None]]) -> None:
+        self.em.uses(
+            relation,
+            scope_key(view.input.locator, view.input.scope.key),
+            [
+                (scope_key(t.locator, t.scope), t.tier, t.conditions, line)
+                for t, line in uses
+                if t.kind in {"scope", "class"} and t.locator and t.scope
+            ],
+            RULES["references"],
+            [self.em.scope_ev(view.input)],
+        )
+
+    def declarations(self, view: ScopeView) -> None:
+        """``decorated_by``, ``inherits`` and ``references_type`` of one declaration."""
+        scope, outer = view.input.scope, self.parent_view(view) or view
+        line = scope.span.start_line
+        self._use(
+            "decorated_by",
+            view,
+            [
+                (t, line)
+                for d in scope.summary.get("decorators") or []
+                for t in self.callee_targets(
+                    outer, (d.get("callee") if d.get("k") == "call" else d) or {}, None
+                )
+            ],
+        )
+        if scope.kind == "class_body":
+            self._use(
+                "inherits",
+                view,
+                [
+                    (t, line)
+                    for base in scope.summary.get("bases") or []
+                    for t in self.base_targets(outer, base)
+                ],
+            )
+        annotations = [
+            (outer, shape)
+            for shape in (
+                *(p.get("annotation") for p in view.parameters),
+                scope.summary.get("return_annotation"),
+            )
+            if shape
+        ] + [
+            (view, (b.get("value") or {}).get("shape") or {})
+            for b in view.bindings
+            if b["kind"] in {"annotation", "attribute_annotation"}
+        ]
+        self._use(
+            "references_type",
+            view,
+            [
+                (t, line)
+                for owner, shape in annotations
+                for name in _names(shape)
+                for t in self.callee_targets(owner, name, None)
+                if t.kind == "class"
+            ],
+        )
+
+    def references(self, view: ScopeView) -> None:
+        """Functions and classes read as values (``references_value``) and property getters an
+        attribute read runs (``reads_property``). A callee is a callsite, not a reference."""
+        values: list[tuple[Target, int | None]] = []
+        getters: list[tuple[Target, int | None]] = []
+        for ref in view.input.scope.summary.get("value_refs") or []:
+            shape, line = ref["shape"], ref.get("line")
+            read: list[Target] = []
+            if shape.get("k") == "attr":
+                found = self.attribute(view, shape, ref["node"], 0, final=False, read=read)
+            else:
+                found = self.lookup(view, shape["id"], ref["node"])
+            getters += [(t, line) for t in read]
+            if not ref.get("receiver") and not read:
+                values += [(t, line) for t in found]
+        self._use("references_value", view, values)
+        self._use("reads_property", view, getters)
+
+    def _unresolved_references(self, view: ScopeView) -> dict[str, Any]:
+        """Names of repository declarations a scope reads without the read being resolved. They
+        are possible uses, so "nothing uses it" cannot be claimed for those names."""
+        names: set[str] = set()
+        for ref in view.input.scope.summary.get("value_refs") or []:
+            shape = ref["shape"]
+            tail = _tail(shape)
+            if ref.get("receiver") or tail not in self.known:
+                continue
+            found = (
+                self.attribute(view, shape, ref["node"], 0, final=False)
+                if shape.get("k") == "attr"
+                else self.lookup(view, shape["id"], ref["node"])
+            )
+            if not found or any(t.kind in {"unknown", "param"} for t in found):
+                names.add(tail)
+        values: dict[str, Any] = {}
+        if names:
+            values["unresolved_references"] = sorted(names)[:UNRESOLVED_NAMES]
+        if len(names) > UNRESOLVED_NAMES or view.input.scope.summary.get("value_refs_dropped"):
+            values["unresolved_references_truncated"] = True
+        return values
 
     def callbacks(
         self, view: ScopeView, callsite: FlowCallsite, key: str, ev: str, callee: ScopeView | None
@@ -1069,7 +1794,7 @@ class PythonFlow:
             )
             if not matched:
                 continue
-            for t in self.callee_targets(view, argument.get("shape") or {}, callsite.cfg_node):
+            for t in self.value_targets(view, argument.get("shape") or {}, callsite.cfg_node, 0):
                 if t.kind == "scope" and t.locator and t.scope:
                     self.em.edge(
                         "invokes_callback",
@@ -1602,13 +2327,31 @@ class PythonFlow:
         em = self.em
         names = {t.name for t in targets if t.kind in {"external", "method_of_ext"}}
         # asyncio scheduling (py-async-semantics.v2)
-        if names & {"asyncio.create_task", "asyncio.ensure_future"} or any(
-            (n or "").endswith("TaskGroup.create_task") for n in names
+        if names & _TASK_STARTERS or any(
+            (n or "").startswith("asyncio.") and (n or "").endswith(".create_task") for n in names
         ):
             self._scheduled(view, callsite, key, ev, "asyncio_task")
-        if "asyncio.run" in names:
+        for name, position in self._thread_runs(targets):
+            self._threaded(view, callsite, key, ev, name, position)
+        if "asyncio.run" in names or any((n or "").endswith(".run_until_complete") for n in names):
             for argument in callsite.arguments[:1]:
-                for target in self._inner_call_targets(view, argument.get("shape") or {}):
+                made, opaque = self._coroutines(
+                    view, argument.get("shape") or {}, callsite.cfg_node
+                )
+                if opaque:
+                    self._gap(key, ev, "py_async", "SCHEDULED_TARGET_UNRESOLVED")
+                for t in made:
+                    target = scope_key(t.locator or "", t.scope or "")
+                    em.edge(
+                        "awaits",
+                        key,
+                        target,
+                        t.weaker("derived").tier,
+                        RULES["py_async"],
+                        ("RUNS_EVENT_LOOP", *t.conditions),
+                        {"awaited": False},
+                        [ev],
+                    )
                     em.entry(
                         "asyncio_run",
                         key,
@@ -1619,16 +2362,21 @@ class PythonFlow:
                     )
         if "asyncio.gather" in names:
             for argument in callsite.arguments:
-                inner = argument.get("shape") or {}
-                inner = inner.get("value", inner) if inner.get("k") == "starred" else inner
-                for t in self._inner_call_targets(view, inner):
+                if argument.get("kw") == "return_exceptions":
+                    continue
+                made, opaque = self._coroutines(
+                    view, argument.get("shape") or {}, callsite.cfg_node
+                )
+                if opaque:
+                    self._gap(key, ev, "py_async", "SCHEDULED_TARGET_UNRESOLVED")
+                for t in made:
                     em.edge(
                         "awaits",
                         key,
-                        t,
+                        scope_key(t.locator or "", t.scope or ""),
                         "inferred",
                         RULES["py_async"],
-                        ("ORDER_NOT_DETERMINED",),
+                        ("ORDER_NOT_DETERMINED", *t.conditions),
                         {"all": True},
                         [ev],
                     )
@@ -1656,59 +2404,168 @@ class PythonFlow:
                     None,
                     {"order": "after_response_send"},
                 )
-                args = [a for a in callsite.arguments if a.get("pos") == 0]
-                for task in (
-                    self.callee_targets(view, args[0]["shape"], callsite.cfg_node) if args else []
-                ):
-                    if task.kind == "scope" and task.locator and task.scope:
-                        resource = any(
-                            self._yield_backed(view, (a.get("shape") or {}).get("id"), 0)
-                            for a in callsite.arguments
-                            if a.get("pos") != 0 and (a.get("shape") or {}).get("k") == "name"
-                        )
-                        conditions = (
-                            "ANNOTATION_TRUSTED",
-                            *task.conditions,
-                            *(("BACKGROUND_TASK_USES_DEPENDENCY_RESOURCE",) if resource else ()),
-                        )
-                        self.background.setdefault(
-                            scope_key(view.input.locator, view.input.scope.key), []
-                        ).append((key, scope_key(task.locator, task.scope), conditions))
-                        em.edge(
-                            "registers",
-                            key,
-                            scope_key(task.locator, task.scope),
-                            "inferred",
-                            RULES["fastapi"],
-                            conditions,
-                            {"scheduler": "fastapi_background"},
-                            [ev],
-                        )
-                        em.edge(
-                            "scheduled_by",
-                            scheduler,
-                            scope_key(task.locator, task.scope),
-                            "inferred",
-                            RULES["fastapi"],
-                            (),
-                            {"after": "response_send"},
-                            [ev],
-                        )
+                self._background(view, callsite, key, ev, scheduler, 0)
+        if any(
+            n in {"starlette.background.BackgroundTask", "fastapi.background.BackgroundTask"}
+            for n in names
+        ):
+            scheduler = em.node(
+                "scheduler:fastapi_background",
+                "scheduler",
+                "FastAPI background tasks",
+                None,
+                {"order": "after_response_send"},
+            )
+            self._background(view, callsite, key, ev, scheduler, 0)
         self.sqlalchemy(view, callsite, key, ev, targets)
 
-    def _inner_call_targets(self, view: ScopeView, shape: dict[str, Any]) -> list[str]:
-        if shape.get("k") != "call" or shape.get("callsite") is None:
-            return []
-        inner = next(
-            (c for c in view.input.scope.callsites if c.ordinal == shape["callsite"]), None
+    def _gap(self, key: str, ev: str, rule: str, *codes: str) -> None:
+        self.em.edge(
+            "unresolved", key, None, "unknown", RULES[rule], tuple(sorted(set(codes))), {}, [ev]
         )
-        if inner is None:
-            return []
+
+    def _callables(self, view: ScopeView, shape: dict[str, Any], node: int) -> list[Target]:
+        """What a callable given as an argument runs, one entry per target or unknown."""
         return [
-            scope_key(t.locator or "", t.scope or "")
-            for t in self.callee_targets(view, inner.callee, inner.cfg_node)
-            if t.kind == "scope"
+            called for t in self.value_targets(view, shape, node, 0) for called in self.called(t)
         ]
+
+    def _background(
+        self, view: ScopeView, callsite: FlowCallsite, key: str, ev: str, scheduler: str, pos: int
+    ) -> None:
+        """A task that runs after the response: ``registers`` it, or states that the task given
+        here is not known."""
+        em = self.em
+        shape = next(
+            (
+                a.get("shape") or {}
+                for a in callsite.arguments
+                if a.get("pos") == pos or a.get("kw") == "func"
+            ),
+            None,
+        )
+        tasks = self._callables(view, shape, callsite.cfg_node) if shape else []
+        resource = any(
+            self._yield_backed(view, (a.get("shape") or {}).get("id"), 0)
+            for a in callsite.arguments
+            if a.get("pos") != pos and (a.get("shape") or {}).get("k") == "name"
+        )
+        if not tasks or any(t.kind != "scope" for t in tasks):
+            codes = {t.name or t.kind.upper() for t in tasks if t.kind == "unknown"}
+            self._gap(key, ev, "fastapi", "BACKGROUND_TASK_UNRESOLVED", *codes)
+        for task in tasks:
+            if task.kind != "scope" or not task.locator or not task.scope:
+                continue
+            conditions = (
+                "ANNOTATION_TRUSTED",
+                *task.conditions,
+                *(("BACKGROUND_TASK_USES_DEPENDENCY_RESOURCE",) if resource else ()),
+            )
+            target = scope_key(task.locator, task.scope)
+            self.background.setdefault(
+                scope_key(view.input.locator, view.input.scope.key), []
+            ).append((key, target, conditions))
+            em.edge(
+                "registers",
+                key,
+                target,
+                "inferred",
+                RULES["fastapi"],
+                conditions,
+                {"scheduler": "fastapi_background"},
+                [ev],
+            )
+            em.edge(
+                "scheduled_by",
+                scheduler,
+                target,
+                "inferred",
+                RULES["fastapi"],
+                (),
+                {"after": "response_send"},
+                [ev],
+            )
+            self.dispatch(key, ev, task)
+
+    def _coroutines(
+        self, view: ScopeView, shape: dict[str, Any], node: int
+    ) -> tuple[list[Target], bool]:
+        """(coroutine functions an awaitable argument runs, whether some part is unknown). The
+        argument is a call, a variable holding one, or a (starred) collection or comprehension
+        of calls. An external awaitable is not a repository coroutine and leaves no gap."""
+        if shape.get("k") == "starred":
+            shape = shape.get("value") or {}
+        if shape.get("k") == "scope":
+            inner = self.views.get((view.input.locator, str(shape.get("key"))))
+            if inner is None or inner.input.scope.kind not in {
+                "comprehension",
+                "generator_expression",
+            }:
+                return [], True
+            made = [
+                t.weaker("inferred", "CREATED_IN_COMPREHENSION")
+                for c in inner.input.scope.callsites
+                if not c.awaited
+                for t in self.targets(inner, c)
+                if t.kind == "scope" and self._is_coroutine(t)
+            ]
+            return made, not made
+        if shape.get("k") == "collection":
+            parts = [self._coroutines(view, item, node) for item in shape.get("items") or []]
+            whole = int(shape.get("size") or 0) <= len(parts)
+            return [t for found, _ in parts for t in found], not whole or any(o for _, o in parts)
+        found = self.value_targets(view, shape, node, 0)
+        made = [replace(t, kind="scope") for t in found if t.kind == "coroutine"]
+        if not made and shape.get("k") == "name":
+            defined = self.definition(view, shape)
+            value = (defined[1].get("value") or {}) if defined else {}
+            if defined and value.get("k") in {"scope", "collection"}:
+                return self._coroutines(defined[0], value, defined[1]["node"])
+        known = {"coroutine", "ext_instance", "external", "instance"}
+        return made, not found or any(t.kind not in known for t in found)
+
+    def _is_coroutine(self, t: Target) -> bool:
+        view = self.views.get((t.locator or "", t.scope or ""))
+        return view is not None and view.input.scope.callable_kind == "coroutine_function"
+
+    def _thread_runs(self, targets: list[Target]) -> list[tuple[str, int]]:
+        found: list[tuple[str, int]] = []
+        for t in targets:
+            name = t.name or ""
+            if t.kind == "external" and name in _THREAD_RUNNERS:
+                found.append((name, _THREAD_RUNNERS[name]))
+            elif t.kind == "method_of_ext" and (
+                name.startswith(_EXECUTORS) and name.rsplit(".", 1)[-1] in {"submit", "map"}
+            ):
+                found.append((name, 0))
+            elif name.startswith("asyncio.") and name.endswith(".run_in_executor"):
+                found.append((name, 1))
+            elif t.kind == "external" and name in {"threading.Thread", "threading.Timer"}:
+                found.append((name, 1))
+        return found
+
+    def _threaded(
+        self, view: ScopeView, callsite: FlowCallsite, key: str, ev: str, name: str, position: int
+    ) -> None:
+        """A callable handed to another thread runs, with no order relative to this scope."""
+        for argument in callsite.arguments:
+            if argument.get("pos") != position and argument.get("kw") not in {"target", "function"}:
+                continue
+            for t in self._callables(view, argument.get("shape") or {}, callsite.cfg_node):
+                if t.kind == "scope" and t.locator and t.scope:
+                    self.em.edge(
+                        "registers",
+                        key,
+                        scope_key(t.locator, t.scope),
+                        "inferred",
+                        RULES["py_async"],
+                        ("RUNS_IN_ANOTHER_THREAD", "ORDER_NOT_DETERMINED", *t.conditions),
+                        {"scheduler": "thread", "api": name},
+                        [ev],
+                    )
+                    self.dispatch(key, ev, t)
+                elif t.kind in {"unknown", "param"}:
+                    self._gap(key, ev, "py_async", "SCHEDULED_TARGET_UNRESOLVED")
 
     def _scheduled(
         self, view: ScopeView, callsite: FlowCallsite, key: str, ev: str, scheduler_kind: str
@@ -1716,30 +2573,37 @@ class PythonFlow:
         scheduler = self.em.node(
             f"scheduler:{scheduler_kind}", "scheduler", scheduler_kind, None, {}
         )
-        for argument in callsite.arguments:
-            if argument.get("pos") != 0:
-                continue
-            for target in self._inner_call_targets(view, argument.get("shape") or {}):
+        given = next(
+            (
+                a.get("shape") or {}
+                for a in callsite.arguments
+                if a.get("pos") == 0 or a.get("kw") in {"coro", "coro_or_future"}
+            ),
+            None,
+        )
+        made, opaque = (
+            self._coroutines(view, given, callsite.cfg_node) if given is not None else ([], True)
+        )
+        if opaque:
+            self._gap(key, ev, "py_async", "SCHEDULED_TARGET_UNRESOLVED")
+        for t in made:
+            target = scope_key(t.locator or "", t.scope or "")
+            tier = t.weaker("derived").tier
+            for relation, source, attributes in (
+                ("registers", key, {"scheduler": scheduler_kind}),
+                ("scheduled_by", scheduler, {}),
+            ):
                 self.em.edge(
-                    "registers",
-                    key,
+                    relation,
+                    source,
                     target,
-                    "derived",
+                    tier,
                     RULES["py_async"],
-                    ("ORDER_NOT_DETERMINED",),
-                    {"scheduler": scheduler_kind},
+                    ("ORDER_NOT_DETERMINED", *t.conditions),
+                    attributes,
                     [ev],
                 )
-                self.em.edge(
-                    "scheduled_by",
-                    scheduler,
-                    target,
-                    "derived",
-                    RULES["py_async"],
-                    ("ORDER_NOT_DETERMINED",),
-                    {},
-                    [ev],
-                )
+            self.dispatch(key, ev, t)
 
     def sqlalchemy(
         self, view: ScopeView, callsite: FlowCallsite, key: str, ev: str, targets: list[Target]
@@ -1871,16 +2735,20 @@ class PythonFlow:
                 if isinstance(item, dict) and item.get("path")
             ]
             methods = element.attributes.get("methods") or []
+            # The route's own path is known even when where it is mounted is not.
+            own = element.attributes.get("route_path")
+            shown = paths[0] if paths else "?" if own is None else f"…{own}"
             self.em.entry(
                 "http_endpoint",
                 element.key,
-                f"{'/'.join(methods) or '?'} {paths[0] if paths else '?'}",
+                f"{'/'.join(methods) or '?'} {shown}",
                 handler,
                 view.input.locator,
                 [self.em.stage14_ev(element)],
                 {"methods": methods, "paths": paths},
             )
             self.injects(view, handler, set(), 0)
+            self.route_dependencies(view, handler)
             outcomes = self.responses(view, handler)
             self.boundary(view, handler, outcomes)
 
@@ -1888,105 +2756,230 @@ class PythonFlow:
         if depth > 6 or source in seen:
             return
         seen.add(source)
-        parent = self.parent_view(view) or view
-        version = self.facts.fastapi_alternatives(view.input.locator)
         for param in view.parameters:
-            default = param.get("default") or {}
-            provider = self.depends_provider(view, default)
-            annotation = param.get("annotation") or {}
-            if (
-                provider is None
-                and annotation.get("k") == "subscript"
-                and _tail(annotation.get("value") or {}) == "Annotated"
-            ):
-                for extra in (annotation.get("index") or [])[1:]:
-                    provider = self.depends_provider(view, extra) or provider
-                    if provider is not None:
-                        default = extra
-            if provider is None:
+            dependency = self.dependency(view, param)
+            if dependency is not None:
+                self._inject(view, source, dependency, seen, depth)
+
+    def route_dependencies(self, view: ScopeView, handler: str) -> None:
+        """Dependencies a handler gets without a parameter: ``dependencies=[…]`` on its route
+        decorator, its router or application, and every linked ``include_router`` above it."""
+        outer = self.parent_view(view) or view
+        for decorator in view.input.scope.summary.get("decorators") or []:
+            callee = decorator.get("callee") or {} if decorator.get("k") == "call" else {}
+            if _tail(callee) not in _ROUTE_VERBS or callee.get("k") != "attr":
                 continue
-            scope_kw = next(
-                (kw.get("shape") for kw in default.get("kwargs") or [] if kw.get("kw") == "scope"),
-                None,
+            found, opaque = self._listed(outer, decorator, "decorator")
+            routers = self.routers()
+            above, unknown = routers.above(
+                routers.identities(outer, callee.get("root") or {}, None)
             )
-            for t in (
-                self.callee_targets(parent, provider, None)
-                if provider.get("k") != "class_dependency"
-                else []
-            ):
-                if t.kind != "scope" or not t.locator or not t.scope:
-                    continue
-                target = scope_key(t.locator, t.scope)
-                provided = self.views.get((t.locator, t.scope))
-                kind = provided.input.scope.callable_kind if provided else "sync_function"
-                computed = _literal_text(scope_kw) or (
-                    "request"
-                    if kind in {"generator_function", "async_generator_function"}
-                    else None
+            for dependency in (*found, *above):
+                self._inject(view, handler, dependency, {handler}, 0)
+            for code in sorted({*opaque, *unknown}):
+                self._dependency_gap(view, handler, code, "route")
+
+    def _listed(
+        self, view: ScopeView, call: dict[str, Any], via: str
+    ) -> tuple[list[_Dependency], set[str]]:
+        """The ``dependencies=[…]`` of a call, and codes for what is not a literal list."""
+        found: list[_Dependency] = []
+        codes: set[str] = set()
+        for kw in call.get("kwargs") or []:
+            if kw.get("kw") is None:
+                codes.add("DEPENDENCIES_NOT_LITERAL")  # ``**options`` may carry dependencies
+            if kw.get("kw") != "dependencies":
+                continue
+            where, shape = view, kw.get("shape") or {}
+            if shape.get("k") in {"name", "attr"}:
+                defined = self.definition(view, shape)
+                where, shape = (
+                    (defined[0], defined[1].get("value") or {}) if defined else (view, {})
                 )
-                ev = [self.em.scope_ev(view.input)]
-                cache = next(
-                    (
-                        kw.get("shape") or {}
-                        for kw in default.get("kwargs") or []
-                        if kw.get("kw") == "use_cache"
-                    ),
-                    {"k": "lit", "t": "bool", "v": True},
-                )
-                use_cache = cache.get("v") if cache.get("t") == "bool" else None
-                self.injected.setdefault(source, []).append(
-                    (target, {"phase": "setup", "scope": computed})
+            if shape.get("k") != "collection":
+                if shape.get("t") != "none":
+                    codes.add("DEPENDENCIES_NOT_LITERAL")
+                continue
+            items = shape.get("items") or []
+            if int(shape.get("size") or 0) > len(items):
+                codes.add("DEPENDENCIES_NOT_LITERAL")
+            for item in items:
+                dependency = self.depends(where, item)
+                if dependency is None:
+                    codes.add("DEPENDENCIES_NOT_LITERAL")
+                else:
+                    found.append(replace(dependency, via=via))
+        return found, codes
+
+    def routers(self) -> _Routers:
+        if self._routers is None:
+            self._routers = _Routers(self)
+        return self._routers
+
+    def _dependency_gap(self, view: ScopeView, source: str, code: str, name: str | None) -> None:
+        self.em.edge(
+            "unresolved",
+            source,
+            None,
+            "unknown",
+            RULES["fastapi"],
+            tuple(sorted({"DEPENDENCY_UNRESOLVED", code})),
+            {"param": name},
+            [self.em.scope_ev(view.input)],
+            f"dependency:{name}:{code}",
+        )
+
+    def _provider(self, dependency: _Dependency) -> list[Target]:
+        """What FastAPI calls for a dependency: a function, a class's constructor, or an
+        instance's ``__call__``."""
+        shape = dependency.provider
+        if shape is None:  # ``Depends()``: the annotated class
+            typed = self.type_of(dependency.view, dependency.annotation or {}, 1)
+            return [
+                replace(t, kind="class", exact=True) for t in typed if t.kind == "instance"
+            ] or [
+                t if t.kind == "ext_instance" else _unknown("DEPENDENCY_TYPE_UNKNOWN")
+                for t in typed
+            ]
+        return [
+            called
+            for t in self.value_targets(dependency.view, shape, None, 0)
+            for called in self.called(t)
+        ]
+
+    def _inject(
+        self,
+        view: ScopeView,
+        source: str,
+        dependency: _Dependency,
+        seen: set[str],
+        depth: int,
+    ) -> None:
+        call, ev = dependency.call, [self.em.scope_ev(view.input)]
+        written = {
+            "param": dependency.name,
+            **({"via": dependency.via} if dependency.via != "parameter" else {}),
+        }
+        providers = self._provider(dependency)
+        if not providers:
+            self._dependency_gap(view, source, "DEPENDENCY_TYPE_UNKNOWN", dependency.name)
+        for t in providers:
+            if t.kind in {"external", "ext_instance", "method_of_ext"}:
+                package = (t.name or "?").split(".")[0]
+                boundary = self.em.node(
+                    f"external:{package}",
+                    "integration_boundary",
+                    package,
+                    None,
+                    {"package": package},
                 )
                 self.em.edge(
-                    "injects",
+                    "crosses_boundary",
                     source,
-                    target,
-                    t.tier,
+                    boundary,
+                    "derived" if t.kind == "external" else "inferred",
                     RULES["fastapi"],
-                    (*t.conditions, *(() if use_cache is not None else ("USE_CACHE_UNKNOWN",))),
-                    {
-                        "phase": "setup",
-                        "param": param.get("name"),
-                        "scope": computed,
-                        "use_cache": use_cache,
-                    },
+                    (*t.conditions, "DEPENDENCY_IS_EXTERNAL"),
+                    {"qualified": t.name, **written},
                     ev,
-                    "setup",
+                    f"dependency:{t.name}",
                 )
-                if kind in {"generator_function", "async_generator_function"}:
-                    alternatives = [
-                        a for a in version["alternatives"] if a["scope"] in {computed, "any"}
-                    ] or version["alternatives"]
-                    self.injected.setdefault(source, []).append(
-                        (target, {"phase": "teardown", "alternatives": alternatives})
-                    )
-                    self.em.edge(
-                        "injects",
-                        source,
-                        target,
-                        "inferred" if len(alternatives) > 1 else t.tier,
-                        RULES["fastapi"],
-                        tuple(
-                            sorted(
-                                {
-                                    *t.conditions,
-                                    *version["conditions"],
-                                    *(("SEMANTICS_ALTERNATIVE",) if len(alternatives) > 1 else ()),
-                                }
-                            )
-                        ),
-                        {
-                            "phase": "teardown",
-                            "param": param.get("name"),
-                            "scope": computed,
-                            "alternatives": alternatives,
-                            "fastapi": version["version"],
-                        },
-                        ev,
-                        "teardown",
-                    )
-                if provided is not None:
-                    self.injects(provided, target, seen, depth + 1)
+                continue
+            conditions = list(t.conditions)
+            provided: ScopeView | None = None
+            if t.kind == "scope" and t.locator and t.scope:
+                provided = self.views.get((t.locator, t.scope))
+            elif t.kind == "class" and t.locator and t.scope:
+                init, complete = self.method((t.locator, t.scope), "__init__")
+                conditions.append("DEPENDENCY_CONSTRUCTS_CLASS")
+                if init is not None:
+                    provided = self.views.get((init.locator or "", init.scope or ""))
+                else:
+                    provided = self.views.get((t.locator, t.scope))
+                    if not complete:
+                        conditions.append("MRO_INCOMPLETE")
+            if provided is None:
+                self._dependency_gap(view, source, t.name or t.kind.upper(), dependency.name)
+                continue
+            self._injected(view, source, provided, t, tuple(conditions), written, call, ev)
+            self.injects(
+                provided,
+                scope_key(provided.input.locator, provided.input.scope.key),
+                seen,
+                depth + 1,
+            )
+
+    def _injected(
+        self,
+        view: ScopeView,
+        source: str,
+        provided: ScopeView,
+        t: Target,
+        conditions: tuple[str, ...],
+        written: dict[str, Any],
+        call: dict[str, Any],
+        ev: list[str],
+    ) -> None:
+        """The setup edge of one provider and, for a ``yield`` provider, its teardown."""
+        version = self.facts.fastapi_alternatives(view.input.locator)
+        target = scope_key(provided.input.locator, provided.input.scope.key)
+        options = {kw.get("kw"): kw.get("shape") or {} for kw in call.get("kwargs") or []}
+        kind = provided.input.scope.callable_kind
+        generator = kind in {"generator_function", "async_generator_function"}
+        computed = _literal_text(options.get("scope")) or ("request" if generator else None)
+        cache = options.get("use_cache", {"k": "lit", "t": "bool", "v": True})
+        use_cache = cache.get("v") if cache.get("t") == "bool" else None
+        entry: tuple[str, dict[str, Any]] = (target, {"phase": "setup", "scope": computed})
+        if entry not in self.injected.setdefault(source, []):
+            self.injected[source].append(entry)
+        self.em.edge(
+            "injects",
+            source,
+            target,
+            t.tier,
+            RULES["fastapi"],
+            (*conditions, *(() if use_cache is not None else ("USE_CACHE_UNKNOWN",))),
+            {"phase": "setup", **written, "scope": computed, "use_cache": use_cache},
+            ev,
+            "setup",
+        )
+        if not generator:
+            return
+        alternatives = [a for a in version["alternatives"] if a["scope"] in {computed, "any"}] or (
+            version["alternatives"]
+        )
+        several = len(alternatives) > 1
+        teardown: tuple[str, dict[str, Any]] = (
+            target,
+            {"phase": "teardown", "alternatives": alternatives},
+        )
+        if teardown not in self.injected[source]:
+            self.injected[source].append(teardown)
+        self.em.edge(
+            "injects",
+            source,
+            target,
+            "inferred" if several else t.tier,
+            RULES["fastapi"],
+            tuple(
+                sorted(
+                    {
+                        *conditions,
+                        *version["conditions"],
+                        *(("SEMANTICS_ALTERNATIVE",) if several else ()),
+                    }
+                )
+            ),
+            {
+                "phase": "teardown",
+                **written,
+                "scope": computed,
+                "alternatives": alternatives,
+                "fastapi": version["version"],
+            },
+            ev,
+            "teardown",
+        )
 
     def responses(self, view: ScopeView, handler: str) -> list[tuple[str, str, dict[str, Any]]]:
         """Exit-specific ``response_outcome``s; returns (outcome key, tier, attributes)."""
@@ -2058,7 +3051,7 @@ class PythonFlow:
                 )
             )
         for callsite in scope.callsites:
-            targets = self.callee_targets(view, callsite.callee, callsite.cfg_node)
+            targets = self.targets(view, callsite)
             if any(
                 t.kind == "external" and (t.name or "").endswith("HTTPException") for t in targets
             ):
@@ -2077,10 +3070,7 @@ class PythonFlow:
                         (*(() if code else ("STATUS_UNKNOWN",)), *app.get("raise", ())),
                     )
                 )
-        if any(
-            p.get("default") is None or self.depends_provider(view, p.get("default") or {}) is None
-            for p in view.parameters
-        ):
+        if any(self.dependency(view, p) is None for p in view.parameters):
             outcomes.append(
                 (
                     "validation",
@@ -2172,7 +3162,7 @@ class PythonFlow:
     def _http_raises(self, view: ScopeView) -> list[tuple[FlowCallsite, int | None]]:
         found: list[tuple[FlowCallsite, int | None]] = []
         for callsite in view.input.scope.callsites:
-            targets = self.callee_targets(view, callsite.callee, callsite.cfg_node)
+            targets = self.targets(view, callsite)
             if any(
                 t.kind == "external" and (t.name or "").endswith("HTTPException") for t in targets
             ):
@@ -2258,11 +3248,10 @@ class PythonFlow:
         for param in view.parameters:
             if param.get("name") != name:
                 continue
-            provider = self.depends_provider(view, param.get("default") or {})
-            if provider is None:
+            dependency = self.dependency(view, param)
+            if dependency is None:
                 return False
-            parent = self.parent_view(view) or view
-            for t in self.callee_targets(parent, provider, None):
+            for t in self._provider(dependency):
                 provided = self.views.get((t.locator or "", t.scope or ""))
                 if provided is None:
                     continue
@@ -2469,6 +3458,122 @@ class PythonFlow:
             )
 
 
+Router = tuple[str, str, int]  # (locator, scope key, binding ordinal) of an APIRouter or app
+
+
+class _Routers:
+    """Which routers include which, by the binding each name stands for (never by its text)."""
+
+    def __init__(self, flow: PythonFlow) -> None:
+        self.flow = flow
+        self.built: dict[Router, tuple[ScopeView, dict[str, Any]]] = {}
+        # Included router -> (routers it is included into, the scope and shape of the include).
+        self.includes: dict[Router, list[tuple[list[Router], list[_Dependency], set[str]]]] = {}
+        # An include whose router is unknown matters only when it could add dependencies.
+        self.unlinked = False
+        for view in flow.views.values():
+            for callsite in view.input.scope.callsites:
+                if _tail(callsite.callee) == "include_router" and callsite.callee["k"] == "attr":
+                    self._include(view, callsite)
+
+    def _include(self, view: ScopeView, callsite: FlowCallsite) -> None:
+        shape = {
+            "kwargs": [a for a in callsite.arguments if "kw" in a],
+        }
+        found, codes = self.flow._listed(view, shape, "include_router")
+        path = list(callsite.callee.get("path") or [])[:-1]
+        holder = callsite.callee.get("root") or {}
+        into = self.identities(
+            view,
+            {"k": "attr", "root": holder, "path": path} if path else holder,
+            callsite.cfg_node,
+        )
+        given = next(
+            (
+                a.get("shape") or {}
+                for a in callsite.arguments
+                if a.get("pos") == 0 or a.get("kw") == "router"
+            ),
+            {},
+        )
+        routers = self.identities(view, given, callsite.cfg_node)
+        for router in routers:
+            self.includes.setdefault(router, []).append((into, found, codes))
+        if not routers and (found or codes or not into or any(self._own(r)[0] for r in into)):
+            self.unlinked = True
+
+    def identities(self, view: ScopeView, shape: dict[str, Any], node: int | None) -> list[Router]:
+        """The routers a name can stand for: one binding, or each item of a looped literal."""
+        cursor: ScopeView | None = view
+        if shape.get("k") == "name":
+            while cursor is not None and shape["id"] not in cursor.by_name:
+                cursor = self.flow.parent_view(cursor)
+            looped = [
+                (b.get("value") or {}).get("from") or {}
+                for b in (cursor.by_name[shape["id"]] if cursor else [])
+                if b["kind"] == "for_target" and (b.get("value") or {}).get("k") == "iter_item"
+            ]
+            if cursor is not None and looped:
+                source, where = looped[0], cursor
+                if source.get("k") == "name":
+                    defined = self.flow.definition(cursor, source)
+                    if defined is not None:
+                        where, source = defined[0], defined[1].get("value") or {}
+                complete = source.get("k") == "collection" and int(source.get("size") or 0) <= len(
+                    source.get("items") or []
+                )
+                found = [self.identities(where, item, None) for item in source.get("items") or []]
+                return [r for rs in found for r in rs] if complete and all(found) else []
+        defined = self.flow.definition(view, shape)
+        if defined is None:
+            return []
+        owner, binding = defined
+        value = binding.get("value") or {}
+        if value.get("k") in {"name", "attr"}:
+            return self.identities(owner, value, None)
+        made = (
+            self.flow.callee_targets(owner, value.get("callee") or {}, binding["node"])
+            if value.get("k") == "call"
+            else []
+        )
+        if not any(
+            t.kind == "external" and (t.name or "").rsplit(".", 1)[-1] in {"APIRouter", "FastAPI"}
+            for t in made
+        ):
+            return []
+        router = (owner.input.locator, owner.input.scope.key, int(binding["ordinal"]))
+        self.built[router] = (owner, value)
+        return [router]
+
+    def _own(self, router: Router) -> tuple[list[_Dependency], set[str]]:
+        owner, value = self.built[router]
+        application = _tail(value.get("callee") or {}) == "FastAPI"
+        return self.flow._listed(owner, value, "application" if application else "router")
+
+    def above(self, routers: list[Router]) -> tuple[list[_Dependency], set[str]]:
+        """Dependencies a route on these routers inherits, and codes for unknown parts."""
+        if not routers:
+            return [], {"ROUTER_NOT_RESOLVED"}
+        found: list[_Dependency] = []
+        codes: set[str] = {"ROUTER_INCLUDE_NOT_LINKED"} if self.unlinked else set()
+        queue, seen = list(routers), set(routers)
+        while queue:
+            router = queue.pop(0)
+            own, unknown = self._own(router)
+            found += own
+            codes |= unknown
+            for into, listed, extra in self.includes.get(router, []):
+                found += listed
+                codes |= extra
+                if not into:
+                    codes.add("ROUTER_INCLUDE_NOT_LINKED")
+                for parent in into:
+                    if parent not in seen:
+                        seen.add(parent)
+                        queue.append(parent)
+        return found, codes
+
+
 # ----------------------------------------------------------------------------- helpers
 
 
@@ -2478,6 +3583,22 @@ def _tail(shape: dict[str, Any]) -> str:
     if shape.get("k") == "attr":
         return str((shape.get("path") or [""])[-1])
     return ""
+
+
+def _names(shape: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Every name or dotted name written in an annotation. ``Annotated`` metadata is a value."""
+    shape = shape or {}
+    k = shape.get("k")
+    if k in {"name", "attr"}:
+        return [shape]
+    if k == "subscript":
+        head = shape.get("value") or {}
+        index = shape.get("index") or []
+        inner = index[:1] if _tail(head) == "Annotated" else index
+        return [*_names(head), *(n for item in inner for n in _names(item))]
+    if k in {"union", "collection"}:
+        return [n for item in shape.get("items") or [] for n in _names(item)]
+    return []
 
 
 def _label(shape: dict[str, Any]) -> str:

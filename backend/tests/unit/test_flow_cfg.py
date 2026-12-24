@@ -7,6 +7,7 @@ the stored display text of each branch node, so the expectations read like the s
 
 from __future__ import annotations
 
+import random
 from typing import Any
 
 import pytest
@@ -551,3 +552,47 @@ def test_single_parameter_arrow_without_parentheses() -> None:
     arrows = [s for s in x.scopes if s.kind == "arrow"]
     assert [p["name"] for p in arrows[0].summary["parameters"]] == ["text"]
     assert {b["name"] for b in arrows[1].summary["bindings"] if b["kind"] == "param"} == {"i"}
+
+
+def _sweep(
+    graph: C.Graph, definitions: list[tuple[int, str, int]]
+) -> dict[int, dict[str, frozenset[int]]]:
+    """Reaching definitions by plain repeated sweeps over sets: slow, and easy to check."""
+    gen: dict[int, dict[str, int]] = {}
+    for node, name, ordinal in sorted(definitions, key=lambda item: item[2]):
+        gen.setdefault(node, {})[name] = ordinal
+    entry: list[dict[str, frozenset[int]]] = [{} for _ in range(graph.count)]
+    exit_: list[dict[str, frozenset[int]]] = [{} for _ in range(graph.count)]
+    changed = True
+    while changed:
+        changed = False
+        for node in range(graph.count):
+            merged: dict[str, frozenset[int]] = {}
+            for source, target, _, _ in graph.edges:
+                if target == node:
+                    for name, values in exit_[source].items():
+                        merged[name] = merged.get(name, frozenset()) | values
+            out = {**merged, **{n: frozenset({o}) for n, o in gen.get(node, {}).items()}}
+            if merged != entry[node] or out != exit_[node]:
+                entry[node], exit_[node], changed = merged, out, True
+    return dict(enumerate(entry))
+
+
+def test_reaching_definitions_equal_a_plain_sweep_on_random_graphs() -> None:
+    rng = random.Random(7)
+    for _ in range(300):
+        count = rng.randint(2, 14)
+        graph = C.Graph.of(
+            {
+                "nodes": [{"kind": "stmt"}] * count,
+                "edges": [
+                    [rng.randrange(count), rng.randrange(count), C.NORMAL, None]
+                    for _ in range(rng.randint(1, 3 * count))
+                ],
+            }
+        )
+        definitions = [
+            (rng.randrange(count), rng.choice("abc"), ordinal)
+            for ordinal in range(rng.randint(0, 70))
+        ]
+        assert C.reaching_definitions(graph, definitions) == _sweep(graph, definitions)

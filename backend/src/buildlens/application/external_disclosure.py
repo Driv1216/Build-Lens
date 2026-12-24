@@ -15,7 +15,7 @@ from pydantic import JsonValue
 from buildlens.application.tool_policy import Disclosure, combine
 from buildlens.application.tools import Scope, ToolError
 from buildlens.domain.external import ContentSource, ExternalError
-from buildlens.domain.source import digest
+from buildlens.domain.source import ContentRejectedError, digest, screen_value
 from buildlens.domain.tools import Effect, Receipt
 
 
@@ -29,10 +29,10 @@ class ReceiptDisclosure:
         self._effects = effects
 
     def resolve(self, project: UUID, source: ContentSource, value: JsonValue) -> Disclosure:
-        if source.kind == "operator_input":
+        if source.kind in {"operator_input", "generated_review"}:
             return Disclosure(
                 classification="approval_required",
-                dependencies=[digest(["external.operator_input", source.field])],
+                dependencies=[digest([f"external.{source.kind}", source.field])],
                 content_digest=digest(value),
             )
         unknown = Disclosure(classification="unknown", content_digest=digest(value))
@@ -63,6 +63,14 @@ class ReceiptDisclosure:
         )
 
 
+def refuse_sensitive(value: object) -> None:
+    """Approval covers exact content, but never content that holds a recognizable credential."""
+    try:
+        screen_value(value)
+    except ContentRejectedError:
+        raise ExternalError("denial", "EXTERNAL_CONTENT_SENSITIVE") from None
+
+
 def outbound_disclosure(
     resolver: Callable[[UUID, ContentSource, JsonValue], Disclosure],
     project: UUID,
@@ -70,6 +78,7 @@ def outbound_disclosure(
     sources: tuple[ContentSource, ...],
 ) -> Disclosure:
     """Every outbound content field needs lineage; one unknown or local-only source blocks."""
+    refuse_sensitive(dict(fields))
     by_field: dict[str, list[ContentSource]] = {}
     for source in sources:
         by_field.setdefault(source.field, []).append(source)

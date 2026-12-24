@@ -1,0 +1,15 @@
+{
+  "fixture": "F-alias under import-resolution.v2",
+  "designed": "2026-12-24, by hand from the fixture's manifests; differs from f_alias.units.json (frozen, Stage 14) only where no manifest declares the imported package: import-resolution.v2 then abstains instead of claiming external",
+  "units": [
+    {"unit": "app/main.py|from|0|fastapi|FastAPI|1", "locator": "app/main.py", "label": "unknown", "targets": [], "undeclared": true},
+    {"unit": "app/main.py|from|0|app.routes|router|1", "locator": "app/main.py", "label": "module", "targets": ["app/routes.py"]},
+    {"unit": "app/routes.py|from|0|fastapi|APIRouter|1", "locator": "app/routes.py", "label": "unknown", "targets": [], "undeclared": true},
+    {"unit": "web/src/api/users.ts|import|@/lib/client|1", "locator": "web/src/api/users.ts", "label": "unknown", "targets": [], "alias": true},
+    {"unit": "web/src/pages/Users.tsx|import|@/api/users|1", "locator": "web/src/pages/Users.tsx", "label": "unknown", "targets": [], "alias": true},
+    {"unit": "web/src/pages/Users.tsx|import|@/lib/format|1", "locator": "web/src/pages/Users.tsx", "label": "unknown", "targets": [], "alias": true},
+    {"unit": "web/src/pages/Users.tsx|import|react|1", "locator": "web/src/pages/Users.tsx", "label": "external", "targets": []},
+    {"unit": "web/src/main.tsx|import|@/pages/Users|1", "locator": "web/src/main.tsx", "label": "unknown", "targets": [], "alias": true},
+    {"unit": "web/src/main.tsx|import|./lib/format|1", "locator": "web/src/main.tsx", "label": "module", "targets": ["web/src/lib/format.ts"]}
+  ]
+}

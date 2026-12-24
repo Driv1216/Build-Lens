@@ -1,4 +1,4 @@
-"""Milestone B obligation, evidence and verdict rules."""
+"""Obligation, evidence and verdict rules. Contract v1 reports stay reproducible under v2."""
 
 import builtins
 from collections.abc import Callable, Iterable
@@ -6,7 +6,7 @@ from enum import IntEnum
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from buildlens.domain.source import digest
 
@@ -26,6 +26,17 @@ Observation = Literal["satisfied", "violated", "unresolved"]
 EvidenceKind = Literal[
     "workload_claim", "supervised_execution", "controlled_check", "independent_probe"
 ]
+
+Classification = Literal[
+    "fail_to_pass",
+    "new_target",
+    "stable_pass",
+    "regression",
+    "preexisting_failure",
+    "unresolved_or_conflicting",
+]
+EvidenceOrigin = Literal["fail_to_pass", "new_target", "preserved_only"]
+PolicyKind = Literal["tests", "lint", "typecheck", "build"]
 
 _EVIDENCE_TIERS: dict[EvidenceKind, EvidenceTier] = {
     "workload_claim": EvidenceTier.CLAIM,
@@ -148,7 +159,9 @@ def _admissible_basis(receipt: "ExecutionReceipt", check: CheckSpec) -> bool:
 
 
 class ExecutionReceipt(Contract):
-    version: Literal["build-execution.v1"] = "build-execution.v1"
+    """A v2 receipt also signs how the check behaved on the approved baseline."""
+
+    version: Literal["build-execution.v1", "build-execution.v2"] = "build-execution.v1"
     id: UUID
     scope: VerificationScope
     check: Digest
@@ -157,15 +170,23 @@ class ExecutionReceipt(Contract):
     termination: Literal["completed", "timeout", "cancelled", "resource_limit", "unknown"]
     observations: Digest
     basis: EvidenceBasis = Field(default_factory=EvidenceBasis)
+    classification: Classification | None = Field(default=None, exclude_if=lambda v: v is None)
     key_id: Identifier
     signature: Annotated[str, Field(min_length=1, max_length=512)]
+
+    @model_validator(mode="after")
+    def classified(self) -> "ExecutionReceipt":
+        if (self.classification is not None) != (self.version == "build-execution.v2"):
+            raise ValueError("A v2 receipt, and only a v2 receipt, carries a classification")
+        return self
 
     def signing_payload(self) -> bytes:
         payload = self.model_dump(mode="json", exclude={"signature"})
         if payload["scope"].get("material_impact_review") is None:
             payload["scope"].pop("material_impact_review", None)
         identity: str = digest(payload)
-        return ("buildlens/execution-receipt/v1:" + identity).encode("ascii")
+        prefix = "v1" if self.version == "build-execution.v1" else "v2"
+        return (f"buildlens/execution-receipt/{prefix}:" + identity).encode("ascii")
 
 
 class ObligationVerdict(Contract):
@@ -177,25 +198,69 @@ class ObligationVerdict(Contract):
     reason: Literal[
         "supported", "refuted", "conflicting_observations", "missing_admissible_evidence"
     ]
+    evidence_origin: EvidenceOrigin | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+class ChangeRequirement(Contract):
+    """An owner requirement for new behaviour, and the obligations that can show it."""
+
+    requirement: Annotated[str, Field(min_length=1, max_length=160)]
+    obligations: Annotated[tuple[Identifier, ...], Field(min_length=1, max_length=256)]
+
+
+class PolicyItem(Contract):
+    """One compiled repository policy check. A missing check means it cannot run here."""
+
+    obligation: Identifier
+    kind: PolicyKind
+    mandatory: bool
+    check: Digest | None = None
+
+
+class VerificationTerms(Contract):
+    """What a v2 session must earn. Pinned by the specification and approval digests."""
+
+    contract: Literal["build-verification.v2"] = "build-verification.v2"
+    changes: Annotated[tuple[ChangeRequirement, ...], Field(max_length=256)] = ()
+    policy: Digest | None = None
+    policy_items: Annotated[tuple[PolicyItem, ...], Field(max_length=32)] = ()
+
+
+class RequirementEvidence(Contract):
+    requirement: str
+    origin: EvidenceOrigin | None
+
+
+class RegressionEvidence(Contract):
+    """Whether the repository's own checks ran. Not running them is never reported as a pass."""
+
+    status: Literal["executed", "regression_not_executed"]
+    reason: Literal["no_policy", "environment_incompatible", "incomplete"] | None = None
+    executed: tuple[PolicyKind, ...] = ()
+    not_executed: tuple[PolicyKind, ...] = ()
 
 
 class VerificationReport(Contract):
-    version: Literal["build-verification.v1"] = "build-verification.v1"
+    version: Literal["build-verification.v1", "build-verification.v2"] = "build-verification.v1"
     scope: VerificationScope
-    status: Literal["verified", "failed", "partial", "unverified"]
+    status: Literal["verified", "partially_verified", "failed", "partial", "unverified"]
     obligations: tuple[ObligationVerdict, ...]
+    requirements: tuple[RequirementEvidence, ...] = Field(default=(), exclude_if=lambda v: not v)
+    regression: RegressionEvidence | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 def specification_digest(
-    obligations: Iterable[VerificationObligation], checks: Iterable[CheckSpec]
+    obligations: Iterable[VerificationObligation],
+    checks: Iterable[CheckSpec],
+    terms: VerificationTerms | None = None,
 ) -> str:
-    result: str = digest(
-        {
-            "obligations": [item.model_dump(mode="json") for item in obligations],
-            "checks": [item.fingerprint for item in checks],
-        }
-    )
-
+    payload: dict[str, object] = {
+        "obligations": [item.model_dump(mode="json") for item in obligations],
+        "checks": [item.fingerprint for item in checks],
+    }
+    if terms is not None:
+        payload["terms"] = terms.model_dump(mode="json")
+    result: str = digest(payload)
     return result
 
 
@@ -205,15 +270,22 @@ def assess(
     checks: Iterable[CheckSpec],
     receipts: Iterable[ExecutionReceipt],
     authenticate: Callable[[ExecutionReceipt], bool],
+    terms: VerificationTerms | None = None,
 ) -> VerificationReport:
-    """Reduce admitted observations. The caller supplies the trusted host key verifier."""
+    """Reduce admitted observations. The caller supplies the trusted host key verifier.
+
+    Without terms the v1 rules apply unchanged, so retained v1 reports reduce to the same
+    bytes. With terms, a requirement for new behaviour is met only when a check failed on
+    the baseline and passes now, or its target did not exist there. A check that already
+    passed shows preservation and caps the verdict at ``partially_verified``.
+    """
     required = tuple(obligations)
     indexed = {obligation.id: obligation for obligation in required}
     if len(indexed) != len(required):
         raise ValueError("Duplicate verification obligation")
     by_check: dict[str, CheckSpec] = {}
     spec_checks = tuple(checks)
-    if specification_digest(required, spec_checks) != scope.specification:
+    if specification_digest(required, spec_checks, terms) != scope.specification:
         raise ValueError("Verification specification digest mismatch")
     check_ids: set[str] = set()
     for check in spec_checks:
@@ -243,6 +315,7 @@ def assess(
             matched_check is None
             or receipt.id in conflicted
             or receipt.termination != "completed"
+            or (terms is None and receipt.classification == "new_target")
             or receipt.evidence_kind != matched_check.evidence_kind
             or not _admissible_basis(receipt, matched_check)
             or _EVIDENCE_TIERS[receipt.evidence_kind] < matched_check.obligation.required_tier
@@ -254,7 +327,7 @@ def assess(
         _verdict(item, observations[item.id], required_checks[item.id]) for item in required
     )
     mandatory = tuple(item for item in verdicts if item.mandatory)
-    status: Literal["verified", "failed", "partial", "unverified"]
+    status: Literal["verified", "partially_verified", "failed", "partial", "unverified"]
     if any(item.outcome == "violated" for item in mandatory):
         status = "failed"
     elif (
@@ -268,7 +341,80 @@ def assess(
         status = "partial"
     else:
         status = "unverified"
-    return VerificationReport(scope=scope, status=status, obligations=verdicts)
+    if terms is None:
+        return VerificationReport(scope=scope, status=status, obligations=verdicts)
+    if any(
+        key not in indexed
+        for key in (
+            *(key for change in terms.changes for key in change.obligations),
+            *(item.obligation for item in terms.policy_items),
+        )
+    ):
+        raise ValueError("Verification terms name an unknown obligation")
+    verdicts = tuple(
+        item.model_copy(update={"evidence_origin": _origin(item, observations[item.obligation])})
+        for item in verdicts
+    )
+    origins = {item.obligation: item.evidence_origin for item in verdicts}
+    requirements = tuple(
+        RequirementEvidence(
+            requirement=change.requirement,
+            origin=_strongest(origins[key] for key in change.obligations),
+        )
+        for change in terms.changes
+    )
+    if status == "verified" and any(
+        item.origin not in {"fail_to_pass", "new_target"} for item in requirements
+    ):
+        status = "partially_verified"
+    return VerificationReport(
+        version="build-verification.v2",
+        scope=scope,
+        status=status,
+        obligations=verdicts,
+        requirements=requirements,
+        regression=_regression(terms, observations),
+    )
+
+
+def _origin(
+    verdict: ObligationVerdict, observations: list[ExecutionReceipt]
+) -> EvidenceOrigin | None:
+    if verdict.outcome != "satisfied":
+        return None
+    classes = {item.classification for item in observations}
+    return (
+        "fail_to_pass"
+        if "fail_to_pass" in classes
+        else "new_target"
+        if "new_target" in classes
+        else "preserved_only"
+    )
+
+
+def _strongest(origins: Iterable[EvidenceOrigin | None]) -> EvidenceOrigin | None:
+    present = set(origins)
+    order: tuple[EvidenceOrigin, ...] = ("fail_to_pass", "new_target", "preserved_only")
+    return next((item for item in order if item in present), None)
+
+
+def _regression(
+    terms: VerificationTerms, observations: dict[str, list[ExecutionReceipt]]
+) -> RegressionEvidence:
+    if not terms.policy_items:
+        return RegressionEvidence(status="regression_not_executed", reason="no_policy")
+    ran = tuple(item.kind for item in terms.policy_items if observations[item.obligation])
+    missing = tuple(item for item in terms.policy_items if not observations[item.obligation])
+    if not missing:
+        return RegressionEvidence(status="executed", executed=ran)
+    return RegressionEvidence(
+        status="regression_not_executed",
+        reason="environment_incompatible"
+        if any(item.check is None for item in missing)
+        else "incomplete",
+        executed=ran,
+        not_executed=tuple(item.kind for item in missing),
+    )
 
 
 def _verdict(

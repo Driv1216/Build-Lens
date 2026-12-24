@@ -2,22 +2,24 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
 from typing import Any, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import ColumnElement, func, or_, select
-from sqlalchemy.orm import Session, defer, sessionmaker
+from sqlalchemy import ColumnElement, and_, func, or_, select
+from sqlalchemy.orm import Session, aliased, defer, sessionmaker
 
 from buildlens.application.structural import StructuralAnalysisStore
+from buildlens.domain.continuity import Baseline, BaselineSymbol, assign_identities
 from buildlens.domain.entities import Artifact, Project, ProjectVersion
 from buildlens.domain.extractors import (
     LANGUAGES,
-    PYTHON_IDENTITY_SCHEME,
-    TS_IDENTITY_SCHEME,
+    UNSUPPORTED_SOURCE_LANGUAGES,
     current_declaration_digests,
     extractor_contract_digest,
+    identity_scheme,
 )
 from buildlens.domain.source import structural_contract
 from buildlens.domain.structural import (
@@ -37,6 +39,7 @@ from buildlens.domain.structural import (
     SymbolFacts,
     SymbolReference,
 )
+from buildlens.infrastructure.persistence.bulk import bulk_insert
 from buildlens.infrastructure.persistence.models import (
     ArchitectureLiteralRecord,
     ArtifactAnalysisRecord,
@@ -54,6 +57,8 @@ from buildlens.infrastructure.persistence.models import (
 )
 from buildlens.infrastructure.persistence.repositories import _to_domain
 from buildlens.infrastructure.persistence.snapshots import _artifact, _version
+
+HYDRATION_BATCH = 500
 
 
 def _span(value: SourceSpan | None) -> dict[str, int | None] | None:
@@ -253,6 +258,149 @@ def _extraction(
     )
 
 
+def _batches(ids: Sequence[UUID]) -> Iterator[Sequence[UUID]]:
+    for start in range(0, len(ids), HYDRATION_BATCH):
+        yield ids[start : start + HYDRATION_BATCH]
+
+
+def _run_record(analysis: StructuralAnalysis) -> StructuralAnalysisRecord:
+    return StructuralAnalysisRecord(
+        id=analysis.id,
+        project_version_id=analysis.project_version_id,
+        started_at=analysis.started_at,
+        completed_at=analysis.completed_at,
+        outcome=analysis.outcome,
+        parser_version=analysis.parser_version,
+        runtime_version=analysis.runtime_version,
+        policy_version=analysis.policy_version,
+        limits=analysis.limits,
+        summary=analysis.summary,
+        warnings=[_diagnostic(item) for item in analysis.warnings],
+        revision=analysis.revision,
+        captured_predecessor_analysis_id=analysis.captured_predecessor_analysis_id,
+        producer_contract=analysis.producer_contract,
+        quarantined=False,
+        superseded=analysis.superseded,
+        captured_active_analysis_id=analysis.captured_active_analysis_id,
+        captured_latest_revision=analysis.captured_latest_revision,
+        coverage=analysis.coverage,
+    )
+
+
+def _artifact_row(
+    analysis_id: UUID, artifact: ArtifactAnalysis, identity_id: UUID | None
+) -> dict[str, Any]:
+    return {
+        "artifact_identity_id": identity_id,
+        "id": artifact.id,
+        "structural_analysis_id": analysis_id,
+        "project_version_id": artifact.project_version_id,
+        "artifact_id": artifact.artifact_id,
+        "locator": artifact.locator,
+        "outcome": artifact.outcome,
+        "read_started_at": artifact.read_started_at,
+        "read_completed_at": artifact.read_completed_at,
+        "encoding": artifact.encoding,
+        "line_count": artifact.line_count,
+        "is_package_initializer": artifact.is_package_initializer,
+        "diagnostics": [_diagnostic(item) for item in artifact.diagnostics],
+        "input_fingerprint": artifact.input_fingerprint,
+        "snapshot_verified": artifact.snapshot_verified,
+        "execution_mode": artifact.execution_mode,
+        "baseline_artifact_analysis_id": artifact.baseline_artifact_analysis_id,
+        "reuse_source_artifact_analysis_id": artifact.reuse_source_artifact_analysis_id,
+        "language": artifact.language,
+        "declaration_extraction_id": artifact.declaration_extraction_id,
+    }
+
+
+def _position(span: SourceSpan) -> dict[str, int | None]:
+    return {
+        "start_line": span.start_line or 0,
+        "end_line": span.end_line or 0,
+        "start_column": span.start_column,
+        "end_column": span.end_column,
+    }
+
+
+def _symbol_row(
+    analysis_id: UUID, owner_id: UUID, identity_id: UUID | None, symbol: Symbol
+) -> dict[str, Any]:
+    return {
+        "artifact_identity_id": identity_id,
+        "id": symbol.id,
+        "artifact_analysis_id": owner_id,
+        "structural_analysis_id": analysis_id,
+        "parent_id": symbol.parent_id,
+        "ordinal": symbol.ordinal,
+        "kind": symbol.kind,
+        "name": symbol.name,
+        "qualified_name": symbol.qualified_name,
+        "is_async": symbol.is_async,
+        **_position(symbol.declaration_span),
+        "full_start_line": symbol.full_start_line,
+        "signature": _signature(symbol.signature),
+        "decorators": [_decorator(item) for item in symbol.decorators],
+        "type_parameters": [_expression(item) for item in symbol.type_parameters],
+        "stable_identity_id": symbol.stable_identity_id,
+        "continuity_reason": symbol.continuity_reason,
+        "state_fingerprint": symbol.state_fingerprint,
+        "declaration_form": symbol.declaration_form,
+        "declaration_space": symbol.declaration_space,
+        "name_source": symbol.name_source,
+        "exported": symbol.exported,
+        "start_offset": symbol.start_offset,
+        "end_offset": symbol.end_offset,
+        "additional_spans": [list(item) for item in symbol.additional_spans]
+        if symbol.additional_spans
+        else None,
+    }
+
+
+def _import_row(analysis_id: UUID, owner_id: UUID, item: ImportReference) -> dict[str, Any]:
+    return {
+        "id": item.id,
+        "artifact_analysis_id": owner_id,
+        "structural_analysis_id": analysis_id,
+        "owner_symbol_id": item.owner_symbol_id,
+        "statement_ordinal": item.statement_ordinal,
+        "item_ordinal": item.item_ordinal,
+        "form": item.form,
+        "from_module": item.from_module,
+        "name": item.name,
+        "alias": item.alias,
+        "level": item.level,
+        **_position(item.span),
+        "resolution_status": item.resolution_status,
+        "resolution_reason": item.resolution_reason,
+    }
+
+
+def _extraction_row(analysis_id: UUID, owner_id: UUID, value: ArtifactExtraction) -> dict[str, Any]:
+    return {
+        "id": value.id,
+        "artifact_analysis_id": owner_id,
+        "structural_analysis_id": analysis_id,
+        "extractor": value.extractor,
+        "contract": value.contract,
+        "contract_digest": value.contract_digest,
+        "outcome": value.outcome,
+        "execution_mode": value.execution_mode,
+        "reuse_source_extraction_id": value.reuse_source_extraction_id,
+        "input_fingerprint": value.input_fingerprint,
+        "diagnostics": [_diagnostic(item) for item in value.diagnostics],
+        "artifact_facts": value.artifact_facts,
+    }
+
+
+def _owned_by(artifact_analysis_id: UUID, value: ArtifactExtraction) -> dict[str, UUID]:
+    return {
+        "id": uuid4(),
+        "extraction_id": value.id,
+        "artifact_analysis_id": artifact_analysis_id,
+    }
+
+
 class SqlAlchemyStructuralAnalysisStore(StructuralAnalysisStore):
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self._session_factory = session_factory
@@ -286,7 +434,7 @@ class SqlAlchemyStructuralAnalysisStore(StructuralAnalysisStore):
                     ProjectVersionRecord.project_id == project_id,
                     ArtifactRecord.kind == "file",
                     ArtifactRecord.inventory_status == "included",
-                    ArtifactRecord.language.in_(list(LANGUAGES)),
+                    ArtifactRecord.language.in_([*LANGUAGES, *UNSUPPORTED_SOURCE_LANGUAGES]),
                     ArtifactRecord.pruned.is_not(True),
                     ArtifactRecord.exclusion_reasons == [],
                 )
@@ -366,9 +514,8 @@ class SqlAlchemyStructuralAnalysisStore(StructuralAnalysisStore):
             ).all()
             return [self._analysis(session, item) for item in records], total
 
-    def _artifact_summary(
-        self, session: Session, record: ArtifactAnalysisRecord
-    ) -> ArtifactAnalysis:
+    @staticmethod
+    def _artifact_summary(record: Any) -> ArtifactAnalysis:
         return ArtifactAnalysis(
             record.id,
             record.structural_analysis_id,
@@ -390,118 +537,182 @@ class SqlAlchemyStructuralAnalysisStore(StructuralAnalysisStore):
             declaration_extraction_id=record.declaration_extraction_id,
         )
 
-    def baseline_artifact(
-        self, project_id: UUID, snapshot_id: UUID, artifact_id: UUID
-    ) -> ArtifactAnalysis | None:
-        with self._session_factory() as session:
-            current = session.get(ArtifactRecord, artifact_id)
-            version = session.get(ProjectVersionRecord, snapshot_id)
-            if (
-                current is None
-                or version is None
-                or version.project_id != project_id
-                or current.project_version_id != snapshot_id
-            ):
-                return None
-            candidates = [version.active_analysis_id]
-            if version.predecessor_id:
-                predecessor = session.get(ProjectVersionRecord, version.predecessor_id)
-                if predecessor:
-                    candidates.append(predecessor.active_analysis_id)
-            for analysis_id in candidates:
-                analysis = (
-                    session.get(StructuralAnalysisRecord, analysis_id) if analysis_id else None
-                )
-                if (
-                    not analysis
-                    or analysis.quarantined
-                    or analysis.producer_contract != structural_contract()
-                ):
-                    continue
-                source = session.scalar(
-                    select(ArtifactAnalysisRecord)
-                    .join(ArtifactRecord, ArtifactRecord.id == ArtifactAnalysisRecord.artifact_id)
-                    .where(
-                        ArtifactAnalysisRecord.structural_analysis_id == analysis_id,
-                        ArtifactRecord.stable_identity_id == current.stable_identity_id,
-                        ArtifactAnalysisRecord.snapshot_verified.is_(True),
-                        ArtifactAnalysisRecord.outcome == "parsed",
-                    )
-                )
-                if source:
-                    return self._artifact_analysis(session, source)
-            return None
+    def reusable_artifacts(
+        self, project_id: UUID, snapshot_id: UUID
+    ) -> dict[UUID, ArtifactAnalysis]:
+        """Verified analyses of the snapshot's exact bytes under the current contracts.
 
-    def reusable_artifact(
-        self, project_id: UUID, snapshot_id: UUID, artifact_id: UUID
-    ) -> ArtifactAnalysis | None:
-        with self._session_factory() as session:
-            current = session.get(ArtifactRecord, artifact_id)
-            version = session.get(ProjectVersionRecord, snapshot_id)
-            if (
-                current is None
-                or version is None
-                or version.project_id != project_id
-                or current.project_version_id != snapshot_id
-                or version.legacy_unverified
-                or current.fingerprint_status != "fingerprinted"
-                or not current.content_digest
-            ):
-                return None
-            candidates: list[UUID] = []
-            if version.active_analysis_id:
-                candidates.append(version.active_analysis_id)
-            if version.predecessor_id:
-                predecessor = session.get(ProjectVersionRecord, version.predecessor_id)
-                if predecessor and predecessor.active_analysis_id:
-                    candidates.append(predecessor.active_analysis_id)
-            for analysis_id in candidates:
-                producer = session.get(StructuralAnalysisRecord, analysis_id)
-                if (
-                    not producer
-                    or producer.quarantined
-                    or producer.producer_contract != structural_contract()
-                ):
-                    continue
-                source = session.scalar(
-                    select(ArtifactAnalysisRecord)
-                    .join(ArtifactRecord, ArtifactRecord.id == ArtifactAnalysisRecord.artifact_id)
-                    .where(
-                        ArtifactAnalysisRecord.structural_analysis_id == analysis_id,
-                        ArtifactAnalysisRecord.snapshot_verified.is_(True),
-                        ArtifactAnalysisRecord.outcome == "parsed",
-                        ArtifactAnalysisRecord.input_fingerprint == current.content_digest,
-                        ArtifactRecord.stable_identity_id == current.stable_identity_id,
+        Python rows need the run's producer contract; every other language needs only its own
+        declaration contract (invariant M4). Rows may come from any snapshot of the project, but
+        never from a quarantined run or a legacy-unverified snapshot.
+        """
+        authority = [
+            and_(
+                ArtifactRecord.language == "Python",
+                or_(
+                    ArtifactAnalysisRecord.language.is_(None),
+                    ArtifactAnalysisRecord.language == "Python",
+                ),
+                StructuralAnalysisRecord.producer_contract == structural_contract(),
+            )
+        ]
+        for support in LANGUAGES.values():
+            if support.declaration_extractor is None:
+                continue
+            contract_digest = extractor_contract_digest(support.declaration_extractor)
+            if contract_digest is not None:
+                authority.append(
+                    and_(
+                        ArtifactRecord.language == support.language,
+                        ArtifactExtractionRecord.extractor == support.declaration_extractor,
+                        ArtifactExtractionRecord.contract_digest == contract_digest,
+                        ArtifactExtractionRecord.outcome.in_(["extracted", "partial"]),
                     )
                 )
-                if source is None:
-                    continue
-                candidate = self._artifact_analysis(session, source)
-                if current.language in LANGUAGES and current.language != "Python":
-                    declaration = candidate.declaration_extraction
-                    if (
-                        declaration is None
-                        or declaration.outcome not in {"extracted", "partial"}
-                        or declaration.contract_digest
-                        != extractor_contract_digest(declaration.extractor)
-                    ):
-                        continue
-                return candidate
-            return None
+        with self._session_factory() as session:
+            found = self._earlier_evidence(
+                session,
+                project_id,
+                snapshot_id,
+                or_(*authority),
+                ArtifactRecord.fingerprint_status == "fingerprinted",
+                ArtifactAnalysisRecord.input_fingerprint == ArtifactRecord.content_digest,
+            )
+            sources = {item.id: item for item in self._artifact_analyses(session, found.values())}
+            return {current: sources[source] for current, source in found.items()}
+
+    def baselines(
+        self, project_id: UUID, snapshot_id: UUID, artifact_ids: Sequence[UUID]
+    ) -> dict[UUID, UUID]:
+        """The analysis each artifact continues from, whatever its content or parser version was.
+
+        Only the identity scheme has to match, so identities survive interpreter, reader and
+        screening upgrades that make the parsed rows themselves unusable.
+        """
+        if not artifact_ids:
+            return {}
+        schemes = [
+            and_(
+                ArtifactRecord.language == language,
+                ArtifactAnalysisRecord.language == language,
+                ArtifactExtractionRecord.contract["identity"].astext == identity_scheme(language),
+            )
+            for language, support in LANGUAGES.items()
+            if support.declaration_extractor is not None
+        ]
+        with self._session_factory() as session:
+            return self._earlier_evidence(
+                session,
+                project_id,
+                snapshot_id,
+                or_(
+                    and_(
+                        ArtifactRecord.language == "Python",
+                        or_(
+                            ArtifactAnalysisRecord.language.is_(None),
+                            ArtifactAnalysisRecord.language == "Python",
+                        ),
+                        StructuralAnalysisRecord.producer_contract["extraction"].astext
+                        == structural_contract()["extraction"],
+                    ),
+                    *schemes,
+                ),
+                ArtifactRecord.id.in_(artifact_ids),
+            )
+
+    @staticmethod
+    def _earlier_evidence(
+        session: Session, project_id: UUID, snapshot_id: UUID, *conditions: ColumnElement[bool]
+    ) -> dict[UUID, UUID]:
+        """Newest verified analysis per artifact of the snapshot: {artifact id: analysis id}.
+
+        The snapshot's own runs win, then the nearest earlier snapshot, then the nearest later
+        one; inside a snapshot the active run wins, then runs that were not superseded.
+        """
+        version = session.get(ProjectVersionRecord, snapshot_id)
+        if version is None or version.project_id != project_id or version.legacy_unverified:
+            return {}
+        source = aliased(ProjectVersionRecord)
+        rows = session.execute(
+            select(ArtifactRecord.id, ArtifactAnalysisRecord.id)
+            .distinct(ArtifactRecord.id)
+            .join(
+                ArtifactAnalysisRecord,
+                ArtifactAnalysisRecord.artifact_identity_id == ArtifactRecord.stable_identity_id,
+            )
+            .join(
+                StructuralAnalysisRecord,
+                StructuralAnalysisRecord.id == ArtifactAnalysisRecord.structural_analysis_id,
+            )
+            .join(source, source.id == ArtifactAnalysisRecord.project_version_id)
+            .outerjoin(
+                ArtifactExtractionRecord,
+                ArtifactExtractionRecord.id == ArtifactAnalysisRecord.declaration_extraction_id,
+            )
+            .where(
+                ArtifactRecord.project_version_id == snapshot_id,
+                source.project_id == project_id,
+                source.legacy_unverified.is_(False),
+                StructuralAnalysisRecord.quarantined.is_(False),
+                ArtifactAnalysisRecord.snapshot_verified,
+                ArtifactAnalysisRecord.outcome == "parsed",
+                *conditions,
+            )
+            .order_by(
+                ArtifactRecord.id,
+                (source.id != snapshot_id),
+                (source.sequence > version.sequence),
+                func.abs(source.sequence - version.sequence),
+                source.active_analysis_id.is_distinct_from(StructuralAnalysisRecord.id),
+                StructuralAnalysisRecord.superseded,
+                StructuralAnalysisRecord.revision.desc(),
+            )
+        ).all()
+        return {current: found for current, found in rows}
+
+    def aggregate(
+        self, project_id: UUID, snapshot_id: UUID, run_id: UUID
+    ) -> StructuralAnalysis | None:
+        """One stored run with every artifact, symbol and extraction row."""
+        with self._session_factory() as session:
+            record = session.scalar(
+                select(StructuralAnalysisRecord)
+                .join(
+                    ProjectVersionRecord,
+                    ProjectVersionRecord.id == StructuralAnalysisRecord.project_version_id,
+                )
+                .where(
+                    ProjectVersionRecord.project_id == project_id,
+                    ProjectVersionRecord.id == snapshot_id,
+                    StructuralAnalysisRecord.id == run_id,
+                )
+            )
+            return self._analysis(session, record, True) if record else None
 
     def save_replacement(
         self, project_id: UUID, snapshot_id: UUID, analysis: StructuralAnalysis
     ) -> StructuralAnalysis:
+        """Publish one immutable run and activate it when nothing newer was published meanwhile.
+
+        Writers of the same snapshot are serialised by a transaction-scoped advisory lock. The
+        snapshot row itself is locked only for the final authority check, so searches that hold it
+        in share mode are not blocked while the rows are written.
+        """
         with self._session_factory.begin() as session:
-            version = session.scalar(
-                select(ProjectVersionRecord)
-                .where(
-                    ProjectVersionRecord.id == snapshot_id,
-                    ProjectVersionRecord.project_id == project_id,
+            session.execute(
+                select(
+                    func.pg_advisory_xact_lock(func.hashtextextended(f"structure:{snapshot_id}", 0))
                 )
-                .with_for_update()
             )
-            if version is None:
+            if (
+                session.scalar(
+                    select(ProjectVersionRecord.id).where(
+                        ProjectVersionRecord.id == snapshot_id,
+                        ProjectVersionRecord.project_id == project_id,
+                    )
+                )
+                is None
+            ):
                 raise RuntimeError("Snapshot disappeared before persistence.")
             latest_revision = (
                 session.scalar(
@@ -511,335 +722,222 @@ class SqlAlchemyStructuralAnalysisStore(StructuralAnalysisStore):
                 )
                 or 0
             )
-            predecessor = (
-                session.get(ProjectVersionRecord, version.predecessor_id)
+            analysis = replace(analysis, revision=latest_revision + 1, superseded=False)
+            record = _run_record(analysis)
+            session.add(record)
+            session.flush()
+            analysis = self._save_artifacts(session, project_id, snapshot_id, analysis)
+            version = session.scalar(
+                select(ProjectVersionRecord)
+                .where(ProjectVersionRecord.id == snapshot_id)
+                .with_for_update(key_share=True)
+                .execution_options(populate_existing=True)
+            )
+            assert version is not None
+            predecessor_active = (
+                session.scalar(
+                    select(ProjectVersionRecord.active_analysis_id).where(
+                        ProjectVersionRecord.id == version.predecessor_id
+                    )
+                )
                 if version.predecessor_id
                 else None
             )
             superseded = (
                 latest_revision != analysis.captured_latest_revision
                 or version.active_analysis_id != analysis.captured_active_analysis_id
-                or (predecessor.active_analysis_id if predecessor else None)
-                != analysis.captured_predecessor_analysis_id
+                or predecessor_active != analysis.captured_predecessor_analysis_id
             )
-            revision = latest_revision + 1
-            session.add(
-                StructuralAnalysisRecord(
-                    id=analysis.id,
-                    project_version_id=analysis.project_version_id,
-                    started_at=analysis.started_at,
-                    completed_at=analysis.completed_at,
-                    outcome=analysis.outcome,
-                    parser_version=analysis.parser_version,
-                    runtime_version=analysis.runtime_version,
-                    policy_version=analysis.policy_version,
-                    limits=analysis.limits,
-                    summary=analysis.summary,
-                    warnings=[_diagnostic(item) for item in analysis.warnings],
-                    revision=revision,
-                    captured_predecessor_analysis_id=analysis.captured_predecessor_analysis_id,
-                    producer_contract=analysis.producer_contract,
-                    quarantined=False,
-                    superseded=superseded,
-                    captured_active_analysis_id=analysis.captured_active_analysis_id,
-                    captured_latest_revision=analysis.captured_latest_revision,
-                )
-            )
-            session.flush()
-            for artifact in analysis.artifact_analyses:
-                session.add(
-                    ArtifactAnalysisRecord(
-                        artifact_identity_id=session.scalar(
-                            select(ArtifactRecord.stable_identity_id).where(
-                                ArtifactRecord.id == artifact.artifact_id
-                            )
-                        ),
-                        id=artifact.id,
-                        structural_analysis_id=analysis.id,
-                        project_version_id=artifact.project_version_id,
-                        artifact_id=artifact.artifact_id,
-                        locator=artifact.locator,
-                        outcome=artifact.outcome,
-                        read_started_at=artifact.read_started_at,
-                        read_completed_at=artifact.read_completed_at,
-                        encoding=artifact.encoding,
-                        line_count=artifact.line_count,
-                        is_package_initializer=artifact.is_package_initializer,
-                        diagnostics=[_diagnostic(item) for item in artifact.diagnostics],
-                        input_fingerprint=artifact.input_fingerprint,
-                        snapshot_verified=artifact.snapshot_verified,
-                        execution_mode=artifact.execution_mode,
-                        baseline_artifact_analysis_id=artifact.baseline_artifact_analysis_id,
-                        reuse_source_artifact_analysis_id=artifact.reuse_source_artifact_analysis_id,
-                        language=artifact.language,
-                        declaration_extraction_id=artifact.declaration_extraction_id,
-                    )
-                )
-                session.flush()
-                typescript_slot = artifact.language not in {None, "Python"}
-                source_symbols: Sequence[SymbolRecord] = []
-                if artifact.baseline_artifact_analysis_id:
-                    source_symbols = session.scalars(
-                        select(SymbolRecord).where(
-                            SymbolRecord.artifact_analysis_id
-                            == artifact.baseline_artifact_analysis_id
-                        )
-                    ).all()
-                source_by_parent: dict[tuple[UUID | None, str, str], list[SymbolRecord]] = {}
-                for candidate in source_symbols:
-                    parent = (
-                        session.get(SymbolRecord, candidate.parent_id)
-                        if candidate.parent_id
-                        else None
-                    )
-                    source_parent = parent.stable_identity_id if parent else None
-                    source_by_parent.setdefault(
-                        (source_parent, candidate.kind, candidate.name), []
-                    ).append(candidate)
-                new_group_counts: dict[tuple[UUID | None, str, str], int] = {}
-                parent_stable: dict[UUID, UUID] = {}
-                for symbol in artifact.symbols:
-                    key = (symbol.parent_id, symbol.kind, symbol.name)
-                    new_group_counts[key] = new_group_counts.get(key, 0) + 1
-                for symbol in artifact.symbols:
-                    span = symbol.declaration_span
-                    parent_identity = (
-                        parent_stable.get(symbol.parent_id) if symbol.parent_id else None
-                    )
-                    count_key = (symbol.parent_id, symbol.kind, symbol.name)
-                    source_key = (parent_identity, symbol.kind, symbol.name)
-                    candidates = source_by_parent.get(source_key, [])
-                    identity_id = (
-                        symbol.stable_identity_id if artifact.execution_mode == "reused" else None
-                    ) or (
-                        candidates[0].stable_identity_id
-                        if len(candidates) == 1
-                        and new_group_counts[count_key] == 1
-                        and candidates[0].stable_identity_id
-                        else None
-                    )
-                    if identity_id is None:
-                        stable_artifact = session.scalar(
-                            select(ArtifactRecord.stable_identity_id).where(
-                                ArtifactRecord.id == artifact.artifact_id
-                            )
-                        )
-                        if stable_artifact:
-                            identity_id = uuid4()
-                            session.add(
-                                SymbolIdentityRecord(
-                                    id=identity_id,
-                                    project_id=project_id,
-                                    artifact_identity_id=stable_artifact,
-                                    parent_identity_id=parent_identity,
-                                    kind=symbol.kind,
-                                    name=symbol.name,
-                                    scheme=TS_IDENTITY_SCHEME
-                                    if typescript_slot
-                                    else PYTHON_IDENTITY_SCHEME,
-                                    declaration_space=symbol.declaration_space,
-                                )
-                            )
-                    session.flush()
-                    if identity_id:
-                        parent_stable[symbol.id] = identity_id
-                    session.add(
-                        SymbolRecord(
-                            artifact_identity_id=session.scalar(
-                                select(ArtifactRecord.stable_identity_id).where(
-                                    ArtifactRecord.id == artifact.artifact_id
-                                )
-                            ),
-                            id=symbol.id,
-                            artifact_analysis_id=artifact.id,
-                            structural_analysis_id=analysis.id,
-                            parent_id=symbol.parent_id,
-                            ordinal=symbol.ordinal,
-                            kind=symbol.kind,
-                            name=symbol.name,
-                            qualified_name=symbol.qualified_name,
-                            is_async=symbol.is_async,
-                            start_line=span.start_line or 0,
-                            end_line=span.end_line or 0,
-                            start_column=span.start_column,
-                            end_column=span.end_column,
-                            full_start_line=symbol.full_start_line,
-                            signature=_signature(symbol.signature),
-                            decorators=[_decorator(item) for item in symbol.decorators],
-                            type_parameters=[
-                                cast(dict[str, object], _expression(item))
-                                for item in symbol.type_parameters
-                            ],
-                            stable_identity_id=identity_id,
-                            continuity_reason=(
-                                "continued_unique_slot"
-                                if identity_id
-                                and len(candidates) == 1
-                                and new_group_counts[count_key] == 1
-                                else "new_or_ambiguous_slot"
-                            ),
-                            state_fingerprint=symbol.state_fingerprint,
-                            declaration_form=symbol.declaration_form,
-                            declaration_space=symbol.declaration_space,
-                            name_source=symbol.name_source,
-                            exported=symbol.exported,
-                            start_offset=symbol.start_offset,
-                            end_offset=symbol.end_offset,
-                            additional_spans=[list(item) for item in symbol.additional_spans]
-                            if symbol.additional_spans
-                            else None,
-                        )
-                    )
-                    session.flush()
-                for item in artifact.imports:
-                    span = item.span
-                    session.add(
-                        ImportReferenceRecord(
-                            id=item.id,
-                            artifact_analysis_id=artifact.id,
-                            structural_analysis_id=analysis.id,
-                            owner_symbol_id=item.owner_symbol_id,
-                            statement_ordinal=item.statement_ordinal,
-                            item_ordinal=item.item_ordinal,
-                            form=item.form,
-                            from_module=item.from_module,
-                            name=item.name,
-                            alias=item.alias,
-                            level=item.level,
-                            start_line=span.start_line or 0,
-                            end_line=span.end_line or 0,
-                            start_column=span.start_column,
-                            end_column=span.end_column,
-                            resolution_status=item.resolution_status,
-                            resolution_reason=item.resolution_reason,
-                        )
-                    )
-                session.flush()
-                for extraction in artifact.extractions:
-                    self._save_extraction(session, analysis.id, artifact.id, extraction)
-            if not superseded and analysis.outcome in {"complete", "partial"}:
+            if superseded:
+                record.superseded = True
+            elif (
+                analysis.outcome in {"complete", "partial"}
+                and (analysis.coverage or {}).get("activation") != "withheld_limit_loss"
+            ):
                 version.active_analysis_id = analysis.id
-            session.flush()
-            record = session.get(StructuralAnalysisRecord, analysis.id)
-            assert record is not None
-            return self._analysis(session, record, True)
+            return replace(analysis, superseded=superseded)
+
+    def _save_artifacts(
+        self, session: Session, project_id: UUID, snapshot_id: UUID, analysis: StructuralAnalysis
+    ) -> StructuralAnalysis:
+        """Write every child row in batches and return the aggregate with its identities."""
+        identity_of = {
+            artifact_id: identity
+            for artifact_id, identity in session.execute(
+                select(ArtifactRecord.id, ArtifactRecord.stable_identity_id).where(
+                    ArtifactRecord.project_version_id == snapshot_id
+                )
+            )
+        }
+        baselines = self._baseline_symbols(
+            session,
+            [
+                item.baseline_artifact_analysis_id
+                for item in analysis.artifact_analyses
+                if item.execution_mode != "reused" and item.baseline_artifact_analysis_id
+            ],
+        )
+        artifacts: list[ArtifactAnalysis] = []
+        identities: list[dict[str, Any]] = []
+        for artifact in analysis.artifact_analyses:
+            assigned = assign_identities(
+                artifact.symbols,
+                baselines.get(artifact.baseline_artifact_analysis_id)
+                if artifact.baseline_artifact_analysis_id
+                else None,
+                artifact.input_fingerprint,
+            )
+            scheme = identity_scheme(artifact.language)
+            identities.extend(
+                {
+                    "id": value.identity_id,
+                    "project_id": project_id,
+                    "artifact_identity_id": identity_of[artifact.artifact_id],
+                    "parent_identity_id": value.parent_identity_id,
+                    "kind": symbol.kind,
+                    "name": symbol.name,
+                    "scheme": scheme,
+                    "declaration_space": symbol.declaration_space,
+                }
+                for symbol in artifact.symbols
+                if (value := assigned[symbol.id]).created
+            )
+            artifacts.append(
+                replace(
+                    artifact,
+                    symbols=tuple(
+                        replace(
+                            symbol,
+                            stable_identity_id=assigned[symbol.id].identity_id,
+                            continuity_reason=assigned[symbol.id].reason,
+                        )
+                        for symbol in artifact.symbols
+                    ),
+                )
+            )
+        analysis = replace(analysis, artifact_analyses=tuple(artifacts))
+        bulk_insert(
+            session,
+            ArtifactAnalysisRecord,
+            (_artifact_row(analysis.id, item, identity_of[item.artifact_id]) for item in artifacts),
+        )
+        bulk_insert(session, SymbolIdentityRecord, identities)
+        bulk_insert(
+            session,
+            SymbolRecord,
+            (
+                _symbol_row(analysis.id, item.id, identity_of[item.artifact_id], symbol)
+                for item in artifacts
+                for symbol in item.symbols
+            ),
+        )
+        bulk_insert(
+            session,
+            ImportReferenceRecord,
+            (
+                _import_row(analysis.id, item.id, value)
+                for item in artifacts
+                for value in item.imports
+            ),
+        )
+        passes = [(item.id, value) for item in artifacts for value in item.extractions]
+        bulk_insert(
+            session,
+            ArtifactExtractionRecord,
+            (_extraction_row(analysis.id, owner, value) for owner, value in passes),
+        )
+        bulk_insert(
+            session,
+            SymbolFactsRecord,
+            (
+                {**_owned_by(owner, value), "symbol_id": fact.symbol_id, "facts": fact.facts}
+                for owner, value in passes
+                for fact in value.symbol_facts
+            ),
+        )
+        bulk_insert(
+            session,
+            SymbolReferenceRecord,
+            (
+                {
+                    **_owned_by(owner, value),
+                    "owner_symbol_id": item.owner_symbol_id,
+                    "ordinal": item.ordinal,
+                    "kind": item.kind,
+                    "target": item.target,
+                    **_position(item.span),
+                }
+                for owner, value in passes
+                for item in value.references
+            ),
+        )
+        bulk_insert(
+            session,
+            ExportReferenceRecord,
+            (
+                {
+                    **_owned_by(owner, value),
+                    "owner_symbol_id": item.owner_symbol_id,
+                    "ordinal": item.ordinal,
+                    "kind": item.kind,
+                    "name": item.name,
+                    "local_name": item.local_name,
+                    "source_module": item.source_module,
+                    **_position(item.span),
+                }
+                for owner, value in passes
+                for item in value.exports
+            ),
+        )
+        bulk_insert(
+            session,
+            ArchitectureLiteralRecord,
+            (
+                {
+                    **_owned_by(owner, value),
+                    "ordinal": item.ordinal,
+                    "kind": item.kind,
+                    "subject": item.subject,
+                    "attributes": item.attributes,
+                    **_position(item.span),
+                }
+                for owner, value in passes
+                for item in value.literals
+            ),
+        )
+        return analysis
 
     @staticmethod
-    def _save_extraction(
-        session: Session, analysis_id: UUID, artifact_analysis_id: UUID, value: ArtifactExtraction
-    ) -> None:
-        session.add(
-            ArtifactExtractionRecord(
-                id=value.id,
-                artifact_analysis_id=artifact_analysis_id,
-                structural_analysis_id=analysis_id,
-                extractor=value.extractor,
-                contract=value.contract,
-                contract_digest=value.contract_digest,
-                outcome=value.outcome,
-                execution_mode=value.execution_mode,
-                reuse_source_extraction_id=value.reuse_source_extraction_id,
-                input_fingerprint=value.input_fingerprint,
-                diagnostics=[_diagnostic(item) for item in value.diagnostics],
-                artifact_facts=value.artifact_facts,
-            )
-        )
-        session.flush()
-        for fact in value.symbol_facts:
-            session.add(
-                SymbolFactsRecord(
-                    id=uuid4(),
-                    extraction_id=value.id,
-                    artifact_analysis_id=artifact_analysis_id,
-                    symbol_id=fact.symbol_id,
-                    facts=fact.facts,
+    def _baseline_symbols(session: Session, ids: Sequence[UUID]) -> dict[UUID, Baseline]:
+        fingerprints: dict[UUID, str | None] = {}
+        symbols: dict[UUID, list[BaselineSymbol]] = defaultdict(list)
+        for batch in _batches(ids):
+            for owner, fingerprint in session.execute(
+                select(ArtifactAnalysisRecord.id, ArtifactAnalysisRecord.input_fingerprint).where(
+                    ArtifactAnalysisRecord.id.in_(batch)
                 )
-            )
-        for reference in value.references:
-            span = reference.span
-            session.add(
-                SymbolReferenceRecord(
-                    id=uuid4(),
-                    extraction_id=value.id,
-                    artifact_analysis_id=artifact_analysis_id,
-                    owner_symbol_id=reference.owner_symbol_id,
-                    ordinal=reference.ordinal,
-                    kind=reference.kind,
-                    target=reference.target,
-                    start_line=span.start_line or 0,
-                    end_line=span.end_line or 0,
-                    start_column=span.start_column,
-                    end_column=span.end_column,
+            ):
+                fingerprints[owner] = fingerprint
+            for owner, *values in session.execute(
+                select(
+                    SymbolRecord.artifact_analysis_id,
+                    SymbolRecord.id,
+                    SymbolRecord.parent_id,
+                    SymbolRecord.ordinal,
+                    SymbolRecord.kind,
+                    SymbolRecord.name,
+                    SymbolRecord.qualified_name,
+                    SymbolRecord.stable_identity_id,
+                    SymbolRecord.state_fingerprint,
                 )
-            )
-        for export in value.exports:
-            span = export.span
-            session.add(
-                ExportReferenceRecord(
-                    id=uuid4(),
-                    extraction_id=value.id,
-                    artifact_analysis_id=artifact_analysis_id,
-                    owner_symbol_id=export.owner_symbol_id,
-                    ordinal=export.ordinal,
-                    kind=export.kind,
-                    name=export.name,
-                    local_name=export.local_name,
-                    source_module=export.source_module,
-                    start_line=span.start_line or 0,
-                    end_line=span.end_line or 0,
-                    start_column=span.start_column,
-                    end_column=span.end_column,
-                )
-            )
-        for literal in value.literals:
-            span = literal.span
-            session.add(
-                ArchitectureLiteralRecord(
-                    id=uuid4(),
-                    extraction_id=value.id,
-                    artifact_analysis_id=artifact_analysis_id,
-                    ordinal=literal.ordinal,
-                    kind=literal.kind,
-                    subject=literal.subject,
-                    attributes=literal.attributes,
-                    start_line=span.start_line or 0,
-                    end_line=span.end_line or 0,
-                    start_column=span.start_column,
-                    end_column=span.end_column,
-                )
-            )
-        session.flush()
-
-    def extractions(
-        self, session: Session, artifact_analysis_id: UUID
-    ) -> tuple[ArtifactExtraction, ...]:
-        records = session.scalars(
-            select(ArtifactExtractionRecord)
-            .where(ArtifactExtractionRecord.artifact_analysis_id == artifact_analysis_id)
-            .order_by(ArtifactExtractionRecord.extractor)
-        ).all()
-        values = []
-        for record in records:
-            facts = session.scalars(
-                select(SymbolFactsRecord).where(SymbolFactsRecord.extraction_id == record.id)
-            ).all()
-            references = session.scalars(
-                select(SymbolReferenceRecord)
-                .where(SymbolReferenceRecord.extraction_id == record.id)
-                .order_by(SymbolReferenceRecord.ordinal)
-            ).all()
-            exports = session.scalars(
-                select(ExportReferenceRecord)
-                .where(ExportReferenceRecord.extraction_id == record.id)
-                .order_by(ExportReferenceRecord.ordinal)
-            ).all()
-            literals = session.scalars(
-                select(ArchitectureLiteralRecord)
-                .where(ArchitectureLiteralRecord.extraction_id == record.id)
-                .order_by(ArchitectureLiteralRecord.ordinal)
-            ).all()
-            values.append(_extraction(record, facts, references, exports, literals))
-        return tuple(values)
+                .where(SymbolRecord.artifact_analysis_id.in_(batch))
+                .order_by(SymbolRecord.ordinal)
+            ):
+                symbols[owner].append(BaselineSymbol(*values))
+        return {
+            owner: Baseline(owner, fingerprint, tuple(symbols[owner]))
+            for owner, fingerprint in fingerprints.items()
+        }
 
     def artifact_page(
         self,
@@ -892,7 +990,7 @@ class SqlAlchemyStructuralAnalysisStore(StructuralAnalysisStore):
             return (
                 [
                     replace(
-                        self._artifact_summary(session, record),
+                        self._artifact_summary(record),
                         stored_symbol_count=symbols.get(record.id, 0),
                         stored_import_count=imports.get(record.id, 0),
                         extractions=tuple(extractions.get(record.id, ())),
@@ -1066,13 +1164,21 @@ class SqlAlchemyStructuralAnalysisStore(StructuralAnalysisStore):
         self, session: Session, record: StructuralAnalysisRecord, include_artifacts: bool = False
     ) -> StructuralAnalysis:
         artifacts = (
-            session.scalars(
-                select(ArtifactAnalysisRecord)
-                .where(ArtifactAnalysisRecord.structural_analysis_id == record.id)
-                .order_by(ArtifactAnalysisRecord.locator)
-            ).all()
+            tuple(
+                sorted(
+                    self._artifact_analyses(
+                        session,
+                        session.scalars(
+                            select(ArtifactAnalysisRecord.id).where(
+                                ArtifactAnalysisRecord.structural_analysis_id == record.id
+                            )
+                        ),
+                    ),
+                    key=lambda item: item.locator,
+                )
+            )
             if include_artifacts
-            else []
+            else ()
         )
         return StructuralAnalysis(
             record.id,
@@ -1085,7 +1191,7 @@ class SqlAlchemyStructuralAnalysisStore(StructuralAnalysisStore):
             record.policy_version,
             cast(dict[str, int], record.limits),
             tuple(_diagnostic_from(cast(dict[str, Any], value)) for value in record.warnings),
-            tuple(self._artifact_analysis(session, item) for item in artifacts),
+            artifacts,
             record.revision,
             record.captured_predecessor_analysis_id,
             cast(dict[str, str] | None, record.producer_contract),
@@ -1094,47 +1200,83 @@ class SqlAlchemyStructuralAnalysisStore(StructuralAnalysisStore):
             captured_active_analysis_id=record.captured_active_analysis_id,
             captured_latest_revision=record.captured_latest_revision,
             summary_data=cast(dict[str, int], record.summary),
+            coverage=record.coverage,
         )
 
-    def _artifact_analysis(
-        self, session: Session, record: ArtifactAnalysisRecord
-    ) -> ArtifactAnalysis:
-        symbols = session.scalars(
-            select(SymbolRecord)
-            .where(SymbolRecord.artifact_analysis_id == record.id)
-            .order_by(SymbolRecord.ordinal)
-        ).all()
-        imports = session.scalars(
-            select(ImportReferenceRecord)
-            .where(ImportReferenceRecord.artifact_analysis_id == record.id)
-            .order_by(ImportReferenceRecord.statement_ordinal, ImportReferenceRecord.item_ordinal)
-        ).all()
-        parsed_symbols = tuple(self._symbol(item) for item in symbols)
-        parsed_imports = tuple(self._import(item) for item in imports)
-        return ArtifactAnalysis(
-            record.id,
-            record.structural_analysis_id,
-            record.project_version_id,
-            record.artifact_id,
-            record.locator,
-            cast(Any, record.outcome),
-            record.read_started_at,
-            record.read_completed_at,
-            record.encoding,
-            record.line_count,
-            record.is_package_initializer,
-            tuple(_diagnostic_from(cast(dict[str, Any], item)) for item in record.diagnostics),
-            parsed_symbols,
-            parsed_imports,
-            record.input_fingerprint,
-            record.snapshot_verified,
-            cast(Any, record.execution_mode),
-            record.baseline_artifact_analysis_id,
-            record.reuse_source_artifact_analysis_id,
-            language=record.language,
-            declaration_extraction_id=record.declaration_extraction_id,
-            extractions=self.extractions(session, record.id),
-        )
+    def _artifact_analyses(self, session: Session, ids: Iterable[UUID]) -> list[ArtifactAnalysis]:
+        """Hydrate whole analyses with a fixed number of statements per batch."""
+        values: list[ArtifactAnalysis] = []
+        for batch in _batches(tuple(ids)):
+
+            def grouped(
+                model: Any, owner: Any, keys: Sequence[UUID], *order: Any
+            ) -> dict[UUID, list[Any]]:
+                rows: dict[UUID, list[Any]] = defaultdict(list)
+                if keys:
+                    statement = select(model.__table__).where(owner.in_(keys)).order_by(*order)
+                    for row in session.execute(statement):
+                        rows[getattr(row, owner.key)].append(row)
+                return rows
+
+            symbols = grouped(
+                SymbolRecord, SymbolRecord.artifact_analysis_id, batch, SymbolRecord.ordinal
+            )
+            imports = grouped(
+                ImportReferenceRecord,
+                ImportReferenceRecord.artifact_analysis_id,
+                batch,
+                ImportReferenceRecord.statement_ordinal,
+                ImportReferenceRecord.item_ordinal,
+            )
+            passes = grouped(
+                ArtifactExtractionRecord,
+                ArtifactExtractionRecord.artifact_analysis_id,
+                batch,
+                ArtifactExtractionRecord.extractor,
+            )
+            pass_ids = [row.id for rows in passes.values() for row in rows]
+            facts = grouped(SymbolFactsRecord, SymbolFactsRecord.extraction_id, pass_ids)
+            references = grouped(
+                SymbolReferenceRecord,
+                SymbolReferenceRecord.extraction_id,
+                pass_ids,
+                SymbolReferenceRecord.ordinal,
+            )
+            exports = grouped(
+                ExportReferenceRecord,
+                ExportReferenceRecord.extraction_id,
+                pass_ids,
+                ExportReferenceRecord.ordinal,
+            )
+            literals = grouped(
+                ArchitectureLiteralRecord,
+                ArchitectureLiteralRecord.extraction_id,
+                pass_ids,
+                ArchitectureLiteralRecord.ordinal,
+            )
+            for row in session.execute(
+                select(ArtifactAnalysisRecord.__table__).where(ArtifactAnalysisRecord.id.in_(batch))
+            ):
+                order = {item.id: item.ordinal for item in symbols[row.id]}
+                values.append(
+                    replace(
+                        self._artifact_summary(row),
+                        baseline_artifact_analysis_id=row.baseline_artifact_analysis_id,
+                        symbols=tuple(self._symbol(item) for item in symbols[row.id]),
+                        imports=tuple(self._import(item) for item in imports[row.id]),
+                        extractions=tuple(
+                            _extraction(
+                                item,
+                                sorted(facts[item.id], key=lambda fact: order[fact.symbol_id]),
+                                references[item.id],
+                                exports[item.id],
+                                literals[item.id],
+                            )
+                            for item in passes[row.id]
+                        ),
+                    )
+                )
+        return values
 
     @staticmethod
     def _symbol(item: SymbolRecord, include_content: bool = True) -> Symbol:

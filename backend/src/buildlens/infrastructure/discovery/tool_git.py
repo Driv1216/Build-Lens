@@ -203,6 +203,9 @@ class GitTools:
                 os.stat(name, dir_fd=parent, follow_symlinks=False)
             ):
                 raise ToolError("GIT_INPUT_CHANGED", "conflict")
+        # Git compares entries with the index's own time to notice same-size edits made in the
+        # same tick; a fresh time on the copy would hide them.
+        os.utime(destination, ns=(record.st_mtime_ns, record.st_mtime_ns))
         return checksum.hexdigest()
 
     def _validate_configuration(self, root: Path, shadow: Path, work: Work) -> None:

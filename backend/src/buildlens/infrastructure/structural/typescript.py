@@ -77,9 +77,9 @@ def grammar_for(locator: str) -> tuple[str, str]:
     lowered = locator.lower()
     if lowered.endswith(".tsx"):
         return "tsx", TYPESCRIPT_DECLARATIONS
-    if lowered.endswith(".ts"):
+    if lowered.endswith((".ts", ".mts", ".cts")):
         return "typescript", TYPESCRIPT_DECLARATIONS
-    if lowered.endswith((".js", ".jsx")):
+    if lowered.endswith((".js", ".jsx", ".mjs", ".cjs")):
         return "javascript", JAVASCRIPT_DECLARATIONS
     raise LanguageUnavailableError("UNSUPPORTED_LANGUAGE")
 
@@ -658,6 +658,10 @@ class _Extractor:
                 elif callee is not None:
                     text = _text(callee)
                     self._reference(owner_id, "hook_call" if _HOOK.match(text) else "call", callee)
+            elif kind == "new_expression":
+                constructor = node.child_by_field_name("constructor")
+                if constructor is not None:
+                    self._reference(owner_id, "call", constructor)
             elif kind in {"jsx_opening_element", "jsx_self_closing_element"}:
                 name = node.child_by_field_name("name")
                 if name is not None:
@@ -1072,7 +1076,7 @@ def extract(locator: str, data: bytes) -> TypeScriptExtraction:
             "comment_ranges": _comment_ranges(tree, extractor_state.offsets),
             "dropped_line_ranges": [list(item) for item in extractor_state.dropped],
             "truncated_references": extractor_state.truncated_references,
-            "declaration_file": locator.lower().endswith(".d.ts"),
+            "declaration_file": locator.lower().endswith((".d.ts", ".d.mts", ".d.cts")),
         },
         symbol_facts=tuple(facts),
         references=tuple(extractor_state.references),

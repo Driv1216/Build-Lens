@@ -73,35 +73,47 @@ class IndexedRelationships:
         """
         with self.sessions() as session:
             bounded(session, work)
-            version = session.scalar(
-                select(ProjectVersionRecord).where(
-                    ProjectVersionRecord.id == scope.snapshot,
-                    ProjectVersionRecord.project_id == scope.project,
-                    ProjectVersionRecord.scan_completed_at.is_not(None),
+            version = ProjectVersionRecord
+            # One joined read: this runs for every tool call, and each statement is charged.
+            headers = session.execute(
+                select(
+                    version,
+                    StructuralAnalysisRecord,
+                    ProcessingRunRecord,
+                    SemanticCatalogRunRecord,
+                    ArchitectureRunRecord,
+                    FlowEvidenceRunRecord,
+                    FlowRunRecord,
                 )
-            )
-            if version is None:
+                .outerjoin(
+                    StructuralAnalysisRecord,
+                    StructuralAnalysisRecord.id == version.active_analysis_id,
+                )
+                .outerjoin(
+                    ProcessingRunRecord, ProcessingRunRecord.id == version.active_processing_run_id
+                )
+                .outerjoin(
+                    SemanticCatalogRunRecord,
+                    SemanticCatalogRunRecord.id == version.active_semantic_catalog_run_id,
+                )
+                .outerjoin(
+                    ArchitectureRunRecord,
+                    ArchitectureRunRecord.id == version.active_architecture_run_id,
+                )
+                .outerjoin(
+                    FlowEvidenceRunRecord,
+                    FlowEvidenceRunRecord.id == version.active_flow_evidence_run_id,
+                )
+                .outerjoin(FlowRunRecord, FlowRunRecord.id == version.active_flow_run_id)
+                .where(
+                    version.id == scope.snapshot,
+                    version.project_id == scope.project,
+                    version.scan_completed_at.is_not(None),
+                )
+            ).one_or_none()
+            if headers is None:
                 raise ToolError("SNAPSHOT_NOT_FOUND")
-            s = (
-                session.get(StructuralAnalysisRecord, version.active_analysis_id)
-                if version.active_analysis_id
-                else None
-            )
-            p = (
-                session.get(ProcessingRunRecord, version.active_processing_run_id)
-                if version.active_processing_run_id
-                else None
-            )
-            c = (
-                session.get(SemanticCatalogRunRecord, version.active_semantic_catalog_run_id)
-                if version.active_semantic_catalog_run_id
-                else None
-            )
-            a = (
-                session.get(ArchitectureRunRecord, version.active_architecture_run_id)
-                if version.active_architecture_run_id
-                else None
-            )
+            _, s, p, c, a, e, f = headers
             if any(row is None for row in (s, p, c, a)):
                 raise ToolError("SCOPED_GRAPH_AUTHORITY_UNAVAILABLE")
             assert s is not None and p is not None and c is not None and a is not None
@@ -134,16 +146,6 @@ class IndexedRelationships:
                 raise ToolError("SCOPED_GRAPH_HEADER_CONTRACT_OR_INPUT_CHANGED", "conflict")
             if kind == "architecture":
                 return architecture_run(a)
-            e = (
-                session.get(FlowEvidenceRunRecord, version.active_flow_evidence_run_id)
-                if version.active_flow_evidence_run_id
-                else None
-            )
-            f = (
-                session.get(FlowRunRecord, version.active_flow_run_id)
-                if version.active_flow_run_id
-                else None
-            )
             if e is None or f is None:
                 raise ToolError("SCOPED_FLOW_AUTHORITY_UNAVAILABLE")
             if (

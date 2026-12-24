@@ -154,3 +154,93 @@ def test_reviews_postgres_isolation_active_policy_and_downgrade_refusal(pg_engin
                 {"a": project_a, "b": project_b},
             )
         engine.dispose()
+
+
+@pytest.mark.integration
+def test_review_decisions_and_advisory_history_round_trip(
+    pg_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from buildlens.application.external_actions import Actor
+    from buildlens.core.config import Settings
+    from buildlens.domain.knowledge import MemoryInput
+    from buildlens.domain.reviews import DEFAULT_LIMITS
+    from buildlens.domain.source import digest
+    from buildlens.infrastructure.persistence import knowledge_schema as k
+    from buildlens.infrastructure.persistence.project_memory import Memory
+    from buildlens.infrastructure.reviews_evidence import ProjectDecisions
+    from tests.unit.test_reviews_correctness import CALL, FN, ORIGIN, PROJECT, REQUIRED, service
+
+    factory = sessionmaker(bind=pg_engine)
+    state = SimpleNamespace(session_factory=factory, settings=Settings(environment="test"))
+    memory = ProjectDecisions(state)
+    with pg_engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO projects (id,name,root_path,created_at,updated_at) "
+                "VALUES (:id,'review','/tmp/review',now(),now())"
+            ),
+            {"id": PROJECT},
+        )
+        for status, share, label in (
+            ("accepted", True, "usable"),
+            ("accepted", False, "private"),
+            ("accepted", True, "stale"),
+            ("provisional", True, "draft"),
+        ):
+            entry, version = uuid4(), uuid4()
+            item = MemoryInput(
+                claim=uuid4(),
+                snapshot=ORIGIN.base,
+                category="decision",
+                anchor="app/a.py",
+                text=label,
+                share=share,
+            )
+            payload = {"item": item.model_dump(mode="json"), "status": status}
+            conn.execute(
+                k.MEMORY.insert().values(
+                    project_id=PROJECT,
+                    id=entry,
+                    category="decision",
+                    visibility="project" if share else "private",
+                    head=version,
+                    payload={},
+                    fingerprint=digest({}),
+                )
+            )
+            conn.execute(
+                k.VERSIONS.insert().values(
+                    project_id=PROJECT,
+                    id=version,
+                    entry=entry,
+                    generation=1,
+                    payload=payload,
+                    fingerprint=digest(payload),
+                )
+            )
+    monkeypatch.setattr(Memory, "eligible", lambda self, item: item.text != "stale")
+    cutoff = datetime.now(UTC)
+    assert [n.summary for n in memory.notes(PROJECT, ["app/a.py"], cutoff)] == ["usable"]
+    assert not memory.notes(PROJECT, ["app/a.py"], datetime(2000, 1, 1, tzinfo=UTC))
+    assert not memory.notes(uuid4(), ["app/a.py"], cutoff)
+    store = SqlAlchemyReviewStore(factory)
+    svc = service({"app/a.py": FN, "use.py": CALL}, {"app/a.py": REQUIRED, "use.py": CALL}, store)
+    analysis = svc._analyze(PROJECT, ORIGIN, None, "exact", DEFAULT_LIMITS, None)
+    run = svc._settle_review(
+        PROJECT,
+        Actor("terminal", "a" * 64),
+        uuid4(),
+        ORIGIN,
+        "review",
+        "exact",
+        DEFAULT_LIMITS,
+        analysis,
+        analysis.report.drafts,
+        "off",
+    )
+    assert store.review(PROJECT, run.id) == run
+    summary = store.reviews(PROJECT, None, 10).items[0]
+    assert summary["enforcement"] == "advisory" and summary["would_block"] == 1
+    assert store.history(PROJECT, run.id)[0].finding == store.findings(PROJECT, run.id)[0].id

@@ -33,6 +33,7 @@ from buildlens.infrastructure.persistence.build_verification import (
     SqlAlchemyVerifications,
 )
 from buildlens.infrastructure.persistence.builds import SqlAlchemyBuilds
+from tests.legacy_schema import seed_legacy_schema
 from tests.semantic_support import CatalogStack
 from tests.unit.test_build_agent import Provider
 from tests.unit.test_build_verification_engine import Runner
@@ -53,6 +54,7 @@ def test_upgrade_preserves_approved_plan_and_normal_build_controls(
         "def calculate():\n    return 1\n\nif __name__ == '__main__':\n    print(calculate())\n"
     )
     subprocess.run(["/usr/bin/git", "init", "-q", str(source)], check=True)
+    finish_seeding = seed_legacy_schema(pg_engine, monkeypatch)
     stack = CatalogStack(pg_engine, source)
     snapshot = stack.prepared()
     settings = Settings(
@@ -243,6 +245,7 @@ def test_upgrade_preserves_approved_plan_and_normal_build_controls(
             assert connection.scalar(select(text("count(*)")).select_from(RETURNS)) == 1
             retained_returns = connection.execute(select(RETURNS)).mappings().all()
         retained_build = client.get(build_path, headers=headers).json()
+        finish_seeding()
         command.upgrade(config, "head")
         assert client.get(build_path, headers=headers).json() == retained_build
         assert client.get(revision_path).json() == retained

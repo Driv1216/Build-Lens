@@ -139,9 +139,17 @@ class LabWorkerPool:
 
     def close(self) -> None:
         with self._lock:
-            for worker in self._workers.values():
-                worker.close()
+            workers = tuple(self._workers.values())
             self._workers.clear()
+        # Close every worker even when one fails, then report the failures together.
+        failures: list[Exception] = []
+        for worker in workers:
+            try:
+                worker.close()
+            except Exception as error:
+                failures.append(error)
+        if failures:
+            raise ExceptionGroup("Some lab workers did not close.", failures)
 
 
 def catalog(

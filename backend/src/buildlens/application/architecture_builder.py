@@ -1,10 +1,10 @@
 """Stage 14 architecture builder: a pure function of persisted rows (no source reads).
 
 Module edges are a *projection* of the Stage 13 catalog's ``imports``/``exports`` relations.
-Each import statement is classified (``import-classes.v2``) and re-keyed with the catalog's
-own ``import-resolution.v1``; the resulting relation keys and counts must equal the catalog's
-relations exactly, otherwise the build fails (``ARCHITECTURE_CATALOG_MISMATCH``) rather than
-publishing a graph that disagrees with its cited evidence.
+Each import statement is classified (``import-classes.v2``) and resolved again with the catalog's
+own ``import-resolution.v2`` resolver; the resulting relation keys, statuses and counts must equal
+the catalog's relations exactly, otherwise the build fails (``ARCHITECTURE_CATALOG_MISMATCH``)
+rather than publishing a graph that disagrees with its cited evidence.
 """
 
 from __future__ import annotations
@@ -27,7 +27,8 @@ from buildlens.application.architecture_api import (
     literal_ref,
 )
 from buildlens.application.architecture_views import ManifestInput, TableInput, ViewsProjection
-from buildlens.application.semantic_catalog import ImportResolver
+from buildlens.application.module_resolution import ImportResolution
+from buildlens.application.semantic_catalog import module_resolver, structural_gaps
 from buildlens.domain.architecture import (
     AGGREGATION_VERSION,
     CLASS_SET_NAMES,
@@ -52,6 +53,7 @@ from buildlens.domain.architecture import (
     EvidenceLink,
     ImportClass,
     Row,
+    Tier,
     component_digest,
     diagnostic_digest,
     edge_digest,
@@ -66,14 +68,18 @@ from buildlens.domain.architecture_graph import (
     shortest_cycle,
 )
 from buildlens.domain.extractors import (
+    LANGUAGES,
     PYTHON_LITERALS,
+    SYNTAX_ONLY_LANGUAGES,
     TS_LITERALS,
+    UNSUPPORTED_SOURCE_LANGUAGES,
     extractor_contract_digest,
 )
 from buildlens.domain.semantic import SemanticEntity, SemanticRelation
 from buildlens.domain.source import digest
 
-CODE_LANGUAGES = frozenset({"Python", "TypeScript", "JavaScript"})
+# Unsupported languages stay visible as files nobody analysed instead of disappearing.
+CODE_LANGUAGES = frozenset(LANGUAGES) | UNSUPPORTED_SOURCE_LANGUAGES
 MANIFESTS = {"pyproject.toml": "python", "setup.py": "python", "setup.cfg": "python"}
 MANIFESTS["package.json"] = "npm"
 UNUSABLE_LIMITATIONS = frozenset({"STRUCTURE_FAILED", "EXTRACTOR_CONTRACT_CHANGED"})
@@ -140,6 +146,8 @@ class ArchitectureInput:
     endpoints: tuple[EndpointInput, ...] = ()
     manifests: tuple[ManifestInput, ...] = ()
     tables: tuple[TableInput, ...] = ()
+    module_configs: Mapping[str, str | None] = field(default_factory=dict)
+    structural_coverage: Mapping[str, Any] | None = None
 
 
 # --------------------------------------------------------------------------- row digests
@@ -200,16 +208,14 @@ def directory_key(path: str, workspaces: set[str]) -> str:
     return f"container:{path}"
 
 
-def external_package(specifier: str, python: bool) -> tuple[str, str]:
+def external_package(resolved: ImportResolution, python: bool) -> tuple[str, str]:
     """(ecosystem, package name) for an external import target."""
+    name = str(resolved.package)
     if python:
-        return "python", specifier.split(".")[0]
-    if specifier.startswith("node:"):
-        return "node", specifier
-    parts = specifier.split("/")
-    if specifier.startswith("@") and len(parts) > 1:
-        return "npm", "/".join(parts[:2])
-    return "npm", parts[0]
+        return "python", name
+    if resolved.reason == "REMOTE_SPECIFIER":
+        return "url", name
+    return ("node" if name.startswith("node:") else "npm"), name
 
 
 def alias_prefix(specifier: str) -> str:
@@ -223,7 +229,7 @@ def _is_python(language: str | None) -> bool:
     return language in {None, "Python"}
 
 
-_CatalogKey = tuple[str, str, str | None, str | None]
+_CatalogKey = tuple[str, str, str | None, str | None, str | None]
 
 
 @dataclass(slots=True)
@@ -235,13 +241,20 @@ class _Statement:
     row: Row
     table: str
     catalog_key: _CatalogKey
-    status: str
-    target_locator: str | None
+    resolved: ImportResolution
     module_text: str
     import_class: str
     conditions: tuple[str, ...]
     attributes: Row
     support: tuple[Row, ...] = ()
+
+    @property
+    def status(self) -> str:
+        return self.resolved.stored_status
+
+    @property
+    def target_locator(self) -> str | None:
+        return self.resolved.locator
 
 
 @dataclass(slots=True)
@@ -260,6 +273,8 @@ class _EdgeDraft:
     star: bool = False
     side_effect: bool = False
     catalog_facts: set[str] = field(default_factory=set)
+    candidates: set[str] = field(default_factory=set)
+    candidates_complete: bool = True
 
 
 # --------------------------------------------------------------------------- shared derivations
@@ -325,7 +340,7 @@ def direction_codes(edge: ArchitectureEdge, nodes: Mapping[str, ArchitectureNode
     relative = any(str(text).startswith(".") for text in edge.attributes.get("module_text", []))
     if (
         relative
-        and not source.endswith(".py")
+        and not source.endswith((".py", ".pyi"))
         and _workspace(edge.source_key, nodes) != _workspace(edge.target_key, nodes)
     ):
         codes.append("CROSS_WORKSPACE_RELATIVE_IMPORT")
@@ -493,18 +508,19 @@ class _Builder:
         self.inventory = {
             str(row["locator"]): row for row in source.inventory if row.get("locator")
         }
-        self.resolver = ImportResolver(self.inventory)
+        self.resolver = module_resolver(self.inventory, source.module_configs)
         self.modules = {item.locator: item for item in source.modules}
         self.evidence: dict[str, ArchitectureEvidence] = {}
         self.api: ApiProjection | None = None
         self.views: ViewsProjection | None = None
-        self.relations: dict[tuple[str, str, str | None, str | None], CatalogRelationInput] = {}
+        self.relations: dict[_CatalogKey, CatalogRelationInput] = {}
         for relation in source.relations:
             key = (
                 relation.kind,
                 relation.source_entity_key,
                 relation.target_entity_key,
                 None if relation.target_entity_key else relation.target_text,
+                relation.resolution_status,
             )
             self.relations[key] = relation
 
@@ -618,12 +634,16 @@ class _Builder:
             return "elision_dependent", ("TS_ELISION_NOT_DECIDED",), {}, pass_ref
         return "elision_dependent", ("TS_ELISION_NOT_DECIDED",), {}, ()
 
-    def _target(self, resolved_status: str, locator: str | None) -> tuple[str | None, bool]:
-        """Catalog target entity key for a resolved locator, and whether it is analysed."""
-        if resolved_status != "resolved" or locator is None:
-            return None, False
-        module = self.modules.get(locator)
-        return (module.entity_key, True) if module is not None else (None, False)
+    def _catalog_key(
+        self, kind: str, module: ModuleInput, resolved: ImportResolution, text: str
+    ) -> _CatalogKey:
+        """The key of the catalog relation that recorded this statement."""
+        target = self.modules.get(resolved.locator or "")
+        if target is not None:
+            return (kind, module.entity_key, target.entity_key, None, "resolved")
+        if kind == "imports" and resolved.locator in self.inventory:
+            text = str(resolved.locator)
+        return (kind, module.entity_key, None, text, resolved.stored_status)
 
     def _statements(self, module: ModuleInput) -> list[_Statement]:
         if set(module.limitations) & UNUSABLE_LIMITATIONS or module.outcome == "failed":
@@ -637,22 +657,11 @@ class _Builder:
             rows.sort(key=lambda row: int(row.get("item_ordinal") or 0))
             import_class, conditions, attributes, support = self._classify(module, rows)
             for row in rows:
-                resolved = (
-                    self.resolver.python(module.locator, row)
-                    if python
-                    else self.resolver.specifier(module.locator, row.get("from_module"))
-                )
+                resolved = self.resolver.row(module.locator, row, python=python)
                 text = row.get("from_module") if row["form"] != "import" else row["name"]
                 if python and int(row.get("level") or 0):
                     text = "." * int(row["level"]) + str(text or "")
-                target, analysed = self._target(resolved.status, resolved.locator)
-                key: _CatalogKey
-                if analysed:
-                    key = ("imports", module.entity_key, target, None)
-                elif resolved.status == "resolved" and resolved.locator in self.inventory:
-                    key = ("imports", module.entity_key, None, resolved.locator)
-                else:
-                    key = ("imports", module.entity_key, None, str(text or row["name"]))
+                text = str(text or row["name"])
                 star = python and row["form"] == "from" and row["name"] == "*"
                 values.append(
                     _Statement(
@@ -660,10 +669,9 @@ class _Builder:
                         module,
                         row,
                         "import_references",
-                        key,
-                        resolved.status,
-                        resolved.locator if resolved.status == "resolved" else None,
-                        str(text or row["name"]),
+                        self._catalog_key("imports", module, resolved, text),
+                        resolved,
+                        text,
                         import_class,
                         conditions,
                         {**attributes, "star": star},
@@ -673,14 +681,8 @@ class _Builder:
         for row in module.exports:
             if row["kind"] not in {"reexport", "reexport_all"}:
                 continue
-            resolved = self.resolver.specifier(module.locator, row.get("source_module"))
-            target, analysed = self._target(resolved.status, resolved.locator)
-            key = cast(
-                _CatalogKey,
-                ("exports", module.entity_key, target, None)
-                if analysed
-                else ("exports", module.entity_key, None, str(row.get("source_module"))),
-            )
+            resolved = self.resolver.typescript(module.locator, row.get("source_module"))
+            text = str(row.get("source_module"))
             import_class, conditions = (
                 ("unconditional", ())
                 if module.language == "JavaScript"
@@ -692,10 +694,9 @@ class _Builder:
                     module,
                     row,
                     "export_references",
-                    key,
-                    resolved.status,
-                    resolved.locator if resolved.status == "resolved" else None,
-                    str(row.get("source_module")),
+                    self._catalog_key("exports", module, resolved, text),
+                    resolved,
+                    text,
                     import_class,
                     conditions,
                     {},
@@ -705,10 +706,8 @@ class _Builder:
 
     def _check_catalog(self, statements: list[_Statement]) -> None:
         """The projection must reproduce the catalog's import/re-export relations exactly."""
-        observed: Counter[tuple[str, str, str | None, str | None]] = Counter(
-            item.catalog_key for item in statements
-        )
-        expected: Counter[tuple[str, str, str | None, str | None]] = Counter()
+        observed: Counter[_CatalogKey] = Counter(item.catalog_key for item in statements)
+        expected: Counter[_CatalogKey] = Counter()
         for key, relation in self.relations.items():
             if relation.kind == "exports" and relation.resolution_status in {
                 "same_file",
@@ -722,12 +721,6 @@ class _Builder:
             raise ArchitectureBuildError(
                 "ARCHITECTURE_CATALOG_MISMATCH", f"missing={missing} unexpected={extra}"
             )
-        for item in statements:
-            relation = self.relations[item.catalog_key]
-            if relation.resolution_status != item.status:
-                raise ArchitectureBuildError(
-                    "ARCHITECTURE_CATALOG_MISMATCH", f"status differs for {item.catalog_key}"
-                )
 
     # ----------------------------------------------------------------- nodes
 
@@ -740,7 +733,7 @@ class _Builder:
             return "structure_failed"
         if "EXTRACTOR_CONTRACT_CHANGED" in module.limitations:
             return "not_current"
-        if "PARTIAL_PARSE_ARTIFACT" in module.limitations:
+        if {"PARTIAL_PARSE_ARTIFACT", "SYNTAX_ONLY"} & set(module.limitations):
             return "partial"
         return "analysed"
 
@@ -927,7 +920,7 @@ class _Builder:
                 ),
             }
             name, alias = str(row.get("name") or ""), row.get("alias")
-            target = item.target_locator if item.status == "resolved" else None
+            target = item.target_locator
             if python:
                 if target is None:
                     continue
@@ -963,13 +956,11 @@ class _Builder:
             source = module_key(item.source.locator)
             target: str | None = None
             text: str | None = None
-            tier = "derived"
-            if item.status == "resolved" and item.target_locator:
+            tier = str(item.resolved.tier)
+            if item.target_locator:
                 target = module_key(item.target_locator)
             elif item.status == "external":
-                ecosystem, name = external_package(
-                    item.module_text, _is_python(item.source.language)
-                )
+                ecosystem, name = external_package(item.resolved, _is_python(item.source.language))
                 target = f"external:{ecosystem}:{name}"
                 if target not in nodes:
                     derived = {
@@ -987,7 +978,6 @@ class _Builder:
                     )  # fmt: skip
             else:
                 text = item.module_text
-                tier = "unknown"
             key = "|".join(
                 [item.kind, source, target or f"text:{text}", item.status, item.import_class]
             )
@@ -997,7 +987,11 @@ class _Builder:
                     item.kind, source, target, text, item.status, item.import_class, tier
                 )
             draft.statements.append(item)
-            draft.conditions.update(item.conditions)
+            if tier == "inferred":
+                draft.tier = tier
+            draft.conditions.update(item.conditions, item.resolved.conditions)
+            draft.candidates.update(item.resolved.candidates)
+            draft.candidates_complete &= item.resolved.candidates_complete
             draft.forms.add(str(item.row.get("form") or item.row.get("kind")))
             draft.module_texts.add(item.module_text)
             draft.star = draft.star or bool(item.attributes.get("star"))
@@ -1071,6 +1065,11 @@ class _Builder:
                 "star": draft.star,
                 "side_effect": draft.side_effect,
             }
+            # What an unresolved import could still mean; conformance rules read these.
+            if draft.candidates:
+                attributes["candidates"] = sorted(draft.candidates)
+            if draft.target is None:
+                attributes["candidates_complete"] = draft.candidates_complete
             edges.append(
                 ArchitectureEdge(
                     0,
@@ -1079,7 +1078,7 @@ class _Builder:
                     draft.source,
                     draft.target,
                     draft.text,
-                    "derived" if draft.tier == "derived" else "unknown",
+                    cast(Tier, draft.tier),
                     draft.status,  # type: ignore[arg-type]
                     draft.import_class,  # type: ignore[arg-type]
                     len(draft.statements),
@@ -1094,6 +1093,7 @@ class _Builder:
         self, edges: list[ArchitectureEdge], nodes: dict[str, ArchitectureNode]
     ) -> list[ArchitectureEdge]:
         values: list[ArchitectureEdge] = []
+        derived_keys = {edge.key for edge in edges if edge.tier == "derived"}
         for shape in aggregate_shapes(edges, parents_of(nodes.values())):
             derived = {
                 "algorithm": AGGREGATION_VERSION,
@@ -1115,7 +1115,7 @@ class _Builder:
                     shape.source,
                     shape.target,
                     None,
-                    "derived",
+                    "derived" if derived_keys.intersection(shape.keys) else "inferred",
                     "resolved",
                     cast(ImportClass, shape.import_class),
                     shape.count,
@@ -1236,9 +1236,11 @@ class _Builder:
                 conditions = sorted(
                     {c for key in component.witness for c in by_key[key].conditions}
                 )
+                inferred = any(by_key[key].tier == "inferred" for key in component.witness)
                 drafts.append(
                     (
-                        "graph", "IMPORT_CYCLE", "derived", component.members,
+                        "graph", "IMPORT_CYCLE", "inferred" if inferred else "derived",
+                        component.members,
                         {
                             "class_set": component.class_set,
                             "size": len(component.members),
@@ -1276,6 +1278,8 @@ class _Builder:
                 "not_attempted": "ALIAS_NOT_RESOLVED",
             }
             code = status_codes.get(str(edge.resolution_status))
+            if code == "IMPORT_NOT_FOUND" and "PACKAGE_NOT_DECLARED" in edge.conditions:
+                code = "PACKAGE_NOT_DECLARED"
             if code:
                 per_module[(code, edge.source_key)].append(edge)
             if edge.attributes.get("star"):
@@ -1287,6 +1291,7 @@ class _Builder:
             "IMPORT_NOT_FOUND": ("resolution", "unknown"),
             "IMPORT_AMBIGUOUS": ("resolution", "unknown"),
             "ALIAS_NOT_RESOLVED": ("resolution", "unknown"),
+            "PACKAGE_NOT_DECLARED": ("resolution", "unknown"),
             "STAR_IMPORT": ("resolution", "observed"),
             **{code: ("direction", "inferred") for code in DIRECTION_CODES},
         }
@@ -1320,6 +1325,8 @@ class _Builder:
         }
         for key, node in sorted(nodes.items()):
             code = coverage_codes.get(node.coverage_state) if node.kind == "module" else None
+            if code == "PARTIAL_PARSE" and node.language in SYNTAX_ONLY_LANGUAGES:
+                code = "IMPORTS_NOT_EXTRACTED"
             if code:
                 drafts.append(
                     (
@@ -1396,6 +1403,15 @@ class _Builder:
             },
             "statements": {
                 "by_resolution": dict(sorted(Counter(item.status for item in statements).items())),
+                "unresolved_reasons": dict(
+                    sorted(
+                        Counter(
+                            item.resolved.reason
+                            for item in statements
+                            if item.resolved.status in {"ambiguous", "unresolved"}
+                        ).items()
+                    )
+                ),
                 "by_class": dict(sorted(Counter(item.import_class for item in statements).items())),
                 "total": len(statements),
             },
@@ -1405,6 +1421,7 @@ class _Builder:
                 "files": sorted(alias_files),
             },
             **self._literal_coverage(),
+            "structure": structural_gaps(self.source.structural_coverage),
             "catalog_outcome": self.source.catalog_outcome,
         }
 
@@ -1454,7 +1471,13 @@ class _Builder:
         )
         instance = digest({"graph": graph, "evidence": [item.digest for item in evidence]})
         portable = portable_digest(nodes, edges, components, diagnostics, evidence)
-        states = {node.coverage_state for node in nodes if node.kind == "module"}
+        # Languages read by grammar alone are a stated limit (``structure`` in the coverage), not a
+        # file this run failed to analyse.
+        states = {
+            node.coverage_state
+            for node in nodes
+            if node.kind == "module" and "SYNTAX_ONLY" not in node.attributes.get("limitations", ())
+        }
         outcome: ArchitectureOutcome = (
             "partial"
             if states & {"partial", "not_current", "structure_failed", "not_analysed"}
@@ -1547,6 +1570,8 @@ def architecture_input(
     endpoints: Sequence[EndpointInput] = (),
     manifests: Sequence[ManifestInput] = (),
     tables: Sequence[TableInput] = (),
+    module_configs: Mapping[str, str | None] | None = None,
+    structural_coverage: Mapping[str, Any] | None = None,
 ) -> ArchitectureInput:
     """Normalise one catalog run and its structural rows into the builder's input.
 
@@ -1650,6 +1675,8 @@ def architecture_input(
         tuple(endpoints),
         tuple(manifests),
         tuple(tables),
+        module_configs or {},
+        structural_coverage,
     )
 
 

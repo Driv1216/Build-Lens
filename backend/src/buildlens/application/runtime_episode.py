@@ -31,7 +31,7 @@ class InvestigationEpisodes:
             str(revision.intent.snapshot_id) != workflow.spec.revision
             or build.checkpoint != binding.checkpoint
             or self.diagnostics.executor.environment != binding.environment
-            or build.status == "cancelled"
+            or build.status in {"cancelled", "applied"}
         ):
             raise ToolError("RUNTIME_EXPLORATION_SOURCE_CHANGED", "conflict")
         job = ServiceJob.model_validate(binding.job)

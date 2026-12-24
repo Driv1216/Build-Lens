@@ -6,10 +6,12 @@ import hashlib
 import math
 import time
 from array import array
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from threading import Lock
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -39,6 +41,14 @@ class EmbeddingBusyError(Exception):
 
 class EmbeddingUnavailableError(Exception):
     pass
+
+
+class EmbeddingPreparationTimeoutError(EmbeddingUnavailableError):
+    """The attempt ran out of time; its vectors are kept and the next attempt continues."""
+
+
+class SearchTimeoutError(EmbeddingUnavailableError):
+    """A search passed its deadline. No component is unavailable."""
 
 
 class EmbeddingPreparationRequiredError(Exception):
@@ -95,6 +105,12 @@ class EmbeddingStore(Protocol):
         contract: EmbeddingContract,
         processing_contract: dict[str, object],
     ) -> dict[str, ChunkEmbedding]: ...
+    def cached(
+        self, project_id: UUID, contract: EmbeddingContract, input_hashes: list[str]
+    ) -> dict[str, EmbeddingVector]: ...
+    def remember(
+        self, project_id: UUID, contract: EmbeddingContract, vectors: dict[str, EmbeddingVector]
+    ) -> None: ...
     def publish(
         self, run: EmbeddingRun, rows: list[ChunkEmbedding], authority: ProcessingRun
     ) -> EmbeddingRun: ...
@@ -113,11 +129,55 @@ class EmbeddingStore(Protocol):
 
 @dataclass(slots=True)
 class EmbeddingRuntime:
+    """One local model worker and the two locks around it.
+
+    ``preparation_lock`` allows one preparation at a time; the application runtime shares it across
+    processes. ``lock`` serialises single requests to this runtime's worker. A preparation takes
+    ``lock`` once per batch, so a search waits for one batch, never for the whole preparation.
+    """
+
     provider: EmbeddingProvider
+    preparation_lock: Any = field(default_factory=Lock)
     lock: Lock = field(default_factory=Lock)
+
+    @contextmanager
+    def worker(self, deadline: float) -> Iterator[None]:
+        if not self.lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            raise EmbeddingBusyError("The embedding worker stayed busy until the deadline.")
+        try:
+            yield
+        finally:
+            self.lock.release()
 
     def close(self) -> None:
         self.provider.close()
+
+
+# Chunks per worker request. It bounds both the wait of a concurrent search and the inference
+# that an interrupted preparation can lose.
+WORKER_BATCH = 32
+
+
+@dataclass(slots=True)
+class _Progress:
+    """What one preparation attempt has done so far, for its published or failed run."""
+
+    rows: list[ChunkEmbedding] = field(default_factory=list)
+    generated: int = 0
+    reused: int = 0
+    cached: int = 0
+    windows: int = 0
+    input_bytes: int = 0
+    candidate_bytes: int = 0
+
+    def coverage(self) -> dict[str, int]:
+        return {
+            "generated_chunks": self.generated,
+            "reused_chunks": self.reused,
+            "cached_chunks": self.cached,
+            "embedding_windows": self.windows,
+            "embedding_input_bytes": self.input_bytes,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,7 +211,7 @@ class EmbeddingService:
         max_windows_per_chunk: int = 32,
         max_windows: int = 100_000,
         max_collection_bytes: int = 64 * 1024 * 1024,
-        preparation_timeout_seconds: float = 300,
+        preparation_timeout_seconds: float = 3600,
         search_timeout_seconds: float = 15,
     ) -> None:
         limits = (
@@ -220,13 +280,19 @@ class EmbeddingService:
         )
 
     def prepare(self, project_id: UUID, snapshot_id: UUID) -> EmbeddingRun:
-        if not self._runtime.lock.acquire(False):
-            raise EmbeddingBusyError("Another embedding operation is running.")
+        """Embed every chunk of the current run and publish them as one immutable run.
+
+        Vectors are kept by content as they are produced, so a stopped, failed or timed-out
+        attempt loses at most one worker batch: the next attempt embeds only what is missing.
+        Nothing is searchable until the whole run is published.
+        """
+        if not self._runtime.preparation_lock.acquire(False):
+            raise EmbeddingBusyError("Another embedding preparation is running.")
         started_at = datetime.now(UTC)
         authority: ProcessingRun | None = None
         candidate_id = uuid4()
-        rows: list[ChunkEmbedding] = []
-        generated = reused = window_count = input_bytes = 0
+        progress = _Progress()
+        diagnostic: str | None = None
         try:
             deadline = time.monotonic() + self._preparation_timeout
             authority = self._processing.current_authority(project_id, snapshot_id)
@@ -254,8 +320,9 @@ class EmbeddingService:
             if source_bytes > self._max_source_bytes:
                 raise EmbeddingLimitError("The current run exceeds the embedding input-byte limit.")
             offset = 0
+            verified_model = False
             while offset < chunk_count:
-                self._check_deadline(deadline, "Embedding preparation timed out.")
+                self._check_preparation(deadline)
                 page = self._processing.current_content_page(
                     project_id, snapshot_id, authority, self._page_size, offset
                 )
@@ -273,71 +340,57 @@ class EmbeddingService:
                 reusable = self._store.reusable(
                     project_id, snapshot_id, keys, contract, authority.processing_contract
                 )
-                misses = [
-                    chunk for chunk, key in zip(page, keys, strict=True) if key not in reusable
-                ]
-                generated_vectors: dict[UUID, EmbeddingVector] = {}
-                if misses:
+                unmatched = {
+                    chunk.content_hash: chunk.content
+                    for chunk, key in zip(page, keys, strict=True)
+                    if key not in reusable
+                }
+                cached = self._store.cached(project_id, contract, list(unmatched))
+                misses = [value for value in unmatched if value not in cached]
+                if misses and not verified_model:
                     if not self._runtime.provider.status().available:
                         raise EmbeddingUnavailableError(
                             "The pinned local embedding model is unavailable."
                         )
-                    self._require_authority(project_id, snapshot_id, authority)
-                    vectors = self._runtime.provider.embed_documents(
-                        [item.content for item in misses]
-                    )
-                    self._validate_batch(vectors, len(misses))
-                    generated_vectors = dict(
-                        zip((item.id for item in misses), vectors, strict=True)
-                    )
-                for chunk, key in zip(page, keys, strict=True):
-                    mode: EmbeddingExecutionMode
-                    source = reusable.get(key)
-                    if source:
-                        if source.values is None:
-                            raise EmbeddingConflictError(
-                                "Reusable embedding vector is unavailable."
-                            )
-                        vector = EmbeddingVector(source.values, source.window_count)
-                        mode, source_id = "reused", source.id
-                        reused += 1
-                    else:
-                        vector = generated_vectors[chunk.id]
-                        mode, source_id = "generated", None
-                        generated += 1
-                    normalized = self._float32_vector(vector)
-                    if normalized.window_count > self._max_windows_per_chunk:
-                        raise EmbeddingLimitError("A chunk exceeds the embedding window limit.")
-                    window_count += normalized.window_count
-                    input_bytes += len(chunk.content.encode("utf-8"))
-                    if window_count > self._max_windows:
-                        raise EmbeddingLimitError("The preparation exceeds the total window limit.")
-                    rows.append(
-                        ChunkEmbedding(
-                            uuid4(),
-                            candidate_id,
-                            project_id,
-                            snapshot_id,
-                            authority.id,
-                            chunk.artifact_processing_id,
-                            chunk.id,
-                            chunk.stable_key,
-                            chunk.content_hash,
-                            key,
-                            contract.digest,
-                            contract.dimensions,
-                            normalized.window_count,
-                            mode,
-                            source_id,
-                            normalized.values,
+                    verified_model = True
+                fresh: dict[str, EmbeddingVector] = {}
+                for start in range(0, len(misses), WORKER_BATCH):
+                    batch = misses[start : start + WORKER_BATCH]
+                    self._check_preparation(deadline)
+                    with self._runtime.worker(deadline):
+                        vectors = self._runtime.provider.embed_documents(
+                            [unmatched[value] for value in batch]
                         )
+                    self._validate_batch(vectors, len(batch))
+                    produced = {
+                        value: self._float32_vector(vector)
+                        for value, vector in zip(batch, vectors, strict=True)
+                    }
+                    if any(
+                        vector.window_count > self._max_windows_per_chunk
+                        for vector in produced.values()
+                    ):
+                        raise EmbeddingLimitError("A chunk exceeds the embedding window limit.")
+                    self._store.remember(project_id, contract, produced)
+                    fresh.update(produced)
+                for chunk, key in zip(page, keys, strict=True):
+                    self._append(
+                        progress,
+                        candidate_id,
+                        project_id,
+                        snapshot_id,
+                        authority,
+                        contract,
+                        chunk,
+                        key,
+                        reusable.get(key),
+                        cached.get(chunk.content_hash),
+                        fresh.get(chunk.content_hash),
                     )
                 offset += len(page)
-                self._check_candidate_size(rows)
-            if len(rows) != chunk_count:
+            if len(progress.rows) != chunk_count:
                 raise EmbeddingConflictError("Chunk membership changed during preparation.")
             self._require_authority(project_id, snapshot_id, authority)
-            now = datetime.now(UTC)
             candidate = EmbeddingRun(
                 candidate_id,
                 project_id,
@@ -348,13 +401,13 @@ class EmbeddingService:
                 contract,
                 0,
                 started_at,
-                now,
+                datetime.now(UTC),
                 "complete",
                 False,
                 False,
                 active.id if active else None,
                 latest.revision if latest else 0,
-                membership_digest(rows),
+                membership_digest(progress.rows),
                 {
                     "max_chunks": self._max_chunks,
                     "max_source_bytes": self._max_source_bytes,
@@ -365,81 +418,108 @@ class EmbeddingService:
                 {
                     **authority.coverage,
                     "embedded_chunks": chunk_count,
-                    "generated_chunks": generated,
-                    "reused_chunks": reused,
-                    "embedding_windows": window_count,
-                    "embedding_input_bytes": input_bytes,
+                    **progress.coverage(),
                 },
                 (),
                 chunk_count,
             )
-            return self._store.publish(candidate, rows, authority)
+            return self._store.publish(candidate, progress.rows, authority)
         except (CurrentContentUnavailableError, ProcessingConflictError) as error:
-            if authority is not None:
-                self._record_failure(
-                    project_id,
-                    snapshot_id,
-                    authority,
-                    candidate_id,
-                    started_at,
-                    rows,
-                    generated,
-                    reused,
-                    window_count,
-                    input_bytes,
-                    "PROCESSING_AUTHORITY_CHANGED",
-                )
+            diagnostic = "PROCESSING_AUTHORITY_CHANGED"
             raise EmbeddingConflictError("Current processing evidence is unavailable.") from error
         except EmbeddingConflictError:
-            if authority is not None:
-                self._record_failure(
-                    project_id,
-                    snapshot_id,
-                    authority,
-                    candidate_id,
-                    started_at,
-                    rows,
-                    generated,
-                    reused,
-                    window_count,
-                    input_bytes,
-                    "EMBEDDING_CONFLICT",
-                )
+            diagnostic = "EMBEDDING_CONFLICT"
+            raise
+        except EmbeddingPreparationTimeoutError:
+            diagnostic = "PREPARATION_TIME_LIMIT"
             raise
         except (EmbeddingUnavailableError, EmbeddingLimitError) as error:
-            if authority is not None:
-                self._record_failure(
-                    project_id,
-                    snapshot_id,
-                    authority,
-                    candidate_id,
-                    started_at,
-                    rows,
-                    generated,
-                    reused,
-                    window_count,
-                    input_bytes,
-                    type(error).__name__,
-                )
+            diagnostic = type(error).__name__
             raise
         except SQLAlchemyError:
-            if authority is not None:
-                self._record_failure(
-                    project_id,
-                    snapshot_id,
-                    authority,
-                    candidate_id,
-                    started_at,
-                    rows,
-                    generated,
-                    reused,
-                    window_count,
-                    input_bytes,
-                    "PERSISTENCE_FAILED",
-                )
+            diagnostic = "PERSISTENCE_FAILED"
             raise
         finally:
-            self._runtime.lock.release()
+            try:
+                if diagnostic is not None and authority is not None:
+                    self._record_failure(
+                        project_id,
+                        snapshot_id,
+                        authority,
+                        candidate_id,
+                        started_at,
+                        progress,
+                        diagnostic,
+                    )
+            finally:
+                self._runtime.preparation_lock.release()
+
+    def _append(
+        self,
+        progress: _Progress,
+        candidate_id: UUID,
+        project_id: UUID,
+        snapshot_id: UUID,
+        authority: ProcessingRun,
+        contract: EmbeddingContract,
+        chunk: Chunk,
+        key: str,
+        source: ChunkEmbedding | None,
+        cached: EmbeddingVector | None,
+        fresh: EmbeddingVector | None,
+    ) -> None:
+        """Add one chunk's row, labelled by where its vector really came from.
+
+        ``reused`` names one retained row of the same chunk. ``cached`` is a vector of the same
+        text and contract without such a row: from an attempt that was never published, or from
+        a chunk whose identity has changed since.
+        """
+        mode: EmbeddingExecutionMode
+        if source is not None:
+            if source.values is None:
+                raise EmbeddingConflictError("Reusable embedding vector is unavailable.")
+            vector, mode = EmbeddingVector(source.values, source.window_count), "reused"
+            progress.reused += 1
+        elif cached is not None:
+            vector, mode = cached, "cached"
+            progress.cached += 1
+        elif fresh is not None:
+            vector, mode = fresh, "generated"
+            progress.generated += 1
+        else:
+            raise EmbeddingUnavailableError("Embedding provider returned malformed output.")
+        normalized = self._float32_vector(vector)
+        if normalized.window_count > self._max_windows_per_chunk:
+            raise EmbeddingLimitError("A chunk exceeds the embedding window limit.")
+        progress.windows += normalized.window_count
+        progress.input_bytes += len(chunk.content.encode("utf-8"))
+        if progress.windows > self._max_windows:
+            raise EmbeddingLimitError("The preparation exceeds the total window limit.")
+        progress.candidate_bytes += (
+            len(normalized.values) * 4 + len(chunk.stable_key.encode()) + 320
+        )
+        if progress.candidate_bytes > self._max_collection_bytes:
+            raise EmbeddingLimitError("The prepared candidate exceeds its memory budget.")
+        progress.rows.append(
+            ChunkEmbedding(
+                uuid4(),
+                candidate_id,
+                project_id,
+                snapshot_id,
+                authority.id,
+                chunk.artifact_processing_id,
+                chunk.id,
+                chunk.stable_key,
+                chunk.content_hash,
+                key,
+                contract.digest,
+                contract.dimensions,
+                normalized.window_count,
+                mode,
+                source.id if source is not None else None,
+                normalized.values,
+            )
+        )
 
     def search(
         self,
@@ -452,8 +532,6 @@ class EmbeddingService:
         normalized = self._validate_query(query, top_k)
         selected_filters = filters or SemanticSearchFilters()
         self._validate_filters(selected_filters)
-        if not self._runtime.lock.acquire(False):
-            raise EmbeddingBusyError("Another embedding operation is running.")
         try:
             deadline = time.monotonic() + self._search_timeout
             authority = self._processing.current_authority(project_id, snapshot_id)
@@ -471,8 +549,10 @@ class EmbeddingService:
                 raise EmbeddingPreparationRequiredError(
                     "Prepare embeddings for the current snapshot before searching."
                 )
-            self._check_deadline(deadline, "Semantic search timed out.")
-            query_vector = self._float32_vector(self._runtime.provider.embed_query(normalized))
+            self._check_deadline(deadline)
+            with self._runtime.worker(deadline):
+                embedded = self._runtime.provider.embed_query(normalized)
+            query_vector = self._float32_vector(embedded)
             timeout_ms = max(1, int((deadline - time.monotonic()) * 1000))
             hits = self._store.search(
                 project_id,
@@ -494,14 +574,12 @@ class EmbeddingService:
                 ):
                     raise EmbeddingConflictError("Selected chunk provenance changed during search.")
             self._require_authority(project_id, snapshot_id, authority)
-            self._check_deadline(deadline, "Semantic search timed out.")
+            self._check_deadline(deadline)
             return SemanticSearchResult(run, tuple(hits))
         except (CurrentContentUnavailableError, ProcessingConflictError) as error:
             raise EmbeddingConflictError(
                 "Current processing evidence changed during search."
             ) from error
-        finally:
-            self._runtime.lock.release()
 
     def history(
         self, project_id: UUID, snapshot_id: UUID, limit: int, offset: int
@@ -529,11 +607,7 @@ class EmbeddingService:
         authority: ProcessingRun,
         candidate_id: UUID,
         started_at: datetime,
-        rows: list[ChunkEmbedding],
-        generated: int,
-        reused: int,
-        windows: int,
-        input_bytes: int,
+        progress: _Progress,
         diagnostic: str,
     ) -> None:
         try:
@@ -558,14 +632,9 @@ class EmbeddingService:
                     False,
                     active.id if active else None,
                     latest.revision if latest else 0,
-                    membership_digest(rows),
+                    membership_digest(progress.rows),
                     {},
-                    {
-                        "generated_chunks": generated,
-                        "reused_chunks": reused,
-                        "embedding_windows": windows,
-                        "embedding_input_bytes": input_bytes,
-                    },
+                    progress.coverage(),
                     (diagnostic,),
                     0,
                 )
@@ -619,13 +688,6 @@ class EmbeddingService:
         ):
             raise EmbeddingConflictError("Chunk provenance is incomplete or incorrectly scoped.")
 
-    def _check_candidate_size(self, rows: list[ChunkEmbedding]) -> None:
-        size = sum(
-            (len(row.values or ()) * 4 + len(row.stable_chunk_key.encode()) + 320) for row in rows
-        )
-        if size > self._max_collection_bytes:
-            raise EmbeddingLimitError("The prepared candidate exceeds its memory budget.")
-
     @staticmethod
     def _validate_query(query: str, top_k: int) -> str:
         normalized = query.strip()
@@ -648,6 +710,14 @@ class EmbeddingService:
                 raise EmbeddingInputError("Semantic-search filter is invalid.")
 
     @staticmethod
-    def _check_deadline(deadline: float, message: str) -> None:
+    def _check_preparation(deadline: float) -> None:
         if time.monotonic() >= deadline:
-            raise EmbeddingUnavailableError(message)
+            raise EmbeddingPreparationTimeoutError(
+                "Embedding preparation ran out of time. Finished vectors are kept; "
+                "run it again to continue."
+            )
+
+    @staticmethod
+    def _check_deadline(deadline: float) -> None:
+        if time.monotonic() >= deadline:
+            raise SearchTimeoutError("Semantic search timed out.")

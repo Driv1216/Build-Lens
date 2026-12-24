@@ -1,7 +1,11 @@
 """Compile execution obligations from an approved Plan without accepting model verdicts."""
 
 from buildlens.application.tools import ToolError
-from buildlens.domain.build_verification import PropertyClass, VerificationObligation
+from buildlens.domain.build_verification import (
+    ChangeRequirement,
+    PropertyClass,
+    VerificationObligation,
+)
 from buildlens.domain.planning import Family, Revision
 from buildlens.domain.source import digest
 
@@ -81,3 +85,34 @@ def compile_obligations(revision: Revision, strategy: str) -> tuple[Verification
                 raise ToolError("BUILD_OBLIGATION_ID_CONFLICT", "invalid")
             compiled[visual.id] = visual
     return tuple(compiled[key] for key in sorted(compiled))
+
+
+def change_requirements(
+    revision: Revision, obligations: tuple[VerificationObligation, ...]
+) -> tuple[ChangeRequirement, ...]:
+    """Requirements that ask for new behaviour, which preservation alone cannot show.
+
+    Constraints and derived properties state what must keep holding, so a check that already
+    passed on the baseline is the right evidence for them. Static and toolchain classes make
+    no behavioural claim. Visual predicates compare against their own approved reference.
+    """
+    groups = [
+        (
+            requirement.id,
+            tuple(
+                item
+                for item in obligations
+                if item.source_requirement == requirement.id
+                and item.property_class not in {"static", "toolchain"}
+            ),
+        )
+        for requirement in revision.intent.requirements
+    ]
+    groups.append(
+        ("approved-objective", tuple(i for i in obligations if i.id == "approved-objective"))
+    )
+    return tuple(
+        ChangeRequirement(requirement=name, obligations=tuple(item.id for item in members))
+        for name, members in groups
+        if any(item.mandatory for item in members)
+    )

@@ -4,13 +4,14 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine
+from sqlalchemy import Engine, text
 
 from buildlens.api.main import create_app
 from buildlens.application.outbound_gate import CanonicalOutbound, GateTicket, ProviderResult
 from buildlens.core.config import Settings
 from buildlens.domain.semantic_generation import ProviderConfig
 from buildlens.infrastructure.planning_runtime import planning_runtime
+from tests.legacy_schema import seed_legacy_schema
 from tests.semantic_support import CatalogStack
 
 pytestmark = pytest.mark.integration
@@ -327,8 +328,6 @@ def test_row_ledger_stops_hidden_candidate_work_before_hydration(
     from threading import BoundedSemaphore
     from time import monotonic
 
-    from sqlalchemy import text
-
     from buildlens.application.tools import Dispatcher, Observation, Scope, Tool, Work
     from buildlens.application.work_ledger import Ledger
     from buildlens.domain.investigation import profile
@@ -389,7 +388,7 @@ def test_row_ledger_stops_hidden_candidate_work_before_hydration(
 
 @pytest.mark.parametrize("pg_engine", ["0022_engineering_plans"], indirect=True)
 def test_populated_0022_upgrade_preserves_receipts_and_revision_bytes(
-    pg_engine: Engine, tmp_path: Path
+    pg_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from alembic.config import Config
     from sqlalchemy import select
@@ -401,6 +400,7 @@ def test_populated_0022_upgrade_preserves_receipts_and_revision_bytes(
     from buildlens.infrastructure.runtime import LocalRuntime
 
     (tmp_path / "service.py").write_text("def reserve(owner):\n    return owner\n")
+    finish_seeding = seed_legacy_schema(pg_engine, monkeypatch)
     stack = CatalogStack(pg_engine, tmp_path)
     snapshot = stack.prepared()
     runtime = LocalRuntime(
@@ -430,6 +430,7 @@ def test_populated_0022_upgrade_preserves_receipts_and_revision_bytes(
             before = {row.id: row.payload for row in session.scalars(select(ToolReceiptRecord))}
         config = Config(str(Path(__file__).parents[2] / "alembic.ini"))
         config.set_main_option("script_location", str(Path(__file__).parents[2] / "alembic"))
+        finish_seeding()
         command.upgrade(config, "head")
         with runtime.session_factory() as session:
             assert {

@@ -693,12 +693,25 @@ class SqlAlchemyExternalStore:
         self,
         project: UUID,
         attempt: UUID,
+        grant_generation: int,
         permit_digest: str,
         nonce_digest: str,
         audit: ExternalAuditEvent,
     ) -> ExternalAttempt:
         with self._tx() as session:
             current = self._locked_attempt(session, project, attempt)
+            owner = session.execute(
+                select(CONNECTIONS.c.payload, CONNECTIONS.c.fingerprint)
+                .where(CONNECTIONS.c.project_id == project, CONNECTIONS.c.id == current.connection)
+                .with_for_update(read=True)
+            ).first()
+            connection = _load(owner, ConnectionRecord) if owner else None
+            if (
+                connection is None
+                or connection.status != "active"
+                or connection.grant_generation != grant_generation
+            ):
+                raise ExternalError("stale_authority", "EXTERNAL_GRANT_CHANGED")
             if current.state != "admitted" or current.permit_digest is not None:
                 raise ExternalError("stale_authority", "EXTERNAL_ATTEMPT_NOT_ADMITTED")
             updated: ExternalAttempt = current.model_copy(
@@ -759,6 +772,35 @@ class SqlAlchemyExternalStore:
                         [result.remote_ids, result.observed], domain="external-attempt-result.v1"
                     ),
                     "observed_at": observed_at,
+                    "updated_at": observed_at,
+                    "revision": current.revision + 1,
+                }
+            )
+            self._write_attempt(session, updated)
+            self._audit(session, audit)
+        return updated
+
+    def observe(
+        self,
+        project: UUID,
+        attempt: UUID,
+        observed: Json,
+        observed_at: datetime,
+        audit: ExternalAuditEvent,
+    ) -> ExternalAttempt:
+        with self._tx() as session:
+            current = self._locked_attempt(session, project, attempt)
+            if current.state != "succeeded":
+                raise ExternalError(
+                    "revision_conflict", "EXTERNAL_ATTEMPT_STATE_CHANGED", attempt=attempt
+                )
+            merged = dict(current.observed) | observed
+            updated: ExternalAttempt = current.model_copy(
+                update={
+                    "observed": merged,
+                    "result_digest": digest(
+                        [current.remote_ids, merged], domain="external-attempt-result.v1"
+                    ),
                     "updated_at": observed_at,
                     "revision": current.revision + 1,
                 }

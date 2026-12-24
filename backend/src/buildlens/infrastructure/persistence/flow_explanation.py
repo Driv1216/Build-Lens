@@ -13,7 +13,13 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from buildlens.domain.flow_explanation import ExplanationClaim, ExplanationPlan, ExplanationRun
+from buildlens.domain.flow_explanation import (
+    ExplanationClaim,
+    ExplanationPlan,
+    ExplanationRun,
+    explanation_plan_digest,
+)
+from buildlens.domain.routing import RouteBinding
 from buildlens.infrastructure.persistence.models import (
     FlowExplanationAttemptRecord,
     FlowExplanationClaimRecord,
@@ -31,6 +37,8 @@ class ExplanationPlanError(Exception):
 
 
 def _plan(r: FlowExplanationPlanRecord) -> ExplanationPlan:
+    raw_route = r.contract.get("route") if isinstance(r.contract, dict) else None
+    route = RouteBinding.model_validate(raw_route) if raw_route is not None else None
     return ExplanationPlan(
         r.id,
         r.project_id,
@@ -48,6 +56,7 @@ def _plan(r: FlowExplanationPlanRecord) -> ExplanationPlan:
         r.created_at,
         r.expires_at,
         r.state,
+        route,
     )
 
 
@@ -112,7 +121,18 @@ class SqlAlchemyFlowExplanationStore:
             )
             if r is None:
                 raise ExplanationPlanError("PLAN_NOT_FOUND")
-            if r.plan_digest != plan_digest:
+            if (
+                r.plan_digest != plan_digest
+                or explanation_plan_digest(
+                    r.trace_digest,
+                    r.package_digest,
+                    r.request_digest,
+                    r.config_digest,
+                    r.expires_at,
+                    dict(r.contract),
+                )
+                != r.plan_digest
+            ):
                 raise ExplanationPlanError("PLAN_DIGEST_MISMATCH")
             if r.state != "planned":
                 raise ExplanationPlanError("PLAN_ALREADY_USED")
@@ -184,6 +204,7 @@ class SqlAlchemyFlowExplanationStore:
                         steps=list(claim.steps),
                         citations=list(claim.citations),
                         claim_digest=claim.claim_digest,
+                        structure=claim.structure,
                     )
                 )
             run = session.get(FlowExplanationRunRecord, run_id)
@@ -261,9 +282,16 @@ class SqlAlchemyFlowExplanationStore:
             tuple(outcome.unknowns) if outcome else (),
             tuple(
                 ExplanationClaim(
-                    c.ordinal, c.level, c.text, tuple(c.steps), tuple(c.citations), c.claim_digest
+                    c.ordinal,
+                    c.level,
+                    c.text,
+                    tuple(c.steps),
+                    tuple(c.citations),
+                    c.claim_digest,
+                    c.structure,
                 )
                 for c in claims
             ),
             len(attempts),
+            outcome.validator if outcome else None,
         )

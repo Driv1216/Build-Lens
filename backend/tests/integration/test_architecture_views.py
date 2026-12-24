@@ -172,20 +172,30 @@ def test_integrations_declared_vs_imported(model: Any) -> None:
     }
     assert origin["requests"] == "declared"
     assert origin["os"] == "stdlib"
-    assert origin["yaml"] == "not_matched_to_declaration"  # PyYAML: import name differs
-    assert origin["unknownpkg"] == "not_matched_to_declaration"
-    assert origin["PyYAML"] == "declared_not_matched"  # never "declared, not imported"
+    assert origin["yaml"] == "declared"  # PyYAML is a known distribution of ``yaml``
+    assert "PyYAML" not in origin
+    assert origin["typing_extensions"] == "declared_not_matched"  # never "not imported"
     assert origin["vite"] == "declared_only"
     assert origin["lodash"] == "declared" and origin["fs"] == "builtin"
-    assert origin["leftpad"] == "imported_not_declared"
-    undeclared = {d.subjects[0] for d in _diagnostics(loaded, "IMPORTED_NOT_DECLARED")}
-    assert undeclared == {"external:npm:leftpad", "external:npm:react-router"}
+    # An undeclared package is not proven external: it is an unresolved import, still reported.
+    assert not {"unknownpkg", "leftpad", "react-router"} & set(origin)
+    unresolved = {
+        e.target_text: e.attributes["candidates_complete"]
+        for e in _edges(loaded, "imports")
+        if e.tier == "unknown"
+    }
+    assert unresolved["unknownpkg"] is True  # no repository file could satisfy it
+    assert unresolved["leftpad"] is False  # a bundler alias could still redirect it
+    undeclared = {d.attributes["package"] for d in _diagnostics(loaded, "IMPORTED_NOT_DECLARED")}
+    assert undeclared == {"leftpad", "react-router"}
     python = _diagnostics(loaded, "DECLARED_NOT_MATCHED_BY_IMPORT_NAME")[0]
     assert python.tier == "unknown"
-    assert set(python.attributes["names"]) == {"PyYAML", "pkg", "pytest", "typing_extensions"}
-    # npm absence is claimed only because the web workspace's coverage is complete.
-    absent = _diagnostics(loaded, "DECLARED_NOT_OBSERVED_IMPORTED")[0]
-    assert absent.tier == "derived" and absent.attributes["names"] == ["react", "vite"]
+    assert set(python.attributes["names"]) == {"pkg", "pytest", "typing_extensions"}
+    # npm absence is not claimed while the workspace holds imports nothing resolved.
+    assert not _diagnostics(loaded, "DECLARED_NOT_OBSERVED_IMPORTED")
+    absent = _diagnostics(loaded, "ABSENCE_NOT_DETERMINABLE")[0]
+    assert absent.tier == "unknown" and absent.attributes["names"] == ["react", "vite"]
+    assert absent.attributes["blocking_gaps"] == ["UNRESOLVED_IMPORTS"]
     declares = {e.target_key: e for e in _edges(loaded, "declares_dependency")}
     assert declares["external:python:pkg"].attributes["kinds"] == ["direct_reference"]
     assert declares["external:npm:react-dom"].attributes["kinds"] == ["direct_reference"]

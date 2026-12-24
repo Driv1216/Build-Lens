@@ -19,9 +19,10 @@ from sqlalchemy.orm import sessionmaker
 from buildlens.application.agent_runtime import LangGraphRuntime
 from buildlens.application.build_agent import AgentInputs, CodingAgent
 from buildlens.application.build_intelligence import CandidateIntelligence
+from buildlens.application.routing import Routes
 from buildlens.application.runtime_native import NativeServices
 from buildlens.application.runtime_repair import RepairServices
-from buildlens.application.tools import Dispatcher, Work
+from buildlens.application.tools import Dispatcher, ToolError, Work
 from buildlens.domain.agent_runtime import RepairPolicy, WorkflowSpec
 from buildlens.domain.build_budget import STANDARD, BudgetExtension
 from buildlens.domain.build_verification import EvidenceBasis
@@ -30,6 +31,7 @@ from buildlens.infrastructure.build_candidate_parser import SupervisedCandidateA
 from buildlens.infrastructure.persistence.agent_runtime import WorkflowStore
 from buildlens.infrastructure.runtime_checkpoints import setup
 from buildlens.infrastructure.structural.supervisor import SupervisedSourceReader
+from tests.routing_support import MemoryStore, catalog, loopback, pin, policy
 from tests.unit.test_build_agent import Provider, Returns
 from tests.unit.test_build_candidate_intelligence import Facts
 from tests.unit.test_build_verification_engine import prepare_engine
@@ -37,8 +39,9 @@ from tests.unit.test_build_verification_engine import prepare_engine
 pytestmark = pytest.mark.integration
 
 
+@pytest.mark.parametrize("routed", [False, True])
 def test_failed_check_repairs_private_candidate_and_reverifies_frozen_oracle(
-    pg_engine: Engine, tmp_path: Path
+    pg_engine: Engine, tmp_path: Path, routed: bool
 ) -> None:
     engine, original, journal, runner, builds = prepare_engine(tmp_path)
     project, run = original.project, original.run
@@ -71,6 +74,8 @@ def test_failed_check_repairs_private_candidate_and_reverifies_frozen_oracle(
 
     def execute(scope: Any, check: Any, execution: Any, work: Any) -> Any:
         runner.calls += 1
+        if runner.calls == 2:
+            raise ToolError("SCRIPTED_RUNNER_INTERRUPTION", "timeout")
         raw = builds.checkpoints(run).read(scope.checkpoint, "src/main.py", work).content
         return runner.key.issue(
             scope,
@@ -85,9 +90,25 @@ def test_failed_check_repairs_private_candidate_and_reverifies_frozen_oracle(
                 candidate_controls_oracle=False,
                 boundary="protocol",
             ),
+            "fail_to_pass" if raw.splitlines()[0] == b"x = 2" else "preexisting_failure",
         )
 
     runner.execute = execute
+    interruptions: list[str] = []
+
+    class DyingReturns(Returns):
+        """The second provider answer arrives but its receipt is never written."""
+
+        def retain(self, *arguments: Any) -> None:
+            super().retain(*arguments)
+            if len(self.responses) == 2:
+                raise RuntimeError("scripted process death")
+
+    returns = DyingReturns()
+    spec = loopback("http://127.0.0.1:19999", key="local/scripted", model="scripted")
+    book = catalog(spec)
+    routing = MemoryStore(book, policy(book, pin("build_edit", spec.key)))
+    routes = Routes(routing, lambda *_: provider) if routed else None
 
     @contextmanager
     def agents() -> Any:
@@ -98,7 +119,11 @@ def test_failed_check_repairs_private_candidate_and_reverifies_frozen_oracle(
             )
             dispatcher = Dispatcher([], lambda _: {}, lambda _: None, BoundedSemaphore(1), 65536)
             yield CodingAgent(
-                builds, AgentInputs(builds, intelligence, dispatcher), lambda: provider, Returns()
+                builds,
+                AgentInputs(builds, intelligence, dispatcher),
+                lambda: provider,
+                returns,
+                routes=routes,
             )
         finally:
             worker.close()
@@ -122,7 +147,7 @@ def test_failed_check_repairs_private_candidate_and_reverifies_frozen_oracle(
             uuid4(),
         )
         assert workflow.version == "runtime.v2"
-        previews = []
+        previews: list[str] = []
         for _ in range(64):
             decision = None
             if workflow.pending_ref:
@@ -136,48 +161,36 @@ def test_failed_check_repairs_private_candidate_and_reverifies_frozen_oracle(
                 if preview["kind"] == "agent_generate":
                     if current.checkpoint == baseline:
                         index = builds.checkpoints(run).index(baseline, Work(monotonic() + 10))
+                        operation = {
+                            "effect": "replace_text",
+                            "path": "src/main.py",
+                            "expected_blob": index.files["src/main.py"].fingerprint,
+                            "old": "x = 1",
+                            "new": "x = 2",
+                        }
                         action = {
                             "kind": "edit_candidate",
                             "task": "source",
                             "batch": {
+                                "contract": "build-edit.v2",
                                 "checkpoint": baseline,
-                                "operations": [
-                                    {
-                                        "effect": "replace",
-                                        "path": "src/main.py",
-                                        "expected_blob": index.files["src/main.py"].fingerprint,
-                                        "start": 4,
-                                        "old": "1",
-                                        "text": "2",
-                                    }
-                                ],
+                                "operations": [operation],
                             },
                         }
                     else:
                         selected = next(t for t in current.tasks if t.status != "implemented")
-                        if selected.id == "consumer" and selected.status == "pending":
-                            file = builds.checkpoints(run).read(
-                                current.checkpoint, "src/main.py", Work(monotonic() + 10)
-                            )
-                            action = {
-                                "kind": "edit_candidate",
-                                "task": "consumer",
-                                "batch": {
-                                    "checkpoint": current.checkpoint,
-                                    "operations": [
-                                        {
-                                            "effect": "replace",
-                                            "path": "src/main.py",
-                                            "expected_blob": file.fingerprint,
-                                            "start": len(file.content),
-                                            "old": "",
-                                            "text": "# consumer checked\n",
-                                        }
-                                    ],
-                                },
+                        action = (
+                            {
+                                "kind": "task_no_change",
+                                "task": selected.id,
+                                "rationale": "The source edit already covers the consumer.",
+                                "evidence": ["src/main.py"],
                             }
-                        else:
-                            action = {"kind": "task_implemented", "task": selected.id}
+                            if selected.status == "pending"
+                            else {"kind": "task_implemented", "task": selected.id}
+                        )
+                    if provider.calls == 0:
+                        action = {"kind": "malformed"}
                     provider.body = {
                         "rationale": "Scripted action under the reviewed native repair grant",
                         "action": action,
@@ -190,9 +203,17 @@ def test_failed_check_repairs_private_candidate_and_reverifies_frozen_oracle(
                     preview["review"],
                 )
                 decision = approved.id
-            workflow = await runtime.advance(
-                project, workflow.id, workflow.generation, uuid4(), decision
-            )
+            try:
+                workflow = await runtime.advance(
+                    project, workflow.id, workflow.generation, uuid4(), decision
+                )
+            except Exception as error:
+                interruptions.append(str(error))
+                workflow = await runtime.inspect(project, workflow.id)
+                assert workflow.status == "recovery_required"
+                workflow = await runtime.advance(
+                    project, workflow.id, workflow.generation, uuid4(), recover=True
+                )
             if workflow.status == "complete":
                 break
         if workflow.phase != "verified":
@@ -207,17 +228,24 @@ def test_failed_check_repairs_private_candidate_and_reverifies_frozen_oracle(
                 }
             )
         assert "repair_reopen" in previews and "repair_prepare" in previews
-        assert provider.calls == 4
+        assert interruptions == ["scripted process death", "SCRIPTED_RUNNER_INTERRUPTION"]
+        # The unknown verification attempt was closed and needed a second review and approval.
+        assert previews.count("repair_prepare") == previews.count("verification_approve") == 2
+        assert provider.calls == 5
+        assert len(routing.usages) == (5 if routed else 0)
         current = builds.store.get(project, run)
-        repaired = journal.get(project, run, uuid5(original.id, "candidate:" + current.checkpoint))
+        candidate = "candidate:" + current.checkpoint
+        abandoned = journal.get(project, run, uuid5(original.id, candidate))
+        assert abandoned.status == "cancelled" and abandoned.receipts == ()
+        repaired = journal.get(project, run, uuid5(original.id, candidate + ":attempt:2"))
         assert journal.get(project, run, original.id).report.status == "failed"
         assert repaired.report.status == "verified" and repaired.checks == original.checks
         assert repaired.scope.material_impact_review is not None
         assert repaired.scope.specification == original.scope.specification
         assert repaired.scope.environment == original.scope.environment
-        assert current.grant.baseline == baseline and current.used["model_admissions"] == 4
+        assert current.grant.baseline == baseline and current.used["model_admissions"] == 5
         assert current.status == "ready_for_verification"
-        assert runner.calls == 2
+        assert runner.calls == 3
 
     asyncio.run(journey())
 
@@ -475,15 +503,15 @@ def test_real_vm_failed_candidate_repair_and_frozen_comparison(
                                 "kind": "edit_candidate",
                                 "task": "source",
                                 "batch": {
+                                    "contract": "build-edit.v2",
                                     "checkpoint": current.checkpoint,
                                     "operations": [
                                         {
-                                            "effect": "replace",
+                                            "effect": "replace_text",
                                             "path": "service.py",
                                             "expected_blob": file.fingerprint,
-                                            "start": file.content.index(b"return 0") + 7,
-                                            "old": "0",
-                                            "text": "2",
+                                            "old": "return 0",
+                                            "new": "return 2",
                                         }
                                     ],
                                 },

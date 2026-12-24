@@ -492,7 +492,8 @@ class TransportPermit(Contract):
 class ContentSource(Contract):
     """Lineage for outbound content; asserted classifications are never accepted."""
 
-    kind: Literal["operator_input", "tool_receipt"]
+    kind: Literal["operator_input", "tool_receipt", "generated_review"]
+    """``generated_review`` is text BuildLens composed from a review, not text an operator wrote."""
     field: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
     snapshot: UUID | None = None
     invocation: UUID | None = None
@@ -583,6 +584,8 @@ class ExternalAttempt(Contract):
 
     @property
     def unresolved(self) -> bool:
+        if self.state == "delivery_unknown" and self.reconciliation == "not_required":
+            return False  # A lost read changed nothing remotely, so nothing is outstanding.
         return self.state in UNRESOLVED_STATES and self.reconciliation not in {
             "confirmed_delivered",
             "confirmed_not_delivered",

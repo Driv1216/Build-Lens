@@ -174,6 +174,32 @@ def test_references_hooks_jsx_and_raise_are_owned_by_declarations() -> None:
     } <= references
 
 
+def test_construction_is_a_call_reference() -> None:
+    result = extract("a.ts", b"function f() { return new Store(new api.Client()); }\n")
+    assert [(item.kind, item.target) for item in result.extraction.references] == [
+        ("call", "Store"),
+        ("call", "api.Client"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("locator", "grammar"),
+    [
+        ("a.mts", "typescript"),
+        ("a.cts", "typescript"),
+        ("a.mjs", "javascript"),
+        ("a.cjs", "javascript"),
+    ],
+)
+def test_module_suffixes_use_their_language(locator: str, grammar: str) -> None:
+    result = extract(locator, b"export function f() {}\n")
+    assert [item.name for item in result.symbols] == ["f"]
+    facts = result.extraction.artifact_facts
+    assert facts is not None and facts["grammar"] == grammar
+    declaration = extract("a.d.mts", b"export {};\n").extraction.artifact_facts
+    assert declaration is not None and declaration["declaration_file"]
+
+
 def test_ambient_declarations_and_declaration_files() -> None:
     result = extract("types.d.ts", b'declare module "m" { export function g(): void; }\n')
     facts = {

@@ -1,4 +1,4 @@
-"""Cross-file declaration correspondence for one review (Stage 37, section 2).
+"""Cross-file declaration correspondence for one review (``review-matcher.v2``).
 
 Correspondences belong to the review. They never rewrite the historical symbol catalog or
 snapshot identities.
@@ -8,18 +8,24 @@ snapshot identities.
 1. Unchanged files (same path, fingerprint and mode) pair their declarations as
    ``unchanged``; unique exact file moves (fingerprint and mode unique among removed and
    added paths) pair as ``exact_move``.
-2. Same path, same qualified name and a compatible kind pair by stable identity where the
-   name is unique on both sides.
-3. Exact subtree moves pair by normalized syntax and a unique compatible kind. A digest seen
+2. Same path, same qualified name and a compatible kind pair by stable identity. Several
+   declarations of one name (a property and its setter) pair by syntax, then by order when their
+   number is unchanged.
+3. Exact subtree moves pair by normalized syntax and a unique compatible kind. When the name
+   changed as well, the subtree must have at least ``MIN_MOVE_SIZE`` syntax nodes: ``return True``
+   is the body of many unrelated functions, so a smaller pair stays ``ambiguous``. A digest seen
    more than once on either side, or also kept by an already matched declaration, is a
    duplicate helper or copy: it never pairs automatically.
+4. Members of two paired classes pair by name when their syntax is the same.
 
 **Stage 2 - calibrated edited-move scorer** (``matcher_mode="calibrated"`` only). Candidates
 are narrowed by language, compatible role, arity and indexed syntax shingles (at most 20 per
 unmatched declaration) and ranked by structure (0.40), signature (0.25), neighborhood (0.25)
 and context (0.10). A pair needs a reciprocal unique best match, at least two independent
-supporting signals, a score of at least 0.80 and a lead of at least 0.15. Missing signals
-contribute no support. Scores are ranking heuristics, never probabilities or proof.
+supporting signals, a score of at least 0.80 and a lead of at least 0.15. It also needs the same
+declared name or an identifier overlap of at least ``MIN_IDENTIFIER_OVERLAP``, because structure
+alone cannot tell ``get_user`` from ``get_invoice``. Missing signals contribute no support. Scores
+are ranking heuristics, never probabilities or proof.
 
 Ambiguous, tied, split, merged and copied declarations are retained as separate removals and
 additions with candidate links. Nothing transfers across an uncertain match.
@@ -36,6 +42,8 @@ from buildlens.domain.reviews import (
     MATCH_MARGIN,
     MATCH_MIN_SIGNALS,
     MATCH_THRESHOLD,
+    MIN_IDENTIFIER_OVERLAP,
+    MIN_MOVE_SIZE,
     WEIGHT_CONTEXT,
     WEIGHT_NEIGHBORHOOD,
     WEIGHT_SIGNATURE,
@@ -192,6 +200,15 @@ def score(
     return round(min(1.0, total), 6), signals
 
 
+def _same_entity(base: Declaration, head: Declaration) -> bool:
+    if base.name == head.name:
+        return True
+    if min(base.size, head.size) < MIN_MOVE_SIZE:
+        return False
+    overlap = _jaccard(base.identifiers, head.identifiers)
+    return overlap is not None and overlap >= MIN_IDENTIFIER_OVERLAP
+
+
 def match(
     base_files: Mapping[str, FileFacts],
     head_files: Mapping[str, FileFacts],
@@ -241,10 +258,23 @@ def match(
         left = keyed([item for item in items if item.key not in matched])
         right = keyed([item for item in head_items if item.key not in matched])
         for name, candidates in left.items():
-            counterpart = right.get(name, [])
-            if len(candidates) == 1 and len(counterpart) == 1:
-                builder.pair("stable_identity", "exact", candidates[0], counterpart[0])
-                matched.update((candidates[0].key, counterpart[0].key))
+            counterpart = list(right.get(name, []))
+            if not counterpart:
+                continue
+            paired: list[tuple[Declaration, Declaration]] = []
+            rest: list[Declaration] = []
+            for item in candidates:
+                same = next((c for c in counterpart if c.syntax_digest == item.syntax_digest), None)
+                if same is None:
+                    rest.append(item)
+                else:
+                    counterpart.remove(same)
+                    paired.append((item, same))
+            if len(rest) == len(counterpart):
+                paired += zip(rest, counterpart, strict=True)
+            for before, after in paired:
+                builder.pair("stable_identity", "exact", before, after)
+                matched.update((before.key, after.key))
 
     # Stage 1d: exact subtree moves (normalized syntax, unique compatible kind).
     all_base = [item for items in base_by_path.values() for item in items]
@@ -260,12 +290,45 @@ def match(
     for item in unmatched_head:
         head_by_digest[(item.syntax_digest, kind_family(item.kind))].append(item)
     copied: set[str] = set()
+    links: dict[str, list[Candidate]] = defaultdict(list)
     for item in unmatched_base:
         signature = (item.syntax_digest, kind_family(item.kind))
         heads = head_by_digest.get(signature, [])
-        if len(heads) == 1 and base_digests[signature] == 1 and head_digests[signature] == 1:
+        if len(heads) != 1 or base_digests[signature] != 1 or head_digests[signature] != 1:
+            continue
+        if item.name == heads[0].name or item.size >= MIN_MOVE_SIZE:
             builder.pair("exact_subtree_move", "exact", item, heads[0])
             matched.update((item.key, heads[0].key))
+        else:
+            for left_item, right_item in ((item, heads[0]), (heads[0], item)):
+                builder.result.kinds[left_item.key] = "ambiguous"
+                links[left_item.key] = [Candidate(key=right_item.key, score=1.0)]
+
+    # Stage 1e: members of paired classes. Small methods are rarely unique on their own.
+    by_parent: dict[tuple[str, str], list[Declaration]] = defaultdict(list)
+    for item in all_head:
+        if item.parent is not None and item.key not in matched:
+            by_parent[(item.path, item.parent)].append(item)
+    declared = {item.key: item for item in all_head}
+    classes = {
+        (item.path, item.qualified_name): declared[builder.result.head_for_base[item.key]]
+        for item in all_base
+        if item.kind == "class" and item.key in builder.result.head_for_base
+    }
+    for item in all_base:
+        owner = classes.get((item.path, item.parent or ""))
+        if owner is None or item.key in matched:
+            continue
+        same_member = [
+            other
+            for other in by_parent.get((owner.path, owner.qualified_name), [])
+            if other.key not in matched
+            and other.name == item.name
+            and other.syntax_digest == item.syntax_digest
+        ]
+        if len(same_member) == 1:
+            builder.pair("exact_subtree_move", "exact", item, same_member[0])
+            matched.update((item.key, same_member[0].key))
     for item in unmatched_head:
         signature = (item.syntax_digest, kind_family(item.kind))
         if (
@@ -281,7 +344,6 @@ def match(
 
     unmatched_base = [item for item in all_base if item.key not in matched]
     unmatched_head = [item for item in all_head if item.key not in matched]
-    links: dict[str, list[Candidate]] = defaultdict(list)
 
     if mode == "calibrated" and unmatched_base and unmatched_head:
         index: dict[int, set[str]] = defaultdict(set)
@@ -353,6 +415,7 @@ def match(
                 and reverse_lead >= MATCH_MARGIN
                 and signals.supporting() >= MATCH_MIN_SIGNALS
                 and head_key not in copied
+                and _same_entity(bases[base_key], pool[head_key])
             ):
                 builder.pair(
                     "edited_move",

@@ -260,7 +260,7 @@ def prepare(destination: Path) -> None:
             [
                 "node",
                 str(BACKEND / "scripts/flow_source_index.mjs"),
-                str(ROOT / "frontend/node_modules/typescript"),
+                str(BACKEND / "scripts/typescript_oracle/node_modules/typescript"),
                 str(root),
                 str(list_path),
             ],

@@ -1,5 +1,9 @@
 """Native authority adapters for verification-directed repair.
 
+An interrupted step is settled through the existing native recovery, under request ids derived
+from the workflow operation. The workflow therefore still owns the Build afterwards. Any other
+change to the Build is external and stops the workflow.
+
 Routing stays in LangGraph. Every concrete step uses an existing native journal, grant,
 model preview, candidate edit or verifier. The frozen CheckSpecs never come from the model.
 """
@@ -9,14 +13,26 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from contextlib import AbstractContextManager
-from time import monotonic, time
+from time import monotonic
+from time import time as wall_clock
 from typing import Any
 from uuid import UUID, uuid5
 
+from buildlens.application.build_agent import INTERRUPTION_STEPS, interruption_request
 from buildlens.application.tools import ToolError, Work, screen_output
 from buildlens.domain.agent_runtime import GraphState, RepairPolicy, Workflow
 from buildlens.domain.build_agent import RunDiagnostic
 from buildlens.domain.source import digest
+
+VERIFICATION_ATTEMPTS = 3
+_STOPPED = {
+    "failed",
+    "scope_changed",
+    "budget_exhausted",
+    "recovery_required",
+    "verified",
+    "partially_verified",
+}
 
 
 class RepairServices:
@@ -26,7 +42,10 @@ class RepairServices:
         verification: Any,
         records: Any,
         agents: Callable[[], AbstractContextManager[Any]],
+        *,
+        seconds: float = 120,
     ) -> None:
+        self.seconds = seconds
         self.builds, self.verification, self.records, self.agents = (
             builds,
             verification,
@@ -54,27 +73,42 @@ class RepairServices:
         )
 
     def _current_verification(self, workflow: Workflow, build: Any) -> tuple[UUID, Any]:
+        """The session for this candidate. One closed by an unknown effect is replaced, 3 at most.
+
+        A replacement repeats the owner's review and approval, because nothing about the
+        abandoned attempt may count as evidence.
+        """
         frozen = self._frozen(workflow)
-        identity = (
+        candidate = "candidate:" + build.checkpoint
+        identities = [
             frozen.id
             if build.checkpoint == frozen.scope.checkpoint
-            else uuid5(frozen.id, "candidate:" + build.checkpoint)
-        )
-        try:
-            session = self.verification.store.get(
-                workflow.project, workflow.spec.native_run, identity
-            )
-        except (ToolError, KeyError) as error:
-            if isinstance(error, ToolError) and error.code != "VERIFICATION_NOT_FOUND":
-                raise
-            return identity, None
-        if (
-            session.checks != frozen.checks
-            or session.obligations != frozen.obligations
-            or session.scope.environment != frozen.scope.environment
-            or session.scope.checkpoint != build.checkpoint
-        ):
-            raise ToolError("RUNTIME_FROZEN_ORACLE_CHANGED", "conflict")
+            else uuid5(frozen.id, candidate),
+            *(
+                uuid5(frozen.id, f"{candidate}:attempt:{number}")
+                for number in range(2, VERIFICATION_ATTEMPTS + 1)
+            ),
+        ]
+        identity, session = identities[0], None
+        for identity in identities:
+            try:
+                session = self.verification.store.get(
+                    workflow.project, workflow.spec.native_run, identity
+                )
+            except (ToolError, KeyError) as error:
+                if isinstance(error, ToolError) and error.code != "VERIFICATION_NOT_FOUND":
+                    raise
+                return identity, None
+            if (
+                session.checks != frozen.checks
+                or session.obligations != frozen.obligations
+                or session.terms != frozen.terms
+                or session.scope.environment != frozen.scope.environment
+                or session.scope.checkpoint != build.checkpoint
+            ):
+                raise ToolError("RUNTIME_FROZEN_ORACLE_CHANGED", "conflict")
+            if session.status != "cancelled":
+                break
         return identity, session
 
     async def authority(self, workflow: Workflow, *, creating: bool = False) -> None:
@@ -87,7 +121,7 @@ class RepairServices:
             workflow.spec.repair is None
             or frozen.scope.checkpoint != workflow.spec.revision
             or workflow.spec.revision not in (*build.checkpoints, build.checkpoint)
-            or build.status == "cancelled"
+            or build.status in {"cancelled", "applied"}
         ):
             raise ToolError("RUNTIME_REPAIR_SCOPE_CHANGED", "conflict")
         if creating:
@@ -104,14 +138,20 @@ class RepairServices:
             for row in operations
             if row["inputs"].get("action_request")
         )
+        owned.update(
+            interruption_request(row["id"], step, build.generation - 1)
+            for row in operations
+            for step in INTERRUPTION_STEPS
+        )
         original = (
             build.checkpoint == frozen.scope.checkpoint
             and build.generation == frozen.build_generation
         )
-        if (
-            not original
-            and await asyncio.to_thread(self.builds.store.latest_request, build) not in owned
-        ):
+        if original or await asyncio.to_thread(self.builds.store.latest_request, build) in owned:
+            return
+        # Verifying the frozen checks elsewhere, for example as jobs, changes only the charge.
+        _, session = await asyncio.to_thread(self._current_verification, workflow, build)
+        if session is None or session.build_generation != build.generation:
             raise ToolError("RUNTIME_REPAIR_EXTERNAL_BUILD_CHANGE", "conflict")
 
     async def revision_authority(self, workflow: Workflow, revision: str) -> None:
@@ -146,7 +186,8 @@ class RepairServices:
                     return "budget_exhausted", build, identity, session
                 return "agent_preview", build, identity, session
             if agent.phase == "awaiting_outbound":
-                return "agent_generate", build, identity, session
+                expired = agent.pending is None or agent.pending.expires <= wall_clock()
+                return "agent_preview" if expired else "agent_generate", build, identity, session
             if agent.phase == "action_ready":
                 action = agent.decision.action
                 if (
@@ -175,10 +216,12 @@ class RepairServices:
             return "verification_approve", build, identity, session
         if session.status == "approved":
             return "verification_advance", build, identity, session
+        if session.status == "cancelled":
+            return "failed", build, identity, session
         if session.status != "complete":
             return "recovery_required", build, identity, session
-        if session.report.status == "verified":
-            return "verified", build, identity, session
+        if session.report.status in {"verified", "partially_verified"}:
+            return session.report.status, build, identity, session
         try:
             failure = self.verification.repair_failure(
                 workflow.project, workflow.spec.native_run, identity
@@ -313,7 +356,7 @@ class RepairServices:
 
     async def plan(self, workflow: Workflow, state: GraphState) -> dict[str, Any]:
         kind, build, identity, session = await asyncio.to_thread(self._position, workflow)
-        if kind in {"failed", "scope_changed", "budget_exhausted", "recovery_required", "verified"}:
+        if kind in _STOPPED:
             raise ToolError("RUNTIME_REPAIR_NOT_ADMITTED", "conflict")
         inputs = {
             "kind": kind,
@@ -348,7 +391,21 @@ class RepairServices:
                 evidence_key=self._evidence_key(session),
             )
         if kind == "agent_preview":
-            inputs["paths"] = list(self._policy(workflow).paths)
+            index = await asyncio.to_thread(
+                self.builds.checkpoints(workflow.spec.native_run).index,
+                build.checkpoint,
+                Work(monotonic() + 10),
+            )
+            # The candidate may since have deleted or renamed a path the policy names.
+            inputs["paths"] = [p for p in self._policy(workflow).paths if p in index.files]
+        if kind == "verification_advance":
+            await asyncio.to_thread(
+                self.verification.admissible,
+                workflow.project,
+                workflow.spec.native_run,
+                identity,
+                self.seconds,
+            )
         if kind == "agent_advance":
             inputs["action_request"] = str(build.agent.action_request)
         return inputs
@@ -365,14 +422,12 @@ class RepairServices:
         ):
             raise ToolError("RUNTIME_REPAIR_ADMISSION_CHANGED", "conflict")
         if inputs.get("confirmation"):
+            # Dispatch already consumed the unexpired decision under the database clock.
             preview = await self.preview(workflow, inputs["review"])
-            if (
-                preview["confirmation"] != inputs["confirmation"]
-                or inputs["decision_expires"] <= time()
-            ):
+            if preview["confirmation"] != inputs["confirmation"]:
                 raise ToolError("RUNTIME_REPAIR_DECISION_CHANGED", "conflict")
         project, run = workflow.project, workflow.spec.native_run
-        work = Work(monotonic() + 120)
+        work = Work(monotonic() + self.seconds)
         if kind == "repair_reopen":
             await asyncio.to_thread(
                 self.builds.reopen_for_repair,
@@ -437,62 +492,71 @@ class RepairServices:
     async def reconcile(
         self, workflow: Workflow, operation: UUID, inputs: dict[str, Any]
     ) -> dict[str, Any] | None:
+        """Settle one interrupted step and report the legal state it left. Never dispatches."""
         kind, generation = inputs["kind"], inputs["generation"]
-        project, run, identity = (
-            workflow.project,
-            workflow.spec.native_run,
-            UUID(inputs["verification"]),
-        )
+        project, run = workflow.project, workflow.spec.native_run
+        identity = UUID(inputs["verification"])
         if kind == "repair_prepare":
-            build = await asyncio.to_thread(self.builds.store.get, project, run)
-            _, session = await asyncio.to_thread(self._current_verification, workflow, build)
-            if session is None:
-                return None
-            expected = digest(
-                [
-                    "repair-impact-review.v1",
-                    inputs["checkpoint"],
-                    (await self.preview_rebind_paths(workflow)),
-                    inputs["review"],
-                ]
+            await self._reconcile_rebind(workflow, identity, inputs)
+        elif kind == "verification_approve":
+            command = digest(
+                [kind, str(identity), inputs["session_generation"], inputs["confirmation"]]
             )
-            if session.scope.material_impact_review != expected:
-                raise ToolError("RUNTIME_REPAIR_REBIND_RECOVERY_CHANGED", "conflict")
-        elif kind.startswith("verification_"):
-            args = [kind, str(identity), inputs["session_generation"]]
-            if kind.endswith("approve"):
-                args.append(inputs["confirmation"])
-            value = await asyncio.to_thread(
-                self.verification.reconcile_operation,
-                project,
-                run,
-                identity,
-                operation,
-                digest(args),
+            await asyncio.to_thread(
+                self.verification.reconcile_operation, project, run, identity, operation, command
             )
-            if value is None or value.status == "running":
-                return None
+        elif kind == "verification_advance":
+            command = digest([kind, str(identity), inputs["session_generation"]])
+            await asyncio.to_thread(
+                self.verification.settle_operation, project, run, identity, operation, command
+            )
         else:
-            args = {
-                "repair_reopen": [
-                    "repair_reopen",
-                    generation,
-                    str(identity),
-                    inputs.get("failure"),
-                    inputs["confirmation"],
-                ],
-                "agent_preview": ["agent_preview", generation, inputs.get("paths", [])],
-                "agent_generate": ["agent_generate", generation, inputs["confirmation"]],
-                "agent_advance": ["agent_advance", generation],
-            }[kind]
-            if (
-                await asyncio.to_thread(
-                    self.builds.store.replay, project, run, operation, digest(args)
-                )
-                is None
-            ):
-                return None
+            command = digest(
+                {
+                    "repair_reopen": [
+                        "repair_reopen",
+                        generation,
+                        str(identity),
+                        inputs.get("failure"),
+                        inputs["confirmation"],
+                    ],
+                    "agent_preview": ["agent_preview", generation, inputs.get("paths", [])],
+                    "agent_generate": ["agent_generate", generation, inputs["confirmation"]],
+                    "agent_advance": ["agent_advance", generation],
+                }[kind]
+            )
+            try:
+                await asyncio.to_thread(self.builds.store.replay, project, run, operation, command)
+            except ToolError as error:
+                # A pending or failed step is what settlement below resolves.
+                if not error.code.startswith(("BUILD_PENDING_", "BUILD_PREVIOUS_")):
+                    raise
+            if kind != "repair_reopen":
+                with self.agents() as agent:
+                    await asyncio.to_thread(agent.settle_interrupted, project, run, operation)
         return await self.inspect(workflow)
+
+    async def _reconcile_rebind(
+        self, workflow: Workflow, identity: UUID, inputs: dict[str, Any]
+    ) -> None:
+        try:
+            session = await asyncio.to_thread(
+                self.verification.store.get, workflow.project, workflow.spec.native_run, identity
+            )
+        except (ToolError, KeyError) as error:
+            if isinstance(error, ToolError) and error.code != "VERIFICATION_NOT_FOUND":
+                raise
+            return
+        expected = digest(
+            [
+                "repair-impact-review.v1",
+                inputs["checkpoint"],
+                (await self.preview_rebind_paths(workflow)),
+                inputs["review"],
+            ]
+        )
+        if session.scope.material_impact_review != expected:
+            raise ToolError("RUNTIME_REPAIR_REBIND_RECOVERY_CHANGED", "conflict")
 
     async def preview_rebind_paths(self, workflow: Workflow) -> list[str]:
         build = await asyncio.to_thread(

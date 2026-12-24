@@ -21,8 +21,16 @@ from buildlens.application.flow_inputs import (
     scope_key,
 )
 from buildlens.application.flow_python import PythonFlow
+from buildlens.application.flow_trace import unresolved_uses
 from buildlens.application.flow_typescript import TypeScriptFlow
+from buildlens.application.module_resolution import (
+    ExportResolver,
+    ModuleConfigs,
+    ModuleResolver,
+    surface_from_rows,
+)
 from buildlens.domain import flow_cfg as C
+from buildlens.domain.extractors import SYNTAX_ONLY_LANGUAGES
 from buildlens.domain.flow import (
     HTTP_CAVEAT,
     MAX_EDGES,
@@ -31,6 +39,7 @@ from buildlens.domain.flow import (
     FlowBuild,
     graph_digest_of,
 )
+from buildlens.domain.flow_references import project_references
 
 
 class FlowBuildError(Exception):
@@ -39,6 +48,7 @@ class FlowBuildError(Exception):
         self.code = code
 
 
+_IMPORT_COLUMNS = ("owner_symbol_id", "form", "from_module", "name", "alias", "level")
 # FastAPI yield-dependency teardown, verified from source at 0.105.0 … 0.157.0 (A0).
 _VERIFIED = ((0, 105, 0), (0, 157, 0))
 _ROWS: list[tuple[tuple[int, int, int], tuple[int, int, int], list[dict[str, str]]]] = [
@@ -134,6 +144,53 @@ class Facts:
     maps_table: dict[tuple[str, str], list[Stage14Element]] = field(default_factory=dict)
     app_conditions: dict[str, tuple[str, ...]] = field(default_factory=dict)
     _nodes: dict[str, Stage14Element] | None = None
+    _modules: ModuleResolver | None = None
+    _exports: ExportResolver | None = None
+
+    @property
+    def modules(self) -> ModuleResolver:
+        """The shared ``import-resolution.v2`` resolver over the inventory and its configs."""
+        if self._modules is None:
+            self._modules = ModuleResolver(
+                self.inp.locators, ModuleConfigs.from_texts(self.inp.module_configs)
+            )
+        return self._modules
+
+    @property
+    def exports(self) -> ExportResolver:
+        """Follows a name through package initialisers and barrels to its defining module."""
+        if self._exports is None:
+            declared: dict[str, list[str]] = defaultdict(list)
+            imports: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            exported: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            for symbol in self.inp.symbols:
+                if symbol.parent_id is None:
+                    declared[symbol.locator].append(symbol.name)
+            for row in self.inp.imports:
+                imports[row.locator].append({name: getattr(row, name) for name in _IMPORT_COLUMNS})
+            for item in self.inp.exports:
+                exported[item.locator].append(
+                    {
+                        "kind": item.kind,
+                        "name": item.name,
+                        "local_name": item.local_name,
+                        "source_module": item.source_module,
+                    }
+                )
+            modules = {s.locator: s.language for s in self.inp.scopes if s.scope.key == "m"}
+            self._exports = ExportResolver(
+                self.modules,
+                {
+                    locator: surface_from_rows(
+                        python=language == "Python",
+                        declarations=declared.get(locator, []),
+                        imports=imports.get(locator, []),
+                        exports=exported.get(locator, []),
+                    )
+                    for locator, language in modules.items()
+                },
+            )
+        return self._exports
 
     def stage14_node(self, key: str) -> Stage14Element | None:
         if self._nodes is None:
@@ -210,6 +267,15 @@ def build_flow(inp: FlowInput) -> FlowBuild:
     typescript.run(endpoints)
     stitched = _stitch(inp, em, typescript)
     _respond(inp, em, typescript)
+    for language, files in sorted(inp.uncovered_languages.items()):
+        # Declarations at most are read for these files, so a use from them is never in the graph.
+        em.diagnose(
+            "LANGUAGE_NOT_COVERED",
+            None,
+            language=language,
+            files=files,
+            support="syntax_only" if language in SYNTAX_ONLY_LANGUAGES else "none",
+        )
     if len(em.nodes) > MAX_NODES or len(em.edges) > MAX_EDGES:
         raise FlowBuildError("FLOW_LIMIT_EXCEEDED")
     for emitted in list(em.edges.values()):
@@ -239,24 +305,35 @@ def build_flow(inp: FlowInput) -> FlowBuild:
         "unstitched_request_sites": stitched["unstitched"],
         "handlers": sum(1 for e in edges if e.relation == "handled_by"),
         "diagnostics": dict(sorted(Counter(d.code for d in diagnostics).items())),
+        "uncovered_languages": dict(sorted(inp.uncovered_languages.items())),
     }
     complete = (
         inp.evidence_run.outcome == "complete"
         and stitched["unstitched"] == 0
         and not any(
-            d.code in {"ENDPOINT_HANDLER_NOT_FOUND", "FLOW_SCOPE_TRUNCATED"} for d in diagnostics
+            d.code in {"ENDPOINT_HANDLER_NOT_FOUND", "FLOW_SCOPE_TRUNCATED", "LANGUAGE_NOT_COVERED"}
+            for d in diagnostics
         )
     )
     evidence = dict(em.evidence)
+    node_digests = {n.key: n.element_digest() for n in nodes}
+    edge_digests = {e.key: e.element_digest() for e in edges}
+    graph = graph_digest_of(
+        nodes, edges, diagnostics, evidence, digests=(node_digests, edge_digests)
+    )
+    by_key = {n.key: n for n in nodes}
     return FlowBuild(
         nodes,
         edges,
-        tuple(sorted(evidence.values(), key=lambda e: e.digest)),
+        tuple(evidence[key] for key in sorted(evidence)),
         diagnostics,
         coverage,
-        graph_digest_of(nodes, edges, diagnostics, evidence),
+        graph,
         graph_digest_of(nodes, edges, diagnostics, evidence, portable=True),
         "complete" if complete else "partial",
+        node_digests,
+        edge_digests,
+        project_references(graph, by_key, edges, unresolved_uses(by_key, list(edges))),
     )
 
 

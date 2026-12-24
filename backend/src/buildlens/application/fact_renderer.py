@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from buildlens.domain.extractors import SYNTAX_ONLY_LANGUAGES
 from buildlens.domain.semantic import RENDERER_VERSION, Row, fact_digest
 
 TEXT_LIMIT = 2048
@@ -29,6 +30,8 @@ _LIMITATIONS = {
     "DYNAMIC_FEATURES": "The declaration uses dynamic features that static facts cannot follow",
     "AMBIENT_DECLARATION": "The declaration is ambient (type-level only; no runtime body)",
     "MIXED_SCRIPT_IDENTIFIER": "The name mixes letters from different scripts (possible homoglyph)",
+    "SYNTAX_ONLY": "Only declaration names, nesting and lines are read for this language; imports, "
+    "references and calls are not extracted",
     "UNRESOLVED_ALIAS_IMPORTS": "Some imports use path aliases that are not resolved",
 }
 
@@ -172,8 +175,14 @@ def _ts_signature(symbol: Row, facts: Row | None) -> str:
 def _signature(refs: Sequence[Row], rows: Sequence[Row], derived: Row) -> str:
     symbol = rows[0]
     facts = rows[1].get("facts") if len(rows) > 1 else None
-    python = derived.get("language") in {None, "Python"}
-    code = _python_signature(symbol, facts) if python else _ts_signature(symbol, facts)
+    language = derived.get("language")
+    if language in {None, "Python"}:
+        code = _python_signature(symbol, facts)
+    elif language in SYNTAX_ONLY_LANGUAGES:
+        form = str(symbol.get("declaration_form") or symbol["kind"]).replace("_", " ")
+        code = f"{form} {symbol['name']} ({language}; signature not extracted)"
+    else:
+        code = _ts_signature(symbol, facts)
     label = str(symbol["kind"]).replace("_", " ")
     return f"{label} {symbol['qualified_name']} at {refs[0]['locator']} {_lines(symbol)}: {code}"
 
@@ -287,7 +296,8 @@ def _relation(refs: Sequence[Row], rows: Sequence[Row], derived: Row) -> str:
     ]
     text = f"{source} {verbs[derived['relation']]} {target}"
     if derived.get("resolution"):
-        text += f" [{derived['resolution']}]"
+        codes = ", ".join(derived.get("codes") or [])
+        text += f" [{derived['resolution']}{': ' + codes if codes else ''}]"
     if derived.get("count", 1) > 1:
         text += f" ×{derived['count']}"
     return text + (f" (evidence at {', '.join(evidence)})" if evidence else "")

@@ -21,6 +21,7 @@ The graph is plain data (canonical JSON) so it can be stored, digested and re-ch
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -465,28 +466,61 @@ def reaching_definitions(
     ``definitions`` are ``(node, name, ordinal)``; within one node a later ordinal kills an
     earlier one of the same name. Returns, per node, the definition ordinals of each name that
     reach the node's *entry* (definitions made at the node itself are not included).
+
+    Definition sets are integer bitsets on a worklist, so the cost follows the number of changed
+    nodes rather than nodes times sweeps; equal sets share one decoded mapping.
     """
     gen: dict[int, dict[str, int]] = {}
     for node, name, ordinal in sorted(definitions, key=lambda item: item[2]):
         gen.setdefault(node, {})[name] = ordinal
-    preds: list[list[int]] = [[] for _ in range(graph.count)]
+    if not gen:
+        return {node: {} for node in range(graph.count)}
+    names: dict[int, str] = {}
+    masks: dict[str, int] = {}
+    for values in gen.values():
+        for name, ordinal in values.items():
+            names[ordinal] = name
+            masks[name] = masks.get(name, 0) | 1 << ordinal
+    made = [0] * graph.count
+    killed = [0] * graph.count
+    for node, values in gen.items():
+        for name, ordinal in values.items():
+            made[node] |= 1 << ordinal
+            killed[node] |= masks[name]
+    predecessors: list[list[int]] = [[] for _ in range(graph.count)]
+    successors: list[list[int]] = [[] for _ in range(graph.count)]
     for source, target, _, _ in graph.edges:
-        preds[target].append(source)
-    entry: list[dict[str, frozenset[int]]] = [{} for _ in range(graph.count)]
-    exit_: list[dict[str, frozenset[int]]] = [{} for _ in range(graph.count)]
-    changed = True
-    while changed:
-        changed = False
-        for node in range(graph.count):
-            merged: dict[str, set[int]] = {}
-            for pred in preds[node]:
-                for name, values in exit_[pred].items():
-                    merged.setdefault(name, set()).update(values)
-            incoming = {name: frozenset(values) for name, values in merged.items()}
-            outgoing = dict(incoming)
-            for name, ordinal in gen.get(node, {}).items():
-                outgoing[name] = frozenset({ordinal})
-            if incoming != entry[node] or outgoing != exit_[node]:
-                entry[node], exit_[node] = incoming, outgoing
-                changed = True
-    return {node: entry[node] for node in range(graph.count)}
+        predecessors[target].append(source)
+        successors[source].append(target)
+    entry, exit_ = [0] * graph.count, list(made)
+    queue = deque(range(graph.count))
+    queued = [True] * graph.count
+    while queue:
+        node = queue.popleft()
+        queued[node] = False
+        incoming = 0
+        for source in predecessors[node]:
+            incoming |= exit_[source]
+        entry[node] = incoming
+        outgoing = incoming & ~killed[node] | made[node]
+        if outgoing != exit_[node]:
+            exit_[node] = outgoing
+            for target in successors[node]:
+                if not queued[target]:
+                    queued[target] = True
+                    queue.append(target)
+    decoded: dict[int, dict[str, frozenset[int]]] = {}
+
+    def decode(value: int) -> dict[str, frozenset[int]]:
+        if value not in decoded:
+            found: dict[str, set[int]] = {}
+            rest = value
+            while rest:
+                low = rest & -rest
+                ordinal = low.bit_length() - 1
+                found.setdefault(names[ordinal], set()).add(ordinal)
+                rest ^= low
+            decoded[value] = {name: frozenset(items) for name, items in found.items()}
+        return decoded[value]
+
+    return {node: decode(entry[node]) for node in range(graph.count)}

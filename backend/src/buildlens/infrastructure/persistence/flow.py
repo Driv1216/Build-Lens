@@ -7,14 +7,13 @@ against the row digest recorded in its evidence item (INV-6); a mismatch fails c
 
 from __future__ import annotations
 
-import json
-from collections import defaultdict
-from collections.abc import Callable
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, insert, select, text
+from sqlalchemy import func, select, text, tuple_
 from sqlalchemy.orm import Session, sessionmaker
 
 from buildlens.application.flow import FlowConflictError, FlowIntegrityError, FlowStore
@@ -28,7 +27,9 @@ from buildlens.application.flow_inputs import (
     SymbolInput,
     fact_row_digest,
 )
+from buildlens.application.flow_trace import unresolved_uses
 from buildlens.domain.flow import (
+    FLOW_MODEL_VERSION,
     FlowBuild,
     FlowDiagnostic,
     FlowEdge,
@@ -45,8 +46,10 @@ from buildlens.domain.flow_evidence import (
     callsite_digest,
     jsx_digest,
 )
+from buildlens.domain.flow_references import ReferenceIndex, project_references
 from buildlens.domain.source import digest
 from buildlens.domain.structural import SourceSpan
+from buildlens.infrastructure.persistence.bulk import bulk_insert
 from buildlens.infrastructure.persistence.flow_evidence import SqlAlchemyFlowEvidenceStore
 from buildlens.infrastructure.persistence.models import (
     ArchitectureEdgeRecord,
@@ -63,15 +66,18 @@ from buildlens.infrastructure.persistence.models import (
     FlowEvidenceItemRecord,
     FlowJsxBindingRecord,
     FlowNodeRecord,
+    FlowReferenceIndexRecord,
     FlowRunRecord,
     FlowScopeRecord,
+    FlowSymbolReferenceRecord,
     FlowTraceRecord,
     ImportReferenceRecord,
     ProjectVersionRecord,
+    SemanticCatalogRunRecord,
     SymbolRecord,
 )
+from buildlens.infrastructure.persistence.semantic import module_config_texts
 
-_BATCH = 1000
 _STAGE14_NODES = ("client_call", "api_endpoint", "db_table")
 _STAGE14_EDGES = ("calls_endpoint", "maps_table")
 
@@ -177,6 +183,62 @@ def _edge(r: FlowEdgeRecord) -> FlowEdge:
     )
 
 
+def _cited_key(ref: dict[str, Any]) -> tuple[Any, ...] | None:
+    """The stored row a citation names, as (table, primary key…); None for file-level facts."""
+    table, ids = str(ref.get("table")), dict(ref.get("ids") or {})
+    if table in {"flow_callsites", "flow_jsx_bindings"}:
+        owner = (UUID(ids["run"]), UUID(ids["artifact_analysis"]), ids["scope"])
+        return (table, *owner, int(ids["ordinal"]))
+    if table == "flow_scopes":
+        return (table, UUID(ids["run"]), UUID(ids["artifact_analysis"]), ids["scope"])
+    if table in {"architecture_nodes", "architecture_edges"}:
+        return (table, UUID(ids["run"]), ids["key"])
+    if table == "import_references":
+        return (table, UUID(ids["artifact_analysis"]), int(ids["statement"]), int(ids["item"]))
+    return None
+
+
+def _batches(keys: Iterable[Any], size: int = 1000) -> Iterator[list[Any]]:
+    ordered = sorted(keys, key=str)
+    for start in range(0, len(ordered), size):
+        yield ordered[start : start + size]
+
+
+def _insert_references(session: Session, run_id: UUID, index: ReferenceIndex) -> None:
+    session.add(
+        FlowReferenceIndexRecord(
+            flow_run_id=run_id,
+            contract=index.contract,
+            graph_digest=index.graph_digest,
+            row_count=len(index.references),
+            unresolved=index.unresolved,
+            index_digest=index.digest,
+        )
+    )
+    session.flush()
+    bulk_insert(
+        session,
+        FlowSymbolReferenceRecord,
+        [
+            {
+                "flow_run_id": run_id,
+                "ordinal": i,
+                "source_key": r.source_key,
+                "target_key": r.target_key,
+                "kind": r.kind,
+                "tier": r.tier,
+                "conditions": list(r.conditions),
+                "sites": r.sites,
+                "lines": list(r.lines),
+                "edges": list(r.edges),
+                "edge_count": r.edge_count,
+                "reference_digest": r.digest,
+            }
+            for i, r in enumerate(index.references)
+        ],
+    )
+
+
 class SqlAlchemyFlowStore(FlowStore):
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self._session_factory = session_factory
@@ -201,6 +263,9 @@ class SqlAlchemyFlowStore(FlowStore):
                 )
             ).all()
             by_analysis = {c.artifact_analysis_id: c for c in coverage_rows}
+            uncovered = Counter(
+                c.language or "unknown" for c in coverage_rows if c.state == "not_applicable"
+            )
             callsites: dict[tuple[UUID, str], list[FlowCallsite]] = defaultdict(list)
             for c in session.scalars(
                 select(FlowCallsiteRecord)
@@ -330,6 +395,12 @@ class SqlAlchemyFlowStore(FlowStore):
                     )
                 )
             )
+            processing = session.scalar(
+                select(SemanticCatalogRunRecord.processing_run_id).where(
+                    SemanticCatalogRunRecord.id == catalog_run_id
+                )
+            )
+            configs = module_config_texts(session, processing) if processing else {}
             inventory = frozenset(
                 session.scalars(
                     select(ArtifactRecord.locator).where(
@@ -395,6 +466,8 @@ class SqlAlchemyFlowStore(FlowStore):
             edges,
             tuple(self._evidence.framework_facts(run_id)),
             tuple(self._evidence.module_facts(run_id)),
+            configs,
+            dict(uncovered),
         )
 
     # ----------------------------------------------------------------- runs
@@ -536,27 +609,25 @@ class SqlAlchemyFlowStore(FlowStore):
             session.flush()
             return _run(record)
 
-    @staticmethod
-    def _rows(session: Session, model: Any, rows: list[dict[str, Any]]) -> None:
-        for start in range(0, len(rows), _BATCH):
-            session.execute(insert(model), rows[start : start + _BATCH])
-
     def _insert(self, session: Session, run_id: UUID, build: FlowBuild) -> None:
-        self._rows(
+        node_digests = build.node_digests or {n.key: n.element_digest() for n in build.nodes}
+        edge_digests = build.edge_digests or {e.key: e.element_digest() for e in build.edges}
+        evidence = [(e.digest, e) for e in build.evidence]
+        bulk_insert(
             session,
             FlowEvidenceItemRecord,
             [
                 {
                     "flow_run_id": run_id,
-                    "digest": e.digest,
+                    "digest": key,
                     "kind": e.kind,
                     "refs": list(e.refs),
                     "derived": e.derived,
                 }
-                for e in build.evidence
+                for key, e in evidence
             ],
         )
-        self._rows(
+        bulk_insert(
             session,
             FlowNodeRecord,
             [
@@ -569,12 +640,12 @@ class SqlAlchemyFlowStore(FlowStore):
                     "locator": n.locator,
                     "attributes": n.attributes,
                     "evidence": list(n.evidence),
-                    "node_digest": n.element_digest(),
+                    "node_digest": node_digests[n.key],
                 }
                 for i, n in enumerate(build.nodes)
             ],
         )
-        self._rows(
+        bulk_insert(
             session,
             FlowEdgeRecord,
             [
@@ -591,12 +662,12 @@ class SqlAlchemyFlowStore(FlowStore):
                     "conditions": list(e.conditions),
                     "attributes": e.attributes,
                     "evidence": list(e.evidence),
-                    "edge_digest": e.element_digest(),
+                    "edge_digest": edge_digests[e.key],
                 }
                 for i, e in enumerate(build.edges)
             ],
         )
-        self._rows(
+        bulk_insert(
             session,
             FlowDiagnosticRecord,
             [
@@ -611,6 +682,8 @@ class SqlAlchemyFlowStore(FlowStore):
                 for i, d in enumerate(build.diagnostics)
             ],
         )
+        if build.references is not None:
+            _insert_references(session, run_id, build.references)
 
     # ----------------------------------------------------------------- reads
 
@@ -883,16 +956,8 @@ class SqlAlchemyFlowStore(FlowStore):
                     )
                 }
             )
-        verified: dict[str, bool] = {}  # one check per distinct cited row within this call
-        owned_artifacts: set[UUID] = set()
-        facts: dict[tuple[str, str], list[Any]] = {}
-        if bulk:
-            facts[("preloaded", str(run.flow_evidence_run_id))] = [
-                self._preload(session, run.flow_evidence_run_id)
-            ]
-        for d in sorted(digests):
-            if budget:
-                budget()
+        sound: dict[str, FlowEvidenceItem] = {}
+        for d in requested:
             r = items.get(d)
             if r is None:
                 failures.append(f"EVIDENCE_MISSING:{d[:12]}")
@@ -901,41 +966,198 @@ class SqlAlchemyFlowStore(FlowStore):
             if item.digest != d:
                 failures.append(f"EVIDENCE_DIGEST_MISMATCH:{d[:12]}")
                 continue
+            sound[d] = item
+        refs = [ref for item in sound.values() for ref in item.refs]
+        if admitted is not None:
+            refs = [ref for ref in refs if self._own_run(run, ref)]
+        owned = self._owned_artifacts(session, run, refs) if admitted is not None else set()
+        rows = self._cited_rows(session, refs, bulk=bulk, budget=budget)
+        facts: dict[tuple[str, str, str | None], set[tuple[str, str]]] = {}
+        for d, item in sound.items():
+            if budget:
+                budget()
             for ref in item.refs:
                 if admitted is not None:
-                    table, ids = ref.get("table"), dict(ref.get("ids") or {})
-                    expected_run = (
-                        run.architecture_run_id
-                        if table in {"architecture_nodes", "architecture_edges"}
-                        else run.flow_evidence_run_id
-                    )
-                    if table != "import_references" and str(ids.get("run")) != str(expected_run):
+                    if not self._own_run(run, ref):
                         failures.append("CITED_ROW_AUTHORITY_MISMATCH")
                         continue
-                    artifact_id = (
-                        UUID(str(ids["artifact_analysis"]))
-                        if ids.get("artifact_analysis")
-                        else None
-                    )
-                    if artifact_id is not None and artifact_id not in owned_artifacts:
-                        owned = session.scalar(
-                            select(ArtifactAnalysisRecord.id).where(
-                                ArtifactAnalysisRecord.id == artifact_id,
-                                ArtifactAnalysisRecord.project_version_id == run.project_version_id,
-                                ArtifactAnalysisRecord.structural_analysis_id
-                                == run.structural_analysis_id,
-                            )
-                        )
-                        if owned is None:
-                            failures.append("CITED_ARTIFACT_AUTHORITY_MISMATCH")
-                            continue
-                        owned_artifacts.add(artifact_id)
-                memo = json.dumps(ref, sort_keys=True, default=str)
-                if memo not in verified:
-                    verified[memo] = self._row_verifies(session, ref, facts)
-                if not verified[memo]:
+                    artifact = dict(ref.get("ids") or {}).get("artifact_analysis")
+                    if artifact and UUID(str(artifact)) not in owned:
+                        failures.append("CITED_ARTIFACT_AUTHORITY_MISMATCH")
+                        continue
+                if not self._row_verifies(ref, rows, facts):
                     failures.append(f"CITED_ROW_CHANGED:{ref.get('table')}:{d[:12]}")
         return failures
+
+    @staticmethod
+    def _own_run(run: FlowRun, ref: dict[str, Any]) -> bool:
+        table, ids = ref.get("table"), dict(ref.get("ids") or {})
+        expected = (
+            run.architecture_run_id
+            if table in {"architecture_nodes", "architecture_edges"}
+            else run.flow_evidence_run_id
+        )
+        return table == "import_references" or str(ids.get("run")) == str(expected)
+
+    @staticmethod
+    def _owned_artifacts(session: Session, run: FlowRun, refs: list[dict[str, Any]]) -> set[UUID]:
+        """Which cited artifact analyses belong to the run's own snapshot and analysis."""
+        cited = {
+            UUID(str(ids["artifact_analysis"]))
+            for ids in (dict(ref.get("ids") or {}) for ref in refs)
+            if ids.get("artifact_analysis")
+        }
+        return {
+            identity
+            for part in _batches(cited)
+            for identity in session.scalars(
+                select(ArtifactAnalysisRecord.id).where(
+                    ArtifactAnalysisRecord.id.in_(part),
+                    ArtifactAnalysisRecord.project_version_id == run.project_version_id,
+                    ArtifactAnalysisRecord.structural_analysis_id == run.structural_analysis_id,
+                )
+            )
+        }
+
+    def _cited_rows(
+        self,
+        session: Session,
+        refs: list[dict[str, Any]],
+        *,
+        bulk: bool,
+        budget: Callable[[], float] | None,
+    ) -> dict[tuple[Any, ...], str | None]:
+        """Digests recomputed from the stored rows ``refs`` cite, read in one statement per table
+        (per 1,000 keys) so the cost of a proof does not grow with its citations. A row that is
+        absent, or whose own digest no longer matches, has no usable entry."""
+        wanted: dict[str, set[tuple[Any, ...]]] = defaultdict(set)
+        for ref in refs:
+            key = _cited_key(ref)
+            if key is not None:
+                wanted[key[0]].add(key[1:])
+        found: dict[tuple[Any, ...], str | None] = {}
+
+        def parts(table: str) -> Iterator[list[tuple[Any, ...]]]:
+            for part in _batches(wanted[table]):
+                if budget:
+                    budget()
+                yield part
+
+        if bulk:
+            for evidence_run in {
+                key[0]
+                for table in ("flow_callsites", "flow_jsx_bindings", "flow_scopes")
+                for key in wanted[table]
+            }:
+                for table, stored in self._preload(session, evidence_run).items():
+                    found.update({(table, evidence_run, *k): v for k, v in stored.items()})
+        else:
+            self._cited_flow_rows(session, parts, found)
+        node, edge = ArchitectureNodeRecord, ArchitectureEdgeRecord
+        for part in parts("architecture_nodes"):
+            for n in session.scalars(
+                select(node).where(tuple_(node.architecture_run_id, node.node_key).in_(part))
+            ):
+                found[("architecture_nodes", n.architecture_run_id, n.node_key)] = n.node_digest
+        for part in parts("architecture_edges"):
+            for e in session.scalars(
+                select(edge).where(tuple_(edge.architecture_run_id, edge.edge_key).in_(part))
+            ):
+                found[("architecture_edges", e.architecture_run_id, e.edge_key)] = e.edge_digest
+        row = ImportReferenceRecord
+        for part in parts("import_references"):
+            for i, locator in session.execute(
+                select(row, ArtifactAnalysisRecord.locator)
+                .join(ArtifactAnalysisRecord, ArtifactAnalysisRecord.id == row.artifact_analysis_id)
+                .where(
+                    tuple_(row.artifact_analysis_id, row.statement_ordinal, row.item_ordinal).in_(
+                        part
+                    )
+                )
+            ):
+                key = (i.artifact_analysis_id, i.statement_ordinal, i.item_ordinal)
+                found[("import_references", *key)] = ImportInput(
+                    i.artifact_analysis_id,
+                    locator,
+                    i.owner_symbol_id,
+                    i.form,
+                    i.from_module,
+                    i.name,
+                    i.alias,
+                    i.level,
+                    i.statement_ordinal,
+                    i.item_ordinal,
+                ).row_digest
+        return found
+
+    @staticmethod
+    def _cited_flow_rows(
+        session: Session,
+        parts: Callable[[str], Iterator[list[tuple[Any, ...]]]],
+        found: dict[tuple[Any, ...], str | None],
+    ) -> None:
+        call, jsx, scope = FlowCallsiteRecord, FlowJsxBindingRecord, FlowScopeRecord
+        for part in parts("flow_callsites"):
+            for c in session.scalars(
+                select(call).where(
+                    tuple_(
+                        call.flow_evidence_run_id,
+                        call.artifact_analysis_id,
+                        call.scope_key,
+                        call.ordinal,
+                    ).in_(part)
+                )
+            ):
+                key = (c.flow_evidence_run_id, c.artifact_analysis_id, c.scope_key, c.ordinal)
+                found[("flow_callsites", *key)] = callsite_digest(_callsite(c))
+        for part in parts("flow_jsx_bindings"):
+            for j in session.scalars(
+                select(jsx).where(
+                    tuple_(
+                        jsx.flow_evidence_run_id,
+                        jsx.artifact_analysis_id,
+                        jsx.scope_key,
+                        jsx.ordinal,
+                    ).in_(part)
+                )
+            ):
+                key = (j.flow_evidence_run_id, j.artifact_analysis_id, j.scope_key, j.ordinal)
+                found[("flow_jsx_bindings", *key)] = jsx_digest(_jsx(j))
+        for part in parts("flow_scopes"):
+            calls: dict[tuple[Any, ...], list[FlowCallsite]] = defaultdict(list)
+            bindings: dict[tuple[Any, ...], list[FlowJsxBinding]] = defaultdict(list)
+            for c in session.scalars(
+                select(call)
+                .where(
+                    tuple_(
+                        call.flow_evidence_run_id, call.artifact_analysis_id, call.scope_key
+                    ).in_(part)
+                )
+                .order_by(call.ordinal)
+            ):
+                owner = (c.flow_evidence_run_id, c.artifact_analysis_id, c.scope_key)
+                calls[owner].append(_callsite(c))
+            for j in session.scalars(
+                select(jsx)
+                .where(
+                    tuple_(jsx.flow_evidence_run_id, jsx.artifact_analysis_id, jsx.scope_key).in_(
+                        part
+                    )
+                )
+                .order_by(jsx.ordinal)
+            ):
+                owner = (j.flow_evidence_run_id, j.artifact_analysis_id, j.scope_key)
+                bindings[owner].append(_jsx(j))
+            for s in session.scalars(
+                select(scope).where(
+                    tuple_(
+                        scope.flow_evidence_run_id, scope.artifact_analysis_id, scope.scope_key
+                    ).in_(part)
+                )
+            ):
+                owner = (s.flow_evidence_run_id, s.artifact_analysis_id, s.scope_key)
+                computed = _scope(s, calls.get(owner, []), bindings.get(owner, [])).digest
+                found[("flow_scopes", *owner)] = computed if computed == s.scope_digest else None
 
     @staticmethod
     def _preload(session: Session, evidence_run_id: UUID) -> dict[str, dict[Any, Any]]:
@@ -970,128 +1192,31 @@ class SqlAlchemyFlowStore(FlowStore):
         return {"flow_callsites": sites, "flow_jsx_bindings": jsx, "flow_scopes": scopes}
 
     def _row_verifies(
-        self, session: Session, ref: dict[str, Any], facts: dict[tuple[str, str], list[Any]]
+        self,
+        ref: dict[str, Any],
+        rows: dict[tuple[Any, ...], str | None],
+        facts: dict[tuple[str, str, str | None], set[tuple[str, str]]],
     ) -> bool:
         table, ids, expected = ref.get("table"), dict(ref.get("ids") or {}), ref.get("row_digest")
-        preloaded = facts.get(("preloaded", str(ids.get("run"))))
-        if preloaded and table in {"flow_callsites", "flow_jsx_bindings", "flow_scopes"}:
-            rows = preloaded[0][str(table)]
-            if table == "flow_scopes":
-                found = rows.get((UUID(ids["artifact_analysis"]), ids["scope"]))
-            else:
-                found = rows.get(
-                    (UUID(ids["artifact_analysis"]), ids["scope"], int(ids["ordinal"]))
-                )
-            return found is not None and found == expected
-        if table == "flow_callsites":
-            r = session.get(
-                FlowCallsiteRecord,
-                (
-                    UUID(ids["run"]),
-                    UUID(ids["artifact_analysis"]),
-                    ids["scope"],
-                    int(ids["ordinal"]),
-                ),
-            )
-            return r is not None and callsite_digest(_callsite(r)) == expected
-        if table == "flow_jsx_bindings":
-            j = session.get(
-                FlowJsxBindingRecord,
-                (
-                    UUID(ids["run"]),
-                    UUID(ids["artifact_analysis"]),
-                    ids["scope"],
-                    int(ids["ordinal"]),
-                ),
-            )
-            return j is not None and jsx_digest(_jsx(j)) == expected
-        if table == "flow_scopes":
-            s = session.get(
-                FlowScopeRecord, (UUID(ids["run"]), UUID(ids["artifact_analysis"]), ids["scope"])
-            )
-            if s is None:
-                return False
-            calls = session.scalars(
-                select(FlowCallsiteRecord)
-                .where(
-                    FlowCallsiteRecord.flow_evidence_run_id == s.flow_evidence_run_id,
-                    FlowCallsiteRecord.artifact_analysis_id == s.artifact_analysis_id,
-                    FlowCallsiteRecord.scope_key == s.scope_key,
-                )
-                .order_by(FlowCallsiteRecord.ordinal)
-            ).all()
-            jsx = session.scalars(
-                select(FlowJsxBindingRecord)
-                .where(
-                    FlowJsxBindingRecord.flow_evidence_run_id == s.flow_evidence_run_id,
-                    FlowJsxBindingRecord.artifact_analysis_id == s.artifact_analysis_id,
-                    FlowJsxBindingRecord.scope_key == s.scope_key,
-                )
-                .order_by(FlowJsxBindingRecord.ordinal)
-            ).all()
-            scope = _scope(s, [_callsite(c) for c in calls], [_jsx(j) for j in jsx])
-            return bool(scope.digest == expected == s.scope_digest)
-        if table == "architecture_nodes":
-            n = session.get(ArchitectureNodeRecord, (UUID(ids["run"]), ids["key"]))
-            return n is not None and n.node_digest == expected
-        if table == "architecture_edges":
-            e = session.scalar(
-                select(ArchitectureEdgeRecord).where(
-                    ArchitectureEdgeRecord.architecture_run_id == UUID(ids["run"]),
-                    ArchitectureEdgeRecord.edge_key == ids["key"],
-                )
-            )
-            return e is not None and e.edge_digest == expected
-        if table == "import_references":
-            i = session.scalar(
-                select(ImportReferenceRecord).where(
-                    ImportReferenceRecord.artifact_analysis_id == UUID(ids["artifact_analysis"]),
-                    ImportReferenceRecord.statement_ordinal == int(ids["statement"]),
-                    ImportReferenceRecord.item_ordinal == int(ids["item"]),
-                )
-            )
-            if i is None:
-                return False
-            locator = (
-                session.scalar(
-                    select(ArtifactAnalysisRecord.locator).where(
-                        ArtifactAnalysisRecord.id == i.artifact_analysis_id
-                    )
-                )
-                or ""
-            )
-            return bool(
-                ImportInput(
-                    i.artifact_analysis_id,
-                    locator,
-                    i.owner_symbol_id,
-                    i.form,
-                    i.from_module,
-                    i.name,
-                    i.alias,
-                    i.level,
-                    i.statement_ordinal,
-                    i.item_ordinal,
-                ).row_digest
-                == expected
-            )
-        if table in {"flow_framework_facts", "flow_module_facts"}:
-            from buildlens.application.tools import active_scope
+        key = _cited_key(ref)
+        if key is not None:
+            digest_now = rows.get(key)
+            return digest_now is not None and digest_now == expected
+        if table not in {"flow_framework_facts", "flow_module_facts"}:
+            return False
+        from buildlens.application.tools import active_scope
 
-            run_id = UUID(ids["run"])
-            locator = str(ids["locator"]) if active_scope.get() is not None else None
-            fact_key = (table, ids["run"] + ("|" + locator if locator is not None else ""))
-            if fact_key not in facts:
-                facts[fact_key] = list(
-                    self._evidence.framework_facts(run_id, locator)
-                    if table == "flow_framework_facts"
-                    else self._evidence.module_facts(run_id, locator)
-                )
-            return any(
-                f.locator == ids["locator"] and fact_row_digest(f) == expected
-                for f in facts[fact_key]
+        run_id = UUID(ids["run"])
+        locator = str(ids["locator"]) if active_scope.get() is not None else None
+        group = (str(table), str(run_id), locator)
+        if group not in facts:
+            stored: Iterable[Any] = (
+                self._evidence.framework_facts(run_id, locator)
+                if table == "flow_framework_facts"
+                else self._evidence.module_facts(run_id, locator)
             )
-        return False
+            facts[group] = {(f.locator, fact_row_digest(f)) for f in stored}
+        return (ids["locator"], expected) in facts[group]
 
     def integrity(self, run: FlowRun) -> dict[str, Any]:
         """Full, non-authoritative inspection: every element, every evidence item, the graph digest."""  # noqa: E501
@@ -1140,10 +1265,26 @@ class SqlAlchemyFlowStore(FlowStore):
             ]
         if (
             not failures
-            and graph_digest_of(tuple(nodes), tuple(edges), tuple(diagnostics), items)
+            and graph_digest_of(
+                tuple(nodes),
+                tuple(edges),
+                tuple(diagnostics),
+                items,
+                version=str(run.contract.get("flow_model") or FLOW_MODEL_VERSION),
+            )
             != run.graph_digest
         ):
             failures.append("GRAPH_DIGEST_MISMATCH")
+        with self._session_factory() as session:
+            index = session.get(FlowReferenceIndexRecord, run.id)
+        if index is not None and not failures:
+            by_key = {n.key: n for n in nodes}
+            edges.sort(key=lambda e: e.key)
+            rebuilt = project_references(
+                run.graph_digest or "", by_key, edges, unresolved_uses(by_key, edges)
+            )
+            if rebuilt.contract == index.contract and rebuilt.digest != index.index_digest:
+                failures.append("REFERENCE_INDEX_MISMATCH")
         return {
             "nodes": len(nodes),
             "edges": len(edges),

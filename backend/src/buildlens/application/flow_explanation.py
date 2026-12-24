@@ -4,10 +4,11 @@ Lifecycle, as in Stage 13: **plan** (no provider traffic; the exact outbound byt
 digest and size, the provider, model and retention note are recorded) → **confirm** (the caller
 repeats the plan digest with ``confirm=True``) → **run** (the plan is used exactly once; one
 single-use gate ticket is minted for the planned bytes and redeemed by the generator). The
-reply is validated by ``flow-validator.v1`` against the exact package that was sent.
+reply is validated by ``flow-validator.v2`` against the exact package that was sent: a model
+only selects facts by id, and BuildLens writes every sentence.
 
 The Stage 13 ``OutboundGate`` and generators are reused unchanged; flow requests carry their
-own outbound version (``buildlens.flow.outbound.v1``) through a ``CanonicalOutbound``
+own outbound version (``buildlens.flow.outbound.v2``) through a ``CanonicalOutbound``
 subclass, so a flow ticket can never authorise semantic-generation bytes or the reverse.
 """
 
@@ -17,16 +18,15 @@ import asyncio
 import hashlib
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+from buildlens.application.errors import PrerequisiteError
 from buildlens.application.flow_package import (
     INSTRUCTIONS,
     SCHEMA,
-    Excerpt,
-    excerpt_text,
     package_data,
     package_digest,
     package_of,
@@ -40,18 +40,25 @@ from buildlens.application.outbound_gate import (
     StructuredGenerator,
     canonical_json,
 )
+from buildlens.application.routing import (
+    Routes,
+    need,
+    require_admission,
+    result_codes,
+    route_of,
+    routed_generator,
+)
 from buildlens.application.semantic_generation import RETENTION_NOTES, GenerationSettings
 from buildlens.application.tracing import traced
 from buildlens.domain.flow_explanation import (
     FLOW_OUTBOUND_VERSION,
     FLOW_VALIDATOR_VERSION,
-    PACKAGE_EXCERPTS,
     PLAN_TTL_SECONDS,
     ExplanationPlan,
     ExplanationRun,
     explanation_contract,
+    explanation_plan_digest,
 )
-from buildlens.domain.source import digest
 from buildlens.infrastructure.persistence.flow_explanation import (
     ExplanationPlanError,
     SqlAlchemyFlowExplanationStore,
@@ -97,13 +104,14 @@ class FlowExplanationService:
     def __init__(
         self,
         traces: FlowTraceService,
-        catalog: Any,
         store: SqlAlchemyFlowExplanationStore,
         factory: Callable[[], StructuredGenerator],
         settings: GenerationSettings,
+        routes: Routes | None = None,
     ) -> None:
-        self._traces, self._catalog, self._store = traces, catalog, store
+        self._traces, self._store = traces, store
         self._factory, self._settings = factory, settings
+        self._routes = routes
 
     # ----------------------------------------------------------------- configuration
 
@@ -119,6 +127,11 @@ class FlowExplanationService:
                 "retention_note": RETENTION_NOTES[config.provider],
                 "status": generator.status(),
                 "contract": explanation_contract(),
+                **(
+                    {"routing": "Each plan chooses its model from the project's routing policy."}
+                    if self._routes is not None
+                    else {}
+                ),
             }
         finally:
             _close(generator)
@@ -130,30 +143,44 @@ class FlowExplanationService:
         if pinned["status"] != "current":
             raise FlowExplanationPlanInvalidError("TRACE_NOT_CURRENT")
         trace = pinned["trace"]
-        package = package_of(trace, self._excerpts(project_id, snapshot_id, trace))
+        package = package_of(trace)
         package_hash = package_digest(package)
-        generator = self._factory()
+        data_size = len(package_data(package).encode())
+        generator = routed_generator(
+            self._routes,
+            self._factory,
+            project_id,
+            need=need(
+                "flow_explanation",
+                INSTRUCTIONS,
+                data_size,
+                SCHEMA,
+                self._settings.max_output_tokens,
+                disclosure="approval_required",
+                inline_schema=self._settings.inline_schema,
+            ),
+        )
         try:
             config = generator.config
             canonical = self._canonical(generator, package)
+            require_admission(generator, canonical)
         finally:
             _close(generator)
         if canonical.size > self._settings.request_byte_ceiling:
             raise FlowExplanationPlanInvalidError("REQUEST_TOO_LARGE")
+        route = route_of(generator)
         now = datetime.now(UTC)
         expires = now + timedelta(seconds=min(self._settings.plan_ttl_seconds, PLAN_TTL_SECONDS))
         contract = explanation_contract()
-        plan_digest = str(
-            digest(
-                {
-                    "trace_digest": trace_digest,
-                    "package_digest": package_hash,
-                    "request_digest": canonical.digest,
-                    "config_digest": config.digest,
-                    "expires_at": expires.isoformat(),
-                    "contract": contract,
-                }
-            )
+        if route is not None:
+            contract = {**contract, "route": route.model_dump(mode="json")}
+        plan_digest = explanation_plan_digest(
+            trace_digest,
+            package_hash,
+            canonical.digest,
+            config.digest,
+            expires,
+            contract,
         )
         plan = ExplanationPlan(
             uuid4(),
@@ -172,13 +199,14 @@ class FlowExplanationService:
             now,
             expires,
             "planned",
+            route,
         )
         self._store.insert_plan(plan, package, contract)
         return {
             **_plan_json(plan),
             "package": {
                 "steps": len(package["steps"]),
-                "excerpts": len(package["excerpts"]),
+                "excerpts": 0,  # no source text is sent since flow-package.v2
                 "truncated": package["truncated"],
                 "caveats": package["caveats"],
             },
@@ -193,7 +221,9 @@ class FlowExplanationService:
         self, project_id: UUID, snapshot_id: UUID, plan_id: UUID, plan_digest: str, confirm: bool
     ) -> ExplanationRun:
         if confirm is not True:
-            raise ValueError("An explanation requires explicit confirmation of the plan digest.")
+            raise PrerequisiteError(
+                "An explanation requires explicit confirmation of the plan digest."
+            )
         if not self._settings.enabled:
             raise FlowExplanationDisabledError("Generation is not enabled.")
         found = self._store.plan(project_id, snapshot_id, plan_id)
@@ -205,7 +235,19 @@ class FlowExplanationService:
         pinned = self._traces.pinned(project_id, snapshot_id, plan.trace_digest)
         if pinned["status"] != "current":
             raise FlowExplanationPlanInvalidError("TRACE_NOT_CURRENT")
-        generator = self._factory()
+        # An approved route carries its own time limit, and the lease must outlast it.
+        limits = (
+            replace(self._settings, request_timeout_seconds=plan.route.timeout_seconds)
+            if plan.route
+            else self._settings
+        )
+        generator = routed_generator(
+            self._routes,
+            self._factory,
+            project_id,
+            route=plan.route,
+            inline_schema=self._settings.inline_schema,
+        )
         try:
             if generator.config.digest != plan.config_digest:
                 raise FlowExplanationPlanInvalidError("PLAN_CONFIG_CHANGED")
@@ -213,7 +255,7 @@ class FlowExplanationService:
             if canonical.digest != plan.request_digest:
                 raise FlowExplanationPlanInvalidError("PLAN_CHANGED")
             try:
-                run = self._store.admit(plan_id, plan_digest, self._settings.lease_seconds)
+                run = self._store.admit(plan_id, plan_digest, limits.lease_seconds)
             except ExplanationPlanError as error:
                 raise FlowExplanationPlanInvalidError(error.code) from error
             gate = OutboundGate(run.id, self._store.lease_token(run.id))
@@ -222,7 +264,7 @@ class FlowExplanationService:
             started = time.monotonic()
             try:
                 result = asyncio.run(
-                    gate.send(generator, canonical, ticket, self._settings.request_timeout_seconds)
+                    gate.send(generator, canonical, ticket, limits.request_timeout_seconds)
                 )
             except ProviderCallError as error:
                 self._store.record(
@@ -243,7 +285,13 @@ class FlowExplanationService:
                 }
                 if result.state != "completed":
                     outcome = "refused" if result.state == "refused" else "incomplete"
-                    self._store.record(run.id, attempt, _outcome(outcome, **common), (), "failed")
+                    self._store.record(
+                        run.id,
+                        attempt,
+                        _outcome(outcome, diagnostics=list(result_codes(result)), **common),
+                        (),
+                        "failed",
+                    )
                 else:
                     checked = validate(result.raw_text, package)
                     self._store.record(
@@ -287,50 +335,6 @@ class FlowExplanationService:
             rendered.provider, rendered.model, rendered.body, rendered.settings
         )
 
-    def _excerpts(
-        self, project_id: UUID, snapshot_id: UUID, trace: dict[str, Any]
-    ) -> list[Excerpt]:
-        """Hash-verified stored-chunk excerpts for the scopes the trace visits (no disk reads);
-        a scope whose catalog entity or chunks do not verify contributes nothing."""
-        lines: dict[str, list[int]] = {}
-        for step in trace["steps"]:
-            if isinstance(step.get("line"), int):
-                lines.setdefault(step["from"], []).append(step["line"])
-        found: list[Excerpt] = []
-        seen: set[str] = set()
-        for hop in trace["hops"]:
-            identity = hop.get("identity")
-            if not identity or identity in seen or len(found) >= PACKAGE_EXCERPTS:
-                continue
-            seen.add(identity)
-            try:
-                detail = self._catalog.entity(project_id, snapshot_id, f"symbol:{identity}")
-            except Exception:  # noqa: BLE001 - an unavailable excerpt is simply omitted
-                continue
-            if detail.integrity_errors:
-                continue
-            wanted = sorted(lines.get(hop["id"], []))
-            chunks = [c for c in detail.entity.evidence if c.verified and c.content is not None]
-            chunk = next(
-                (c for c in chunks if any(c.start_line <= w <= c.end_line for w in wanted)),
-                chunks[0] if chunks else None,
-            )
-            if chunk is None:
-                continue
-            start, text = excerpt_text(chunk.content, chunk.start_line, wanted)
-            found.append(
-                Excerpt(
-                    f"E{len(found) + 1}",
-                    hop["id"],
-                    detail.entity.locator,
-                    start,
-                    text,
-                    chunk.stable_key,
-                    chunk.content_hash,
-                )
-            )
-        return found
-
 
 def _outcome(kind: str, **fields: Any) -> dict[str, Any]:
     return {
@@ -359,6 +363,11 @@ def _plan_json(plan: ExplanationPlan) -> dict[str, Any]:
         "retention_note": plan.retention_note,
         "plan_digest": plan.plan_digest,
         "expires_at": plan.expires_at.isoformat(),
+        **(
+            {"route": plan.route.model_dump(mode="json") | {"label": plan.route.label}}
+            if plan.route is not None
+            else {}
+        ),
     }
 
 

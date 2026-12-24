@@ -320,7 +320,8 @@ class SkillLinks:
             from buildlens.infrastructure.persistence.builds import SqlAlchemyBuilds
 
             build = SqlAlchemyBuilds(factory).get(project, record["run"])
-            ready = build.status == "ready_for_verification"
+            # An applied Build finished its tasks and then reached the checkout.
+            ready = build.status in {"ready_for_verification", "applied"}
             return LinkInspection(
                 outcome="satisfied" if ready else "unavailable",
                 code="BUILD_" + build.status.upper(),

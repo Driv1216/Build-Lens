@@ -13,7 +13,7 @@ from buildlens.domain.processing import Chunk
 
 EmbeddingValues: TypeAlias = tuple[float, ...]
 EmbeddingOutcome: TypeAlias = Literal["complete", "failed"]
-EmbeddingExecutionMode: TypeAlias = Literal["generated", "reused"]
+EmbeddingExecutionMode: TypeAlias = Literal["generated", "reused", "cached"]
 
 
 @dataclass(frozen=True, slots=True)

@@ -24,6 +24,7 @@ from buildlens.infrastructure.embeddings.model_cache import (
     snapshot_path,
     verify_snapshot,
 )
+from buildlens.infrastructure.model_process import resident_bytes, stop_process
 
 
 def _version(package: str) -> str:
@@ -230,6 +231,7 @@ class SupervisedSentenceTransformer:
             self._contract.sentence_transformers_version,
             self._contract.transformers_version,
             self._contract.torch_version,
+            _version("psutil"),
         )
         if "not-installed" in dependencies:
             return ModelCacheStatus(False, str(self._path), "EMBEDDING_DEPENDENCIES_MISSING")
@@ -326,21 +328,18 @@ class SupervisedSentenceTransformer:
                 return response
             if self._process is None or not self._process.is_alive():
                 raise EOFError
-            if self._rss_bytes() > self._max_rss:
+            rss = self._rss_bytes()
+            if rss is None:
+                self._replace()
+                raise EmbeddingUnavailableError("Embedding resource measurement is unavailable.")
+            if rss > self._max_rss:
                 self._replace()
                 raise EmbeddingUnavailableError("Embedding worker exceeded its memory budget.")
         self._replace()
         raise EmbeddingUnavailableError("Embedding worker timed out.")
 
-    def _rss_bytes(self) -> int:
-        if self._process is None or self._process.pid is None:
-            return 0
-        try:
-            import psutil
-
-            return int(psutil.Process(self._process.pid).memory_info().rss)
-        except Exception:
-            return 0
+    def _rss_bytes(self) -> int | None:
+        return resident_bytes(self._process)
 
     def _replace(self) -> None:
         process, connection = self._process, self._connection
@@ -349,9 +348,7 @@ class SupervisedSentenceTransformer:
         self._loaded = False
         if connection is not None:
             connection.close()
-        if process is not None and process.is_alive():
-            process.terminate()
-            process.join(timeout=1)
+        stop_process(process)
 
     def close(self) -> None:
         if self._connection is not None and self._process is not None and self._process.is_alive():

@@ -14,13 +14,18 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
-from buildlens.application.context import ContextService, RerankerRuntime
+from buildlens.application.context import (
+    ContextService,
+    RerankerRuntime,
+    RerankQueryLimitError,
+)
 from buildlens.application.embeddings import (
     EmbeddingInputError,
     EmbeddingLimitError,
     EmbeddingRuntime,
 )
 from buildlens.application.retrieval import RetrievalService
+from buildlens.domain.context import RerankPassage
 from buildlens.domain.evaluation import CorpusEvidence
 from buildlens.domain.lab import LabError, sha256_hex
 from buildlens.domain.processing import Chunk, ChunkSpan
@@ -199,14 +204,16 @@ class CapabilityBridge:
 
     # ------------------------------------------------------------------ reranking
 
-    def _score(self, query: str, chunks: list[Chunk], deadline: float) -> list[Any]:
+    def _score(self, query: str, passages: list[RerankPassage], deadline: float) -> list[Any]:
         if self.reranker is None:
             raise LabError("LAB_RERANKER_UNAVAILABLE")
         if not self.reranker.lock.acquire(blocking=False):
             raise LabError("LAB_RERANKER_BUSY")
         try:
             timeout = max(0.5, deadline - time.monotonic())
-            return self.reranker.provider.score(query, chunks, timeout)
+            return self.reranker.provider.score(query, passages, timeout)
+        except RerankQueryLimitError:
+            raise LabError("LAB_RERANKER_QUERY_LIMIT") from None
         finally:
             self.reranker.lock.release()
 
@@ -220,7 +227,9 @@ class CapabilityBridge:
             for index, item in enumerate(items)
         ]
         refs = {c.id: str(item["ref"]) for c, item in zip(chunks, items, strict=True)}
-        results = self._score(query, chunks, deadline) if chunks else []
+        # Framework-made nodes are scored as given: they have no path or symbol of ours to add.
+        passages = [RerankPassage(chunk.id, chunk.content) for chunk in chunks]
+        results = self._score(query, passages, deadline) if passages else []
         self.ledger.rerank_items += len(chunks)
         return {
             "contract": self.reranker.provider.contract.model_id if self.reranker else None,
@@ -240,8 +249,12 @@ class CapabilityBridge:
         ids = params.get("chunk_ids")
         if not isinstance(ids, list) or len(ids) > MAX_RERANK_ITEMS:
             raise LabError("LAB_TRANSFER_INVALID")
+        if self.context is None:
+            raise LabError("LAB_NATIVE_CONTEXT_UNAVAILABLE")
         chunks = [self._chunk(str(i)) for i in ids]
-        results = self._score(query, chunks, deadline) if chunks else []
+        # Native chunks are scored exactly as the product scores them.
+        passages = self.context.rerank_passages(chunks)
+        results = self._score(query, passages, deadline) if passages else []
         self.ledger.rerank_items += len(chunks)
         return {
             "scores": [

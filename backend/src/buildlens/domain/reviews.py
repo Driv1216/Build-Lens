@@ -36,9 +36,14 @@ from buildlens.domain.external import (
 
 REVIEWS_VERSION: Final = "reviews.v1"
 POLICY_SCHEMA: Final = "review-policy.v1"
+POLICY_EVALUATION_VERSION: Final = "review-policy-eval.v2"
 EXCEPTION_SCHEMA: Final = "review-exception.v1"
-MATCHER_VERSION: Final = "review-matcher.v1"
-DETECTORS_VERSION: Final = "review-detectors.v1"
+PARSER_VERSION: Final = "review-parser.v2"
+MATCHER_VERSION: Final = "review-matcher.v2"
+IMPACT_VERSION: Final = "review-impact.v2"
+DETECTORS_VERSION: Final = "review-detectors.v2"
+CAUSE_V1: Final = "review-cause.v1"
+CAUSE_VERSION: Final = "review-cause.v2"
 PUBLICATION_VERSION: Final = "review-publication.v1"
 
 GITHUB_FILE_CAP: Final = 3000
@@ -57,6 +62,12 @@ MATCH_MARGIN: Final = 0.15
 MATCH_MIN_SIGNALS: Final = 2
 SIGNAL_SUPPORT: Final = 0.5
 """A present signal supports a candidate only at or above this value."""
+MIN_MOVE_SIZE: Final = 16
+"""Fewest syntax nodes for a subtree to identify a declaration whose name also changed. Smaller
+bodies (``return True``) are shared by unrelated declarations."""
+MIN_IDENTIFIER_OVERLAP: Final = 0.85
+"""Edited moves need this identifier overlap unless the declared name is unchanged. It separates a
+moved function from a sibling that has the same shape over a different entity."""
 
 _SHA64 = r"^[0-9a-f]{64}$"
 _SHA40 = r"^[0-9a-f]{40}$"
@@ -132,6 +143,9 @@ EvidenceKind = Literal[
 PolicyState = Literal["proposed", "active", "superseded"]
 ExceptionState = Literal["proposed", "active", "expired", "revoked"]
 ReviewEvent = Literal["COMMENT", "APPROVE", "REQUEST_CHANGES"]
+Enforcement = Literal["advisory", "enforced"]
+"""``advisory`` never blocks: a finding that the policy would block is listed in
+``Recommendation.would_block``. It is the shipped mode until review precision is demonstrated."""
 PublicationState = Literal[
     "previewed",
     "published",
@@ -195,6 +209,16 @@ class ReviewLimits(Contract):
     evidence_bytes: int = Field(default=8 * 1024 * 1024, ge=1, le=8 * 1024 * 1024)
     comparisons: int = Field(default=20_000, ge=1, le=20_000)
     manifest_rows: int = Field(default=GITHUB_FILE_CAP, ge=1, le=GITHUB_FILE_CAP)
+    context_files: int = Field(default=96, ge=0, le=256, exclude_if=lambda v: v == 96)
+    """Unchanged files parsed because they mention a changed declaration."""
+    scan_files: int = Field(default=5000, ge=0, le=20_000, exclude_if=lambda v: v == 5000)
+    scan_bytes: int = Field(
+        default=64 * 1024 * 1024,
+        ge=0,
+        le=256 * 1024 * 1024,
+        exclude_if=lambda v: v == 64 * 1024 * 1024,
+    )
+    """Source read once to find those mentions; it is not parsed or stored."""
 
 
 DEFAULT_LIMITS: Final = ReviewLimits()
@@ -207,6 +231,9 @@ class ReviewUsage(Contract):
     graph_nodes: int = 0
     graph_edges: int = 0
     evidence_bytes: int = 0
+    context_files: int = Field(default=0, exclude_if=lambda v: not v)
+    scanned_files: int = Field(default=0, exclude_if=lambda v: not v)
+    scanned_bytes: int = Field(default=0, exclude_if=lambda v: not v)
 
 
 # ------------------------------------------------------------------ comparison origins
@@ -316,7 +343,8 @@ class FrozenComparison(Contract):
     manifest: ManifestCompleteness
     metadata_only: bool
     introduction_claims: bool
-    """False whenever a baseline is missing or only remotely observed."""
+    """False whenever a baseline is missing, only remotely observed, or (for a pull request) not
+    shown to be the commit the branch started from."""
     producers: dict[str, str]
     gaps: tuple[str, ...] = ()
     digest: Sha64
@@ -357,12 +385,17 @@ class Coverage(Contract):
     slice_offset: int = Field(default=0, ge=0)
     continuation: str | None = None
     caps_reached: tuple[str, ...] = ()
+    unassessed_paths: int = Field(default=0, ge=0, exclude_if=lambda v: not v)
+    """Changed files that can affect behavior but that no detector read (for example SQL,
+    configuration or an unsupported language)."""
 
     @property
     def complete(self) -> bool:
         return (
             self.manifest == "complete"
             and not self.unknown_paths
+            and self.execution != "partial"
+            and not self.unassessed_paths
             and self.analyzed == self.eligible
             and self.impact == "complete"
             and not self.caps_reached
@@ -378,12 +411,36 @@ class CallSite(Contract):
     keywords: tuple[str, ...] = ()
     star: bool = False
     line: int = Field(ge=0)
+    column: int = Field(default=0, ge=0, exclude_if=lambda v: v == 0)
+    shadowed: bool = Field(default=False, exclude_if=lambda v: not v)
+    """The first name is a parameter or local variable, so its value is not known statically."""
 
 
 class Parameter(Contract):
     name: str = Field(max_length=200)
-    kind: Literal["positional", "keyword_only", "var_positional", "var_keyword"]
+    kind: Literal["positional", "positional_only", "keyword_only", "var_positional", "var_keyword"]
     required: bool
+
+
+class GuardFact(Contract):
+    """A check that rejects a request. ``atoms`` are the alternative reasons for rejection, each a
+    set of conditions that must hold together; ``positional`` is the same with parameters numbered,
+    so that renaming a parameter changes nothing."""
+
+    topic: Literal["authorization", "validation", "path"]
+    atoms: tuple[tuple[Sha64, ...], ...] = Field(max_length=32)
+    positional: tuple[tuple[Sha64, ...], ...] = Field(default=(), max_length=32)
+    line: int = Field(ge=0)
+
+
+class TypeFacts(Contract):
+    """What a class provides besides its declared members."""
+
+    bases: tuple[str, ...] = Field(default=(), max_length=32)
+    assigned: tuple[str, ...] = Field(default=(), max_length=256)
+    """Names bound in the class body or on ``self``."""
+    opaque: bool = False
+    """A metaclass, decorator or ``__getattr__`` can add members that cannot be listed."""
 
 
 class Declaration(Contract):
@@ -412,12 +469,16 @@ class Declaration(Contract):
     shingles: tuple[int, ...] = Field(default=(), max_length=128)
     identifiers: tuple[str, ...] = Field(default=(), max_length=256)
     literals: tuple[str, ...] = Field(default=(), max_length=256)
-    calls: tuple[CallSite, ...] = Field(default=(), max_length=256)
+    calls: tuple[CallSite, ...] = Field(default=(), max_length=1024)
     raises: tuple[str, ...] = Field(default=(), max_length=64)
     guards: tuple[Sha64, ...] = Field(default=(), max_length=64)
     decorators: tuple[str, ...] = Field(default=(), max_length=32)
     value: str | None = Field(default=None, max_length=400)
     """A field's literal default (configuration declarations only)."""
+    size: int = Field(default=0, ge=0, exclude_if=lambda v: v == 0)
+    """Syntax nodes in the declaration; ``0`` when the producer did not count them."""
+    checks: tuple[GuardFact, ...] = Field(default=(), max_length=64, exclude_if=lambda v: not v)
+    type_facts: TypeFacts | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @property
     def arity(self) -> int | None:
@@ -432,11 +493,63 @@ class Declaration(Contract):
         return sum(1 for item in self.parameters if item.required and item.kind == "positional")
 
 
+class BoundName(Contract):
+    """``local`` is bound to ``name`` of the imported module, or to the module when ``None``."""
+
+    local: str = Field(max_length=200)
+    name: str | None = Field(default=None, max_length=200)
+
+
 class ImportFact(Contract):
     module: str = Field(max_length=1024)
     names: tuple[str, ...] = Field(default=(), max_length=128)
     level: int = Field(default=0, ge=0, le=64)
     line: int = Field(default=0, ge=0)
+    bound: tuple[BoundName, ...] = Field(default=(), max_length=128, exclude_if=lambda v: not v)
+    star: bool = Field(default=False, exclude_if=lambda v: not v)
+    within: str | None = Field(default=None, max_length=600, exclude_if=lambda v: v is None)
+    """Enclosing declaration of an import that is not at module level."""
+    condition: Literal["guarded", "type_only"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    """``guarded``: a failed import is handled. ``type_only``: it never runs."""
+
+    def bindings(self) -> tuple[BoundName, ...]:
+        """Local names, also for facts recorded before ``bound`` existed."""
+        if self.bound or self.star:
+            return self.bound
+        if self.names:
+            return tuple(BoundName(local=name, name=name) for name in self.names)
+        return (BoundName(local=self.module),) if self.module and not self.level else ()
+
+
+class NameUse(Contract):
+    """A module-level name (or an attribute reached from it) that the code reads."""
+
+    name: str = Field(max_length=400)
+    line: int = Field(ge=0)
+    within: str | None = Field(default=None, max_length=600)
+    guarded: bool = False
+
+
+class ExportFact(Contract):
+    kind: Literal["named", "default", "reexport", "reexport_all", "commonjs"]
+    name: str = Field(max_length=200)
+    local: str | None = Field(default=None, max_length=200)
+    source: str | None = Field(default=None, max_length=1024)
+
+
+class ModuleFacts(Contract):
+    """Everything a module binds at its top level besides declarations and imports. Only a module
+    with these facts can show that a name is absent."""
+
+    bound: tuple[str, ...] = Field(default=(), max_length=2048)
+    exports: tuple[ExportFact, ...] = Field(default=(), max_length=1024)
+    uses: tuple[NameUse, ...] = Field(default=(), max_length=4096)
+    strings: tuple[str, ...] = Field(default=(), max_length=512)
+    """Dotted names written as strings (patch targets, entry points, lazy imports)."""
+    opaque: tuple[str, ...] = Field(default=(), max_length=8)
+    """Why the bound names cannot be listed, for example a module ``__getattr__``."""
 
 
 class FileFacts(Contract):
@@ -447,12 +560,14 @@ class FileFacts(Contract):
     language: Literal["python", "typescript", "javascript"]
     status: ParseStatus
     producer: str = Field(max_length=200)
-    declarations: tuple[Declaration, ...] = Field(default=(), max_length=512)
+    declarations: tuple[Declaration, ...] = Field(default=(), max_length=2048)
     imports: tuple[ImportFact, ...] = Field(default=(), max_length=512)
     module_calls: tuple[CallSite, ...] = Field(default=(), max_length=512)
     operations: tuple[str, ...] = Field(default=(), max_length=64)
-    """Notable module-level operation names (for example ``op.drop_table``)."""
+    """Destructive operations a migration's ``upgrade`` can reach, and destructive SQL that other
+    code executes."""
     gaps: tuple[str, ...] = ()
+    module_facts: ModuleFacts | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Candidate(Contract):
@@ -569,6 +684,9 @@ class FindingDraft(Contract):
     severity: Severity
     proposed_class: EvidenceClass
     match_confidence: MatchConfidence
+    basis: Literal["correspondence", "binding"] = "correspondence"
+    """What the witness rests on: a pairing of two declarations, or a name or call resolved in the
+    candidate itself. Only the first needs an exact pairing to be demonstrated."""
     premises: tuple[Premise, ...] = ()
     contrary: tuple[EvidenceLink, ...] = ()
     evidence: tuple[EvidenceLink, ...] = ()
@@ -613,6 +731,7 @@ class Finding(Contract):
     """Bounded reason when the claim is ``unsupported`` (omitted from findings and
     publication)."""
     history: HistoryState = "open"
+    cause_version: str = Field(default=CAUSE_V1, max_length=40, exclude_if=lambda v: v == CAUSE_V1)
     created_at: datetime
 
 
@@ -648,11 +767,12 @@ def _rule(
     *,
     witness: bool,
     exceptable: bool = True,
+    version: int = 2,
 ) -> RuleSpec:
     return RuleSpec(
         id=ident,
         family=family,
-        version=1,
+        version=version,
         default_severity=severity,
         claim_limit=limit,
         native_witness=witness,
@@ -667,30 +787,33 @@ RULES: Final[dict[str, RuleSpec]] = {
             "api.removed_declaration",
             "api",
             "high",
-            "A broken supported static binding is testable; dynamic dispatch or reflection "
-            "leaves a gap.",
+            "Demonstrated when a name read in the candidate no longer binds and did bind in the "
+            "baseline. Dynamic dispatch, reflection and external consumers stay unassessed.",
             witness=True,
         ),
         _rule(
             "api.signature_compatibility",
             "api",
             "high",
-            "Incompatible arity at a resolved unchanged call site is a witness; other "
-            "consumers stay unassessed.",
+            "Demonstrated for Python when a resolved call in the candidate cannot bind its "
+            "arguments. JavaScript accepts any argument count, and TypeScript needs a type "
+            "checker, so both stay advisory.",
             witness=True,
         ),
         _rule(
             "architecture.prohibited_dependency",
             "architecture",
             "medium",
-            "A new prohibited import proves a rule violation, not a runtime failure.",
+            "A new prohibited import proves a rule violation, not a runtime failure. An import "
+            "that cannot be resolved leaves the rule undetermined, never satisfied.",
             witness=True,
         ),
         _rule(
             "persistence.destructive_migration",
             "persistence",
             "high",
-            "Syntax alone cannot establish data loss or deployment order.",
+            "Operations that upgrade can reach. Syntax alone cannot establish data loss or "
+            "deployment order.",
             witness=False,
         ),
         _rule(
@@ -703,9 +826,9 @@ RULES: Final[dict[str, RuleSpec]] = {
         _rule(
             "security.guard_removed",
             "security",
-            "high",
-            "An absent local check may be enforced elsewhere; counterevidence is sought "
-            "before escalating.",
+            "medium",
+            "Authorization, validation and path checks only. An absent local check may be "
+            "enforced elsewhere.",
             witness=False,
         ),
         _rule(
@@ -736,7 +859,7 @@ RULES: Final[dict[str, RuleSpec]] = {
             "low",
             "A model hypothesis guides inspection; it is never proof.",
             witness=False,
-            exceptable=True,
+            version=1,
         ),
     )
 }
@@ -807,7 +930,8 @@ class ReviewPolicyBody(Contract):
         if not set(self.paired_execution_rules) <= enabled:
             raise ValueError("REVIEW_POLICY_PAIRED_RULE_NOT_ENABLED")
         for ident, version in self.mandatory_rules.items():
-            if RULES[ident].version != version:
+            # A stored policy may name an earlier version; ``parse_policy`` refuses it in a new one.
+            if not 1 <= version <= RULES[ident].version:
                 raise ValueError("REVIEW_POLICY_RULE_VERSION_MISMATCH")
         if "model.hypothesis" in self.mandatory_rules:
             raise ValueError("REVIEW_POLICY_MODEL_RULE_CANNOT_BE_MANDATORY")
@@ -932,6 +1056,11 @@ class Recommendation(Contract):
     matched_rules: tuple[str, ...] = ()
     withheld: tuple[str, ...] = ()
     decisions: tuple[FindingDecision, ...] = ()
+    enforcement: Enforcement = Field(default="enforced", exclude_if=lambda v: v == "enforced")
+    """Rows recorded before this field existed were all enforced."""
+    would_block: tuple[UUID, ...] = Field(default=(), exclude_if=lambda v: not v)
+    """Findings the policy would block, but advisory mode does not."""
+    limits: tuple[str, ...] = Field(default=(), exclude_if=lambda v: not v)
     order: tuple[str, ...] = (
         "system_restrictions",
         "mandatory_project_rules",
@@ -1077,11 +1206,12 @@ def cause_fingerprint(
     family: str, project: UUID, anchor: str, contract: str, condition: str
 ) -> str:
     """Stable cause identity (SARIF partial-fingerprint style) over rule family, project,
-    logical anchor, affected contract and normalized failure condition. Revision, path and
-    span belong to the occurrence, not the cause."""
+    logical anchor, affected contract and normalized failure condition. The anchor names the
+    module, so two functions called ``main`` are two causes. Revision and span belong to the
+    occurrence. Causes recorded as ``review-cause.v1`` had no module and never equal these."""
     return review_digest(
         [family, str(project), anchor, contract, normalize_condition(condition)],
-        domain="review-cause.v1",
+        domain=CAUSE_VERSION,
     )
 
 

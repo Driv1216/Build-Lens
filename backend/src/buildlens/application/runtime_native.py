@@ -21,10 +21,14 @@ class NativeServices:
         verification: Any = None,
         repair: RepairServices | None = None,
         episodes: Any = None,
+        *,
+        seconds: float = 120,
     ) -> None:
+        """``seconds`` bounds one synchronous verification step inside a workflow request."""
         self.investigator, self.builds, self.verification = investigator, builds, verification
         self.repair = repair
         self.episodes = episodes
+        self.seconds = seconds
 
     def _repair(self) -> RepairServices:
         if self.repair is None:
@@ -70,7 +74,10 @@ class NativeServices:
                 raise ToolError("RUNTIME_VERIFICATION_REQUIRED", "invalid")
             build = await asyncio.to_thread(self.builds.store.get, project, run)
             await asyncio.to_thread(self.builds.store.approved_revision, build.grant)
-            if build.checkpoint != workflow.spec.revision or build.status == "cancelled":
+            if build.checkpoint != workflow.spec.revision or build.status in {
+                "cancelled",
+                "applied",
+            }:
                 raise ToolError("RUNTIME_NATIVE_SCOPE_CHANGED", "conflict")
             session = await asyncio.to_thread(
                 self.verification.store.get, project, run, workflow.spec.verification
@@ -80,17 +87,19 @@ class NativeServices:
 
     def _investigation_projection(self, state: Any) -> dict[str, Any]:
         pending = state.pending
+        # A consumed request is never sent again. The next slice records its unknown delivery.
+        waiting = state.status == "awaiting_approval" and not (
+            pending is not None and pending.consumed
+        )
         return {
             "phase": "approval_required"
-            if state.status == "awaiting_approval"
+            if waiting
             else "complete"
             if state.status == "completed"
             else "scope_changed"
             if state.status in {"cancelled", "stale"}
             else "source",
-            "pending_ref": str(pending.id)
-            if state.status == "awaiting_approval" and pending
-            else "",
+            "pending_ref": str(pending.id) if waiting and pending else "",
             "evidence": {item.id: str(item.receipt) for item in state.evidence[:128]},
             "findings": {
                 item.id: digest(item.model_dump(mode="json")) for item in state.hypotheses[:128]
@@ -105,6 +114,8 @@ class NativeServices:
             if state.status == "running"
             else "verified"
             if state.status == "complete" and state.report.status == "verified"
+            else "partially_verified"
+            if state.status == "complete" and state.report.status == "partially_verified"
             else "failed"
             if state.status in {"complete", "cancelled"}
             else "runtime",
@@ -202,6 +213,8 @@ class NativeServices:
         if workflow.spec.definition == "investigation":
             current = await asyncio.to_thread(self.investigator.store.get, project, run)
             pending = current.pending if current.status == "awaiting_approval" else None
+            if pending is not None and pending.consumed:
+                pending = None
             if pending and not state["decision_ref"]:
                 raise ToolError("RUNTIME_NATIVE_APPROVAL_REQUIRED", "denied")
             return {
@@ -216,6 +229,10 @@ class NativeServices:
         if current.status not in {"approval_required", "approved"}:
             raise ToolError("RUNTIME_NATIVE_RECOVERY_REQUIRED", "conflict")
         pending = current.status == "approval_required"
+        if not pending:
+            await asyncio.to_thread(
+                self.verification.admissible, project, run, current.id, self.seconds
+            )
         return {
             "kind": "verification_approve" if pending else "verification_advance",
             "generation": current.generation,
@@ -269,7 +286,7 @@ class NativeServices:
                 workflow.spec.verification,
                 generation,
                 operation,
-                Work(monotonic() + 120),
+                Work(monotonic() + self.seconds),
             )
         else:
             raise ToolError("RUNTIME_OPERATION_UNAVAILABLE", "denied")
@@ -279,6 +296,11 @@ class NativeServices:
     async def reconcile(
         self, workflow: Workflow, operation: UUID, inputs: dict[str, Any]
     ) -> dict[str, Any] | None:
+        """Settle one interrupted effect natively and report the state it left.
+
+        Nothing is dispatched again. An effect that never began leaves its approval or budget as
+        it was, so the projection simply offers that step again under a new operation.
+        """
         if workflow.spec.repair is not None:
             return await self._repair().reconcile(workflow, operation, inputs)
         project, run = workflow.project, workflow.spec.native_run
@@ -294,30 +316,25 @@ class NativeServices:
                 self.investigator.store.operation_published, project, run, operation, kind
             )
             current = await asyncio.to_thread(self.investigator.store.get, project, run)
-            if completed and not current.outstanding:
-                return self._investigation_projection(current)
-            return None
-        command = (
-            digest(
-                [
-                    "verification_approve",
-                    str(workflow.spec.verification),
-                    generation,
-                    inputs["confirmation"],
-                ]
+            if completed and current.outstanding:
+                return None
+            # An unpublished slice keeps its reservation. The next slice charges it in full.
+            return None if current.runtime_execution else self._investigation_projection(current)
+        session = workflow.spec.verification
+        if kind.endswith("approve"):
+            command = digest(
+                ["verification_approve", str(session), generation, inputs["confirmation"]]
             )
-            if kind.endswith("approve")
-            else digest(["verification_advance", str(workflow.spec.verification), generation])
-        )
-        state = await asyncio.to_thread(
-            self.verification.reconcile_operation,
-            project,
-            run,
-            workflow.spec.verification,
-            operation,
-            command,
-        )
-        return self._verification_projection(state) if state and state.status != "running" else None
+            await asyncio.to_thread(
+                self.verification.reconcile_operation, project, run, session, operation, command
+            )
+        else:
+            command = digest(["verification_advance", str(session), generation])
+            await asyncio.to_thread(
+                self.verification.settle_operation, project, run, session, operation, command
+            )
+        state = await asyncio.to_thread(self.verification.store.get, project, run, session)
+        return self._verification_projection(state) if state.status != "running" else None
 
     async def cancel(self, workflow: Workflow, request: UUID) -> None:
         project, run = workflow.project, workflow.spec.native_run
@@ -349,16 +366,19 @@ class NativeServices:
                         raise ToolError("RUNTIME_PHYSICAL_RECOVERY_REQUIRED", "conflict")
         elif self.builds is not None:
             current = await asyncio.to_thread(self.builds.store.get, project, run)
-            if current.status != "cancelled":
+            if current.status not in {"cancelled", "applied"}:
                 await asyncio.to_thread(
                     self.builds.cancel, project, run, current.generation, request
                 )
             session = current_session or await asyncio.to_thread(
                 self.verification.store.get, project, run, workflow.spec.verification
             )
-            if session.pending_execution is not None:
-                stopped = await asyncio.to_thread(
-                    self.verification.runner.fence, session.scope, session.pending_execution
-                )
-                if not stopped:
-                    raise ToolError("RUNTIME_PHYSICAL_RECOVERY_REQUIRED", "conflict")
+            executions = [session.pending_execution] if session.pending_execution else []
+            if session.pending_batch is not None:
+                executions += [item.execution for item in session.pending_batch.shards]
+            stopped = [
+                await asyncio.to_thread(self.verification.runner.fence, session.scope, execution)
+                for execution in executions
+            ]
+            if not all(stopped):
+                raise ToolError("RUNTIME_PHYSICAL_RECOVERY_REQUIRED", "conflict")

@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from buildlens.api.processing_schemas import ProcessingSpanResponse
+from buildlens.domain.embeddings import EmbeddingExecutionMode
 
 
 class ModelCacheResponse(BaseModel):
@@ -96,7 +97,7 @@ class SemanticSearchHitResponse(BaseModel):
     input_hash: str
     contract_digest: str
     window_count: int
-    execution_mode: Literal["generated", "reused"]
+    execution_mode: EmbeddingExecutionMode
     reuse_source_embedding_id: UUID | None
     project_id: UUID
     snapshot_id: UUID
@@ -145,7 +146,7 @@ class ChunkEmbeddingResponse(BaseModel):
     contract_digest: str
     dimensions: int
     window_count: int
-    execution_mode: Literal["generated", "reused"]
+    execution_mode: EmbeddingExecutionMode
     reuse_source_embedding_id: UUID | None
 
 

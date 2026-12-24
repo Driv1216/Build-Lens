@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
+from buildlens.application.errors import PrerequisiteError
 from buildlens.application.source_ports import SourceReadError
 from buildlens.domain.flow_evidence import (
     CALLSITES_PER_RUN,
@@ -340,7 +341,7 @@ class FlowEvidenceService:
     def extract(self, project_id: UUID, snapshot_id: UUID) -> FlowEvidenceRun:
         source = self.require_snapshot(project_id, snapshot_id)
         if not source.canonical_root or source.scan_status not in {"complete", "partial"}:
-            raise ValueError("Snapshot is not eligible for flow evidence extraction.")
+            raise PrerequisiteError("Snapshot is not eligible for flow evidence extraction.")
         if os.name != "posix":
             raise FlowEvidenceUnavailableError(
                 "No secure source-reader adapter is available on this platform."

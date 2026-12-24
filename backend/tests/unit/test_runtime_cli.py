@@ -18,7 +18,9 @@ def test_runtime_cli_uses_project_scoped_api_and_exact_payload(
     path.write_text(json.dumps(payload))
     calls: list[tuple[str, dict[str, Any] | None]] = []
 
-    def fake_call(api: str, endpoint: str, body: dict[str, Any] | None = None) -> dict[str, str]:
+    def fake_call(
+        api: str, endpoint: str, body: dict[str, Any] | None = None, seconds: float = 150
+    ) -> dict[str, str]:
         calls.append((endpoint, body))
         return {"status": "paused"}
 

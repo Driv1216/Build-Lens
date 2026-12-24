@@ -5,12 +5,14 @@ from __future__ import annotations
 import os
 import sys
 import time
-from dataclasses import replace
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from threading import Lock
 from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
+from buildlens.application.errors import PrerequisiteError
 from buildlens.application.projects import ProjectNotFoundError
 from buildlens.application.snapshots import SnapshotNotFoundError
 from buildlens.application.source_ports import SourceReadError
@@ -20,17 +22,24 @@ from buildlens.domain.entities import Artifact, Project, ProjectVersion
 from buildlens.domain.extractors import (
     LITERAL_EXTRACTORS,
     PYTHON_FACTS,
+    SYNTAX_ONLY_LANGUAGES,
+    UNSUPPORTED_SOURCE_LANGUAGES,
+    LanguageSupport,
     extractor_contract_digest,
     language_for,
 )
 from buildlens.domain.source import PARSER_VERSION, structural_contract
 from buildlens.domain.structural import (
+    GENERATED_ARTIFACT,
+    UNSUPPORTED_LANGUAGE,
     ArtifactAnalysis,
     ArtifactExtraction,
     ImportReference,
     ParseDiagnostic,
     StructuralAnalysis,
     Symbol,
+    structural_coverage,
+    unparsed_code,
 )
 
 
@@ -66,12 +75,12 @@ class StructuralAnalysisStore(Protocol):
         self, project_id: UUID, snapshot_id: UUID, limit: int, offset: int
     ) -> tuple[list[StructuralAnalysis], int]: ...
     def latest_analysis(self, project_id: UUID, snapshot_id: UUID) -> StructuralAnalysis | None: ...
-    def reusable_artifact(
-        self, project_id: UUID, snapshot_id: UUID, artifact_id: UUID
-    ) -> ArtifactAnalysis | None: ...
-    def baseline_artifact(
-        self, project_id: UUID, snapshot_id: UUID, artifact_id: UUID
-    ) -> ArtifactAnalysis | None: ...
+    def reusable_artifacts(
+        self, project_id: UUID, snapshot_id: UUID
+    ) -> dict[UUID, ArtifactAnalysis]: ...
+    def baselines(
+        self, project_id: UUID, snapshot_id: UUID, artifact_ids: Sequence[UUID]
+    ) -> dict[UUID, UUID]: ...
     def save_replacement(
         self, project_id: UUID, snapshot_id: UUID, analysis: StructuralAnalysis
     ) -> StructuralAnalysis: ...
@@ -154,7 +163,9 @@ class ArtifactAnalyzer(Protocol):
 
 def _language(artifact: Artifact) -> str | None:
     language = artifact.metadata.language if artifact.metadata else None
-    return language if language_for(language, artifact.locator) else None
+    if language_for(language, artifact.locator) or language in UNSUPPORTED_SOURCE_LANGUAGES:
+        return language
+    return None
 
 
 def _reused(extraction: ArtifactExtraction) -> ArtifactExtraction:
@@ -166,7 +177,34 @@ def _reused(extraction: ArtifactExtraction) -> ArtifactExtraction:
     )
 
 
+@dataclass
+class _Operation:
+    """One run's source access: where to read, how long and how much is left."""
+
+    analysis_id: UUID
+    snapshot: ProjectVersion
+    root: str
+    expected_root: tuple[int, int] | None
+    deadline: float
+    consumed: int = 0
+    outcomes: dict[UUID, ArtifactAnalysis] = field(default_factory=dict)
+
+    def expired(self) -> bool:
+        return time.monotonic() > self.deadline
+
+    def timeout(self, artifact_timeout: float) -> float:
+        return min(artifact_timeout, max(0.001, self.deadline - time.monotonic()))
+
+
 class StructuralAnalysisService:
+    """Runs the extractors over a snapshot, reusing every verified result that still applies.
+
+    Reuse reads nothing and is never subject to the parse deadline or the byte budget. What is left
+    of the budget goes to changed files that already had evidence, then to additive passes of reused
+    files, then to new files. A run that nevertheless loses coverage to a limit is stored but not
+    activated unless the caller accepts the loss; repeating it continues from the stored results.
+    """
+
     def __init__(
         self,
         store: StructuralAnalysisStore,
@@ -204,7 +242,9 @@ class StructuralAnalysisService:
             self._overall_timeout_seconds,
         ) = max_source_bytes, max_total_bytes, max_artifacts, overall_timeout_seconds
 
-    def analyse(self, project_id: UUID, snapshot_id: UUID) -> StructuralAnalysis:
+    def analyse(
+        self, project_id: UUID, snapshot_id: UUID, *, accept_coverage_loss: bool = False
+    ) -> StructuralAnalysis:
         project = self._store.get_project(project_id)
         if project is None:
             raise ProjectNotFoundError(f"Project {project_id} was not found.")
@@ -212,7 +252,7 @@ class StructuralAnalysisService:
         if snapshot is None:
             raise SnapshotNotFoundError("Repository snapshot was not found.")
         if not snapshot.canonical_root or snapshot.scan_status not in {"complete", "partial"}:
-            raise ValueError("Snapshot is not eligible for structural analysis.")
+            raise PrerequisiteError("Snapshot is not eligible for structural analysis.")
         if os.name != "posix":
             raise AnalysisUnavailableError(
                 "No secure source-reader adapter is available on this platform."
@@ -221,241 +261,46 @@ class StructuralAnalysisService:
             raise AnalysisBusyError("Another structural analysis is already running.")
         try:
             started = datetime.now(UTC)
-            deadline = time.monotonic() + self._overall_timeout_seconds
             captured = self._store.latest_attempt(project_id, snapshot_id)
-            predecessor_analysis = (
-                self._store.latest_analysis(project_id, snapshot.predecessor_id)
+            predecessor = (
+                self._store.get_snapshot(project_id, snapshot.predecessor_id)
                 if snapshot.predecessor_id
                 else None
             )
-            analysis_id = uuid4()
-            total = 0
-            outcomes: list[ArtifactAnalysis] = []
             candidates = self._store.candidate_artifacts(project_id, snapshot_id)
-            eligible = 0
-            literal_rows = [0]
-            for artifact in candidates:
-                metadata = artifact.metadata
-                if (
-                    not metadata
-                    or exclusion_reason(artifact.locator, False)
-                    or metadata.ignore_status != "not_ignored"
-                ):
-                    outcomes.append(
-                        self._skipped(analysis_id, snapshot_id, artifact, "CURRENT_POLICY_EXCLUDED")
-                    )
-                    continue
-                support = language_for(_language(artifact), artifact.locator)
-                if support is None:
-                    code = (
-                        "GENERATED_ARTIFACT"
-                        if artifact.locator.lower().endswith(".min.js")
-                        else "UNSUPPORTED_LANGUAGE"
-                    )
-                    outcomes.append(self._skipped(analysis_id, snapshot_id, artifact, code))
-                    continue
-                eligible += 1
-                if eligible > self._max_artifacts or time.monotonic() > deadline:
-                    outcomes.append(
-                        self._skipped(analysis_id, snapshot_id, artifact, "OPERATION_LIMIT")
-                    )
-                    continue
-                metadata = artifact.metadata
-                if (
-                    not metadata
-                    or metadata.size_bytes is None
-                    or metadata.size_bytes > self._max_source_bytes
-                ):
-                    outcomes.append(
-                        self._skipped(analysis_id, snapshot_id, artifact, "SOURCE_TOO_LARGE")
-                    )
-                    continue
-                if total + metadata.size_bytes > self._max_total_bytes:
-                    outcomes.append(
-                        self._skipped(analysis_id, snapshot_id, artifact, "TOTAL_SOURCE_LIMIT")
-                    )
-                    continue
-                baseline = self._store.baseline_artifact(project_id, snapshot_id, artifact.id)
-                reusable = self._store.reusable_artifact(project_id, snapshot_id, artifact.id)
-                expected_root = (
-                    (
-                        int(str(snapshot.root_observation["device"])),
-                        int(str(snapshot.root_observation["inode"])),
-                    )
-                    if snapshot.root_observation
-                    else None
+            reusable = self._store.reusable_artifacts(project_id, snapshot_id)
+            operation = _Operation(
+                uuid4(),
+                snapshot,
+                snapshot.canonical_root,
+                (
+                    int(str(snapshot.root_observation["device"])),
+                    int(str(snapshot.root_observation["inode"])),
                 )
-                if reusable is not None:
-                    extractions: list[ArtifactExtraction] = []
-                    declaration_id: UUID | None = None
-                    source_declaration = reusable.declaration_extraction
-                    if source_declaration is not None:
-                        copied = _reused(source_declaration)
-                        extractions.append(copied)
-                        declaration_id = copied.id
-                    missing: list[str] = []
-                    for name in support.additional_extractors:
-                        current = next(
-                            (
-                                item
-                                for item in reusable.extractions
-                                if item.extractor == name
-                                and item.outcome == "extracted"
-                                and item.contract_digest == extractor_contract_digest(name)
-                                and item.input_fingerprint == reusable.input_fingerprint
-                            ),
-                            None,
-                        )
-                        if current is not None:
-                            reused = _reused(current)
-                            extractions.append(self._cap(reused, literal_rows))
-                            literal_rows[0] += len(extractions[-1].literals)
-                            continue
-                        if name in LITERAL_EXTRACTORS:
-                            missing.append(name)
-                            continue
-                        # Declarations stay reused (identities preserved); only the additive
-                        # pass reads the source again.
-                        extracted, consumed = self._additional(
-                            name,
-                            snapshot.canonical_root,
-                            artifact,
-                            reusable,
-                            min(self._max_source_bytes, self._max_total_bytes - total),
-                            expected_root,
-                            min(
-                                self._artifact_timeout_seconds,
-                                max(0.001, deadline - time.monotonic()),
-                            ),
-                        )
-                        total += consumed
-                        extractions.append(extracted)
-                    if missing:
-                        # Stage 14: one verified read for every missing literal pass.
-                        added, consumed = self._literals(
-                            tuple(missing),
-                            support.language,
-                            snapshot.canonical_root,
-                            artifact,
-                            reusable,
-                            min(self._max_source_bytes, self._max_total_bytes - total),
-                            expected_root,
-                            min(
-                                self._artifact_timeout_seconds,
-                                max(0.001, deadline - time.monotonic()),
-                            ),
-                        )
-                        total += consumed
-                        for value in added:
-                            extractions.append(self._cap(value, literal_rows))
-                            literal_rows[0] += len(extractions[-1].literals)
-                    outcomes.append(
-                        self._owned(
-                            replace(
-                                reusable,
-                                locator=artifact.locator,
-                                artifact_id=artifact.id,
-                                read_started_at=None,
-                                read_completed_at=None,
-                                execution_mode="reused",
-                                baseline_artifact_analysis_id=reusable.id,
-                                reuse_source_artifact_analysis_id=reusable.id,
-                                language=support.language,
-                                declaration_extraction_id=declaration_id,
-                                extractions=tuple(extractions),
-                            ),
-                            analysis_id,
-                            snapshot_id,
-                        )
-                    )
-                    continue
-                try:
-                    result = self._analyzer.analyze(
-                        analysis_id,
-                        snapshot_id,
-                        artifact.id,
-                        snapshot.canonical_root,
-                        artifact.locator,
-                        min(self._max_source_bytes, self._max_total_bytes - total),
-                        expected_root,
-                        min(
-                            self._artifact_timeout_seconds, max(0.001, deadline - time.monotonic())
-                        ),
-                        language=support.language,
-                    )
-                    total += result.bytes_consumed
-                except SourceReadError as error:
-                    total += error.bytes_consumed
-                    outcomes.append(
-                        replace(
-                            self._skipped(analysis_id, snapshot_id, artifact, error.code),
-                            outcome="failed",
-                            language=support.language,
-                        )
-                    )
-                    continue
-                if (
-                    snapshot.legacy_unverified
-                    or artifact.content_fingerprint is None
-                    or artifact.fingerprint_status != "fingerprinted"
-                ):
-                    result = replace(
-                        result,
-                        outcome="failed",
-                        symbols=(),
-                        imports=(),
-                        extractions=(),
-                        declaration_extraction_id=None,
-                        snapshot_verified=False,
-                        diagnostics=(
-                            *result.diagnostics,
-                            ParseDiagnostic(
-                                "SNAPSHOT_FINGERPRINT_UNAVAILABLE",
-                                "Snapshot-time source fingerprint is unavailable.",
-                                "error",
-                            ),
-                        ),
-                    )
-                elif result.input_fingerprint != artifact.content_fingerprint.digest:
-                    result = replace(
-                        result,
-                        outcome="failed",
-                        symbols=(),
-                        imports=(),
-                        extractions=(),
-                        declaration_extraction_id=None,
-                        snapshot_verified=False,
-                        diagnostics=(
-                            *result.diagnostics,
-                            ParseDiagnostic(
-                                "SOURCE_DIFFERS_FROM_SNAPSHOT",
-                                "Source changed after the snapshot was observed.",
-                                "error",
-                            ),
-                        ),
-                    )
-                else:
-                    capped = []
-                    for value in result.extractions:
-                        capped.append(self._cap(value, literal_rows))
-                        literal_rows[0] += len(capped[-1].literals)
-                    result = replace(
-                        result,
-                        snapshot_verified=True,
-                        baseline_artifact_analysis_id=baseline.id if baseline else None,
-                        extractions=tuple(capped),
-                    )
-                outcomes.append(self._owned(result, analysis_id, snapshot_id))
-            parsed = sum(item.outcome == "parsed" for item in outcomes)
-            issue = (
-                any(item.outcome != "parsed" for item in outcomes)
+                if snapshot.root_observation
+                else None,
+                time.monotonic() + self._overall_timeout_seconds,
+            )
+            covered = self._run(project_id, operation, candidates, reusable)
+            outcomes = self._within_literal_budget(
+                [operation.outcomes[artifact.id] for artifact in candidates]
+            )
+            coverage = structural_coverage(
+                outcomes, SYNTAX_ONLY_LANGUAGES, covered, accept_coverage_loss
+            )
+            parsed = any(item.outcome == "parsed" for item in outcomes)
+            gaps = (
+                any(
+                    item.outcome != "parsed" and unparsed_code(item) != GENERATED_ARTIFACT
+                    for item in outcomes
+                )
                 or snapshot.scan_status == "partial"
             )
             outcome: Literal["complete", "partial", "failed"] = (
-                "complete" if not issue else "partial" if parsed else "failed"
+                "failed" if gaps and not parsed else "partial" if gaps else "complete"
             )
             analysis = StructuralAnalysis(
-                analysis_id,
+                operation.analysis_id,
                 snapshot_id,
                 started,
                 datetime.now(UTC),
@@ -469,13 +314,14 @@ class StructuralAnalysisService:
                     "max_artifacts": self._max_artifacts,
                 },
                 (),
-                tuple(outcomes),
+                outcomes,
                 captured_predecessor_analysis_id=(
-                    predecessor_analysis.id if predecessor_analysis else None
+                    predecessor.active_analysis_id if predecessor else None
                 ),
                 producer_contract=structural_contract(),
                 captured_active_analysis_id=snapshot.active_analysis_id,
                 captured_latest_revision=captured.revision if captured else 0,
+                coverage=coverage,
             )
             try:
                 return self._store.save_replacement(project_id, snapshot_id, analysis)
@@ -488,6 +334,233 @@ class StructuralAnalysisService:
         finally:
             self._analyzer.close()
             self._lock.release()
+
+    def _run(
+        self,
+        project_id: UUID,
+        operation: _Operation,
+        candidates: Sequence[Artifact],
+        reusable: dict[UUID, ArtifactAnalysis],
+    ) -> frozenset[UUID]:
+        """Fill ``operation.outcomes`` and return the artifacts that already had evidence."""
+        reused: list[tuple[Artifact, LanguageSupport]] = []
+        pending: list[tuple[Artifact, LanguageSupport]] = []
+        for artifact in candidates:
+            metadata = artifact.metadata
+            support = language_for(_language(artifact), artifact.locator)
+            if (
+                not metadata
+                or exclusion_reason(artifact.locator, False)
+                or metadata.ignore_status != "not_ignored"
+            ):
+                self._skip(operation, artifact, "CURRENT_POLICY_EXCLUDED")
+            elif support is None:
+                self._skip(
+                    operation,
+                    artifact,
+                    UNSUPPORTED_LANGUAGE
+                    if metadata.language in UNSUPPORTED_SOURCE_LANGUAGES
+                    else GENERATED_ARTIFACT,
+                )
+            elif artifact.id in reusable:
+                reused.append((artifact, support))
+            else:
+                pending.append((artifact, support))
+        baselines = self._store.baselines(
+            project_id, operation.snapshot.id, [artifact.id for artifact, _ in pending]
+        )
+        remaining = self._max_artifacts - len(reused)
+        changed = [item for item in pending if item[0].id in baselines]
+        new = [item for item in pending if item[0].id not in baselines]
+        for position, (artifact, support) in enumerate(changed):
+            if position >= remaining or operation.expired():
+                self._skip(operation, artifact, "OPERATION_LIMIT")
+            else:
+                self._parse(operation, artifact, support, baselines[artifact.id])
+        for artifact, support in reused:
+            self._reuse(operation, artifact, support, reusable[artifact.id])
+        for position, (artifact, support) in enumerate(new, len(changed)):
+            if position >= remaining or operation.expired():
+                self._skip(operation, artifact, "OPERATION_LIMIT")
+            else:
+                self._parse(operation, artifact, support, None)
+        return frozenset(baselines) | {artifact.id for artifact, _ in reused}
+
+    def _skip(self, operation: _Operation, artifact: Artifact, code: str) -> None:
+        operation.outcomes[artifact.id] = self._skipped(
+            operation.analysis_id, operation.snapshot.id, artifact, code
+        )
+
+    def _parse(
+        self,
+        operation: _Operation,
+        artifact: Artifact,
+        support: LanguageSupport,
+        baseline_id: UUID | None,
+    ) -> None:
+        size = artifact.metadata.size_bytes if artifact.metadata else None
+        if size is None or size > self._max_source_bytes:
+            self._skip(operation, artifact, "SOURCE_TOO_LARGE")
+            return
+        if operation.consumed + size > self._max_total_bytes:
+            self._skip(operation, artifact, "TOTAL_SOURCE_LIMIT")
+            return
+        try:
+            result = self._analyzer.analyze(
+                operation.analysis_id,
+                operation.snapshot.id,
+                artifact.id,
+                operation.root,
+                artifact.locator,
+                min(self._max_source_bytes, self._max_total_bytes - operation.consumed),
+                operation.expected_root,
+                operation.timeout(self._artifact_timeout_seconds),
+                language=support.language,
+            )
+        except SourceReadError as error:
+            operation.consumed += error.bytes_consumed
+            if error.code == "ARTIFACT_TIMEOUT" and operation.expired():
+                # The operation ran out of time, not this artifact.
+                self._skip(operation, artifact, "OPERATION_LIMIT")
+                return
+            operation.outcomes[artifact.id] = replace(
+                self._skipped(operation.analysis_id, operation.snapshot.id, artifact, error.code),
+                outcome="failed",
+                language=support.language,
+            )
+            return
+        operation.consumed += result.bytes_consumed
+        if (
+            operation.snapshot.legacy_unverified
+            or artifact.content_fingerprint is None
+            or artifact.fingerprint_status != "fingerprinted"
+        ):
+            result = self._rejected(
+                result,
+                "SNAPSHOT_FINGERPRINT_UNAVAILABLE",
+                "Snapshot-time source fingerprint is unavailable.",
+            )
+        elif result.input_fingerprint != artifact.content_fingerprint.digest:
+            result = self._rejected(
+                result,
+                "SOURCE_DIFFERS_FROM_SNAPSHOT",
+                "Source changed after the snapshot was observed.",
+            )
+        else:
+            result = replace(
+                result, snapshot_verified=True, baseline_artifact_analysis_id=baseline_id
+            )
+        operation.outcomes[artifact.id] = self._owned(
+            result, operation.analysis_id, operation.snapshot.id
+        )
+
+    @staticmethod
+    def _rejected(result: ArtifactAnalysis, code: str, message: str) -> ArtifactAnalysis:
+        # The rejection leads: coverage counts an unparsed artifact by its first diagnostic.
+        return replace(
+            result,
+            outcome="failed",
+            symbols=(),
+            imports=(),
+            extractions=(),
+            declaration_extraction_id=None,
+            snapshot_verified=False,
+            diagnostics=(ParseDiagnostic(code, message, "error"), *result.diagnostics),
+        )
+
+    def _reuse(
+        self,
+        operation: _Operation,
+        artifact: Artifact,
+        support: LanguageSupport,
+        reusable: ArtifactAnalysis,
+    ) -> None:
+        """Keep the declarations and identities; only a missing additive pass reads the source."""
+        extractions: list[ArtifactExtraction] = []
+        declaration_id: UUID | None = None
+        source_declaration = reusable.declaration_extraction
+        if source_declaration is not None:
+            copied = _reused(source_declaration)
+            extractions.append(copied)
+            declaration_id = copied.id
+        missing: list[str] = []
+        for name in support.additional_extractors:
+            current = next(
+                (
+                    item
+                    for item in reusable.extractions
+                    if item.extractor == name
+                    and item.outcome == "extracted"
+                    and item.contract_digest == extractor_contract_digest(name)
+                    and item.input_fingerprint == reusable.input_fingerprint
+                ),
+                None,
+            )
+            if current is not None:
+                extractions.append(_reused(current))
+            else:
+                missing.append(name)
+        if missing and operation.expired():
+            extractions.extend(self._failed_extraction(name, "OPERATION_LIMIT") for name in missing)
+            missing = []
+        if PYTHON_FACTS in missing:
+            extracted, consumed = self._additional(
+                PYTHON_FACTS,
+                operation.root,
+                artifact,
+                reusable,
+                min(self._max_source_bytes, self._max_total_bytes - operation.consumed),
+                operation.expected_root,
+                operation.timeout(self._artifact_timeout_seconds),
+            )
+            operation.consumed += consumed
+            extractions.append(extracted)
+        literals = tuple(name for name in missing if name in LITERAL_EXTRACTORS)
+        if literals:
+            # Stage 14: one verified read for every missing literal pass.
+            added, consumed = self._literals(
+                literals,
+                support.language,
+                operation.root,
+                artifact,
+                reusable,
+                min(self._max_source_bytes, self._max_total_bytes - operation.consumed),
+                operation.expected_root,
+                operation.timeout(self._artifact_timeout_seconds),
+            )
+            operation.consumed += consumed
+            extractions.extend(added)
+        operation.outcomes[artifact.id] = self._owned(
+            replace(
+                reusable,
+                locator=artifact.locator,
+                artifact_id=artifact.id,
+                read_started_at=None,
+                read_completed_at=None,
+                execution_mode="reused",
+                baseline_artifact_analysis_id=reusable.id,
+                reuse_source_artifact_analysis_id=reusable.id,
+                language=support.language,
+                declaration_extraction_id=declaration_id,
+                extractions=tuple(extractions),
+            ),
+            operation.analysis_id,
+            operation.snapshot.id,
+        )
+
+    def _within_literal_budget(
+        self, outcomes: Sequence[ArtifactAnalysis]
+    ) -> tuple[ArtifactAnalysis, ...]:
+        """Apply the per-run literal row budget in locator order, independent of parse order."""
+        used = [0]
+        values = []
+        for item in outcomes:
+            capped = []
+            for extraction in item.extractions:
+                capped.append(self._cap(extraction, used))
+                used[0] += len(capped[-1].literals)
+            values.append(replace(item, extractions=tuple(capped)))
+        return tuple(values)
 
     def _additional(
         self,
