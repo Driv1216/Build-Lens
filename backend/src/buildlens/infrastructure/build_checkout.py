@@ -100,13 +100,13 @@ def _identity(parent: int, name: str) -> dict[str, Any] | None:
             or getattr(before, "st_flags", 0)
         ):
             _fail("APPLICATION_UNSUPPORTED_FILE_METADATA")
+        attributes: dict[str, str] = {}
         if sys.platform == "darwin":
             libc = ctypes.CDLL(None, use_errno=True)
             libc.flistxattr.restype = ctypes.c_ssize_t
             extended = libc.flistxattr(source.fileno(), None, 0, 0)
             if extended < 0:
                 _fail("APPLICATION_EXTENDED_METADATA_UNESTABLISHED")
-            attributes: dict[str, str] = {}
             if extended:
                 if extended > 65536:
                     _fail("APPLICATION_EXTENDED_METADATA_REQUIRES_REVIEW")

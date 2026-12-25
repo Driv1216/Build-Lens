@@ -180,3 +180,7 @@ module = ["langchain.*", "langchain_core.*", "langchain_classic.*", "langchain_c
           "langchain_text_splitters.*", "langchain_google_genai.*", "langchain", "langchain_core",
           "llama_index.*", "langgraph.prebuilt.*", "tree_sitter_language_pack.*"]
 ignore_missing_imports = true
+
+[tool.uv]
+# On Linux uv hard-links packages to its cache, and NLTK refuses to open multiply-linked data files.
+link-mode = "copy"
