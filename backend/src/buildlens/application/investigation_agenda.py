@@ -224,7 +224,18 @@ class Agenda:
             cls.add(state, "reachability", tool, args, frontier=tool + ":" + key + ":" + direction)
 
     @staticmethod
-    def next(state: Checkpoint) -> Action | None:
+    def _spread(action: Action) -> str:
+        """Order equally ranked actions by what they ask, not by generated ids.
+
+        An action's id contains the snapshot id. Breaking ties with it explored identical code
+        differently after every snapshot, and a bounded run then reached different evidence.
+        """
+        generated = {"baseline", "cursor"}
+        asked = {key: value for key, value in action.arguments.items() if key not in generated}
+        return digest([action.tool, asked])
+
+    @classmethod
+    def next(cls, state: Checkpoint) -> Action | None:
         if not state.agenda:
             return None
         ranked = sorted(
@@ -234,7 +245,7 @@ class Agenda:
                 -item.strength,
                 -item.relevance,
                 item.cost,
-                item.id,
+                cls._spread(item),
             ),
         )
         selected = ranked[0]

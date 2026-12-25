@@ -70,6 +70,21 @@ def test_normalized_probe_deduplication_and_high_degree_question_yield() -> None
     assert chosen is not None and chosen.question == "change"
 
 
+def test_equal_actions_are_explored_in_the_same_order_for_every_snapshot() -> None:
+    def order() -> list[object]:
+        current = state()  # a new random snapshot id each time
+        for index in range(12):
+            Agenda.graph(current, "trace_flow", f"symbol:{index}")
+        chosen: list[object] = []
+        while action := Agenda.next(current):
+            chosen.append((action.arguments["keys"], action.arguments["direction"]))
+        return chosen
+
+    first = order()
+    assert len(first) == 24
+    assert all(order() == first for _ in range(3))
+
+
 def test_provider_schema_has_closed_native_variants_and_no_unavailable_execution() -> None:
     from buildlens.application.investigations import proposal_schema
 

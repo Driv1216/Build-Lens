@@ -98,11 +98,15 @@ The end-to-end run found four faults that the test suites had missed. All are fi
 Repeated full runs also showed that the job worker could count a job that had just succeeded as a lost lease.
 Stored results were correct; the log line and the totals were not. That is fixed too.
 
+The CI workflow had been invalid since September, so its jobs had never run on later pushes. Once repaired, it
+showed that investigations explored identical code in a different order after each snapshot, because ties were
+broken by an id containing the snapshot id. Four fresh snapshots now give identical counts and depth. Which of
+several equally ranked steps comes first is still arbitrary, only stable.
+
 ### Not run
 
 - Any live model or provider, including every arm of the Stage 38 experiment.
 - The Build virtual machine and the ARM64 runtime on this source.
-- The changed CI workflow, which runs only after a push.
 - Embedding and reranking with the real local models on this source, and `storage apply` on a real installation.
 
 ## Known limits

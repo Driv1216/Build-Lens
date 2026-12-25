@@ -23,6 +23,7 @@ from buildlens.cli.jobs import build_worker
 from buildlens.cli.main import app as cli
 from buildlens.core.config import Settings, get_settings
 from buildlens.domain.pipeline import STAGES
+from buildlens.infrastructure.persistence import jobs
 from buildlens.infrastructure.runtime import LocalRuntime, NativeServices, pipeline_service
 from tests.flow_support import FLOW_REPOSITORY
 from tests.integration.test_persistent_embeddings import DeterministicProvider
@@ -219,6 +220,8 @@ def test_embeddings_are_explicit_and_unavailable_ones_leave_the_rest_usable(
     plan = planned(client, base, include_embeddings=True)
     assert plan["runs"] == 8
     confirm(client, base, plan, str(uuid4()))
+    # A slow machine could still be working on other jobs when a normal retry delay ends.
+    monkeypatch.setattr(jobs, "_backoff", lambda attempt: 3600.0)
     failing = DeterministicProvider(fail_documents=True)
     summary = work(settings, failing)
     assert (summary.succeeded, summary.rescheduled) == (7, 1)
