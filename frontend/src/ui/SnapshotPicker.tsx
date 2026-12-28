@@ -18,7 +18,7 @@ export function SnapshotPicker({ snapshots, latest, selected, onChoose, more }: 
         <strong>Latest</strong><span className="muted">{latest ? `now #${latest.sequence}` : 'none yet'}</span></button></li>
       {snapshots.map(item => <li key={item.id}><button type="button" className="choice" aria-current={selected === item.id} onClick={() => onChoose(item.id)}>
         <strong>#{item.sequence}</strong><span>{time.format(new Date(item.scan_completed_at))}</span>
-        <span className="muted">{snapshotRevision(item)}{item.scan_status === 'partial' ? ' · partial' : ''}</span>
+        <span className="muted">{snapshotRevision(item)}{item.scan_status === 'partial' ? ', partial' : ''}</span>
       </button></li>)}
     </ul>
     {more ? <Button variant="quiet" busy={more.busy} onClick={more.load}>Show earlier snapshots</Button> : null}

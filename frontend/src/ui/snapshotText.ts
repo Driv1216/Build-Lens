@@ -9,5 +9,5 @@ export function snapshotSummary(snapshot: Snapshot): SnapshotSummary {
 
 export function snapshotRevision(snapshot: SnapshotSummary): string {
   if (!snapshot.branch && !snapshot.head_commit) return 'no Git commit recorded'
-  return `${snapshot.branch ?? 'detached'} · ${snapshot.head_commit?.slice(0, 7) ?? 'no commit'}${snapshot.dirty ? ' · uncommitted changes' : ''}`
+  return `${snapshot.branch ?? 'detached'} at ${snapshot.head_commit?.slice(0, 7) ?? 'no commit'}${snapshot.dirty ? ', uncommitted changes' : ''}`
 }

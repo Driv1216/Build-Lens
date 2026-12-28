@@ -6,6 +6,7 @@ import { WriteError } from './operator/parts'
 import { useState } from 'react'
 import { operatorRequest } from '../api/operator'
 import type { OperatorSession } from '../api/build'
+import { phrase } from './operator/paired'
 import { SessionGate } from '../session/SessionGate'
 import { Page } from '../shell/Page'
 import { Comparison, Registration, RevisionForm } from './EvaluationForms'
@@ -35,27 +36,27 @@ export function Timeline({ record, select }: {record: Detail; select: (s: Span) 
     {!spans.length && <p>Native record order only. No measured spans.</p>}
     {spans.map(s => <div className="obs-span" key={s.id}>
       <button aria-pressed={focus === s.id} onClick={() => setFocus(focus === s.id ? undefined : s.id)}>
-        {s.parent && '↳ '}{s.operation}<small>{s.error || s.status} · {duration(s.duration_ns)}</small>
+        {s.parent && '↳ '}{s.operation}<small>{s.error || s.status}, {duration(s.duration_ns)}</small>
       </button>
       {s.duration_ns != null && <div className="obs-track"><i style={{left: (100*s.offset_ns/total)+'%', width: (100*(s.duration_ns ?? 0)/total)+'%'}} /></div>}
       {focus === s.id && <div className="obs-detail">
-        <p>Exclusive time {duration(s.exclusive_ns)} · Parent {s.parent ?? 'root'}</p>
+        <p>Exclusive time {duration(s.exclusive_ns)}, Parent {s.parent ?? 'root'}</p>
         <button onClick={() => select(s)}>Investigate this span</button>
       </div>}
     </div>)}
-    {usage.map((e,i) => <p key={i}>Generation {i+1} · {String(e.attributes.input ?? 'unknown')} input tokens · {String(e.attributes.output ?? 'unknown')} output tokens · {e.attributes.estimated_usd != null ? '$'+String(e.attributes.estimated_usd)+' estimated' : 'Cost unknown'}</p>)}
+    {usage.map((e,i) => <p key={i}>Generation {i+1}, {String(e.attributes.input ?? 'unknown')} input tokens, {String(e.attributes.output ?? 'unknown')} output tokens, {e.attributes.estimated_usd != null ? '$'+String(e.attributes.estimated_usd)+' estimated' : 'Cost unknown'}</p>)}
     {record.checks?.findings.map((f,i) => <div key={i} className="obs-line">
-      <span>{f.classification} · {f.code.replaceAll('_',' ')}</span>
+      <span>{f.classification}, {f.code.replaceAll('_',' ')}</span>
       <button onClick={() => setFocus(f.span)}>Locate span</button>
     </div>)}
     {record.summary !== undefined && <details><summary>Timing and cost coverage</summary><pre>{pretty(record.summary)}</pre></details>}
     <h3>Evidence</h3>
-    {events.map((e,i) => (!focus || e.span === focus) && <details key={i}><summary>#{i} · {e.kind}</summary><pre>{pretty(e.attributes)}</pre></details>)}
+    {events.map((e,i) => (!focus || e.span === focus) && <details key={i}><summary>#{i}, {e.kind}</summary><pre>{pretty(e.attributes)}</pre></details>)}
   </section>
 }
 
 const PAGES: Record<string, { title: string; kind: string; description: string }> = {
-  runs: { title: 'Traces', kind: 'traces', description: 'What BuildLens itself did: timing, model use and recorded gaps for each run.' },
+  runs: { title: 'Activity', kind: 'traces', description: 'What BuildLens itself did: timing, model use and recorded gaps for each run.' },
   evaluations: { title: 'Evaluations', kind: 'experiments', description: 'Datasets, experiments and their reviewed results.' },
   failures: { title: 'Debug', kind: 'failures', description: 'Failures captured from traces, with their diagnosis and regression cases.' },
 }
@@ -125,19 +126,19 @@ function Workbench({session, initial}: {session: OperatorSession; initial: strin
   }
   const exportAction = (name: string, limit = 1) => send('dispatch', {limit, export: record?.id, action: name, digest: record?.payload.digest, cursor: record?.payload.cursor})
   return <>
-    <div className="obs-line">
-      {kinds.map(k => <button key={k} disabled={busy} aria-pressed={k === kind} onClick={() => browse(k)}>{k}</button>)}
+    <div className="tablist" role="group" aria-label="Kinds of record">
+      {kinds.map(k => <button key={k} disabled={busy} aria-pressed={k === kind} onClick={() => browse(k)}>{phrase(k)}</button>)}
     </div>
     {error && <p role="alert" className="error">{error}</p>}
     <WriteError error={operation.error} />
     <div className="obs-grid">
       <aside className="card">
-        <div className="obs-line"><h2>{kind}</h2><Button disabled={busy} busy={list.isFetching} onClick={() => void client.invalidateQueries({ queryKey: prefix })}>Refresh</Button></div>
+        <div className="obs-line"><h2>{phrase(kind)}</h2><Button variant="quiet" disabled={busy} busy={list.isFetching} onClick={() => void client.invalidateQueries({ queryKey: prefix })}>Refresh</Button></div>
         {owner && <button onClick={() => browse(kind)}>Clear filter</button>}
         {list.error ? <ErrorNotice error={list.error} onRetry={() => void list.refetch()} /> : !page
           ? <Loading>Loading records…</Loading> : !page.rows.length ? <p className="muted">No records on this page.</p> : null}
         {page?.rows.map(r => <button key={r.id} disabled={busy} aria-pressed={record?.id === r.id} onClick={() => open(r.id)}>
-          {title(r)}<small>{r.verdict || r.state || r.source || r.split} · {new Date(r.created_at).toLocaleString()}</small>
+          {title(r)}<small>{r.verdict || r.state || r.source || r.split}, {new Date(r.created_at).toLocaleString()}</small>
         </button>)}
         <div className="obs-line"><button disabled={!offset || busy} onClick={() => setOffset(offset-50)}>Previous</button><button disabled={!page?.more || busy} onClick={() => setOffset(offset+50)}>Next</button></div>
       </aside>
@@ -158,7 +159,7 @@ function Workbench({session, initial}: {session: OperatorSession; initial: strin
           {id && detail.error ? <ErrorNotice error={detail.error} onRetry={() => void detail.refetch()} /> : id && !record ? <Loading>Loading the record…</Loading> : null}
           {!id && !action && <p>Select a record to inspect its evidence and available actions.</p>}
           {record && <>
-            <h2>{title(record)} · {record.state || record.source}</h2><code>{record.id}</code>
+            <h2>{title(record)}, {record.state || record.source}</h2><code>{record.id}</code>
             <div className="obs-line">
               {record.trace && <button onClick={() => openRelated('traces',record.trace!)}>Source trace</button>}
               {record.experiment && <button onClick={() => openRelated('experiments',record.experiment!)}>Parent experiment</button>}
@@ -167,7 +168,7 @@ function Workbench({session, initial}: {session: OperatorSession; initial: strin
             {kind === 'traces' && <>
               <Timeline key={record.id} record={record} select={s => incident(s.id)} />
               <button onClick={() => incident()}>Investigate an event</button>
-              {record.related?.map((r,i) => <button key={i} onClick={() => open(r.trace)}>Shared {r.kind} · {r.trace.slice(0,8)}</button>)}
+              {record.related?.map((r,i) => <button key={i} onClick={() => open(r.trace)}>Shared {r.kind}, {r.trace.slice(0,8)}</button>)}
             </>}
             {kind === 'datasets' && <Registration key={record.id} id={record.id} family={record.family} send={send}
               replay={Object.keys(record.payload.cases?.[0]?.traces ?? {})} regression={record.payload.split === 'regression'} resolution={record.resolution} />}
@@ -235,7 +236,7 @@ function Workbench({session, initial}: {session: OperatorSession; initial: strin
             e.preventDefault()
             try { send(action, JSON.parse(body)) } catch { setError('Enter a valid JSON object.') }
           }}>
-            <label>{action} · request JSON<textarea rows={14} spellCheck={false} value={body} onChange={e => setBody(e.target.value)} /></label>
+            <label>{action}, request JSON<textarea rows={14} spellCheck={false} value={body} onChange={e => setBody(e.target.value)} /></label>
             <div className="obs-line"><button>Submit {action}</button><button type="button" onClick={() => setAction('')}>Discard</button></div>
           </form>}
         </fieldset>

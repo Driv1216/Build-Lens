@@ -1,13 +1,13 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from 'react-router'
 import { handoffInvestigation, inspectInvestigationReport, type Investigation } from '../../api/investigations'
 import { keys } from '../../api/keys'
+import { useOpenRecord } from '../../chat/context'
 import { useProject } from '../../project/context'
 import { AsyncView, Button, Digest, ErrorNotice, Panel, StatusWord, type Tone } from '../../ui'
+import { Disclosure } from '../evidence/Codes'
 import { codeSentence } from '../evidence/codeText'
 import { plural, sentence } from '../evidence/format'
-import { useLink } from '../evidence/useLink'
 import { visible } from '../evidence/visible'
 import { runKey } from './runKeys'
 
@@ -22,14 +22,13 @@ const INSPECTED: { key: 'integrity' | 'freshness' | 'evidence_verification' | 'e
 
 export function Report({ state, report }: { state: Investigation; report: NonNullable<Investigation['report']> }) {
   const { projectId } = useProject()
-  const link = useLink()
   const client = useQueryClient()
-  const navigate = useNavigate()
+  const openRecord = useOpenRecord()
   const [selected, setSelected] = useState<string[]>([])
   const inspection = useQuery({ queryKey: runKey(projectId, state.id, 'report', report.integrity_digest), queryFn: ({ signal }) => inspectInvestigationReport(projectId, state.id, signal) })
   const handoff = useMutation({
     mutationFn: () => handoffInvestigation(projectId, state, selected),
-    onSuccess: plan => { void client.invalidateQueries({ queryKey: keys.plans(projectId) }); void navigate(link('plan', { plan: plan.id })) },
+    onSuccess: plan => { void client.invalidateQueries({ queryKey: keys.plans(projectId) }); openRecord('plan', plan.id, `Plan from ${plural(selected.length, 'explanation')} of this investigation`) },
   })
   return <>
     <Panel title="Next">
@@ -42,8 +41,8 @@ export function Report({ state, report }: { state: Investigation; report: NonNul
           <span className="muted">{selected.length >= LIMIT ? `${LIMIT} is the limit. ` : ''}They enter the plan as open questions, not as facts.</span></div>
         {handoff.error ? <ErrorNotice error={handoff.error} title="The plan could not be created." /> : null}</fieldset> : null}
     </Panel>
-    <Panel title="Stored report"><AsyncView query={inspection} loading="Checking the report…" errorTitle="The report could not be checked.">{value => <dl className="record">
+    <Disclosure label="Stored report"><AsyncView query={inspection} loading="Checking the report…" errorTitle="The report could not be checked.">{value => <dl className="record">
       {INSPECTED.map(({ key, label, values }) => { const [tone, text] = values[value[key]] ?? ['warn', sentence(value[key])]; return [<dt key={`${key}-t`}>{label}</dt>, <dd key={key}><StatusWord tone={tone}>{text}</StatusWord></dd>] })}
-      <dt>Digest</dt><dd><Digest value={report.integrity_digest} label="report digest" /></dd></dl>}</AsyncView></Panel>
+      <dt>Digest</dt><dd><Digest value={report.integrity_digest} label="report digest" /></dd></dl>}</AsyncView></Disclosure>
   </>
 }

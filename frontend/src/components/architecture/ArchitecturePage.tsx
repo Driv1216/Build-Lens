@@ -38,7 +38,7 @@ export function ArchitecturePage() {
   const link = useLink()
   const status = useQuery({ queryKey: keys.stage(projectId, snapshotId, 'architecture'), queryFn: ({ signal }) => getArchitecture(projectId, snapshotId, signal) })
   const view = VIEWS.find(item => item.id === params.get('view')) ?? VIEWS[0]
-  return <Page className="case" title="Architecture" description="What depends on what in this snapshot, read from imports, routes and models. Unresolved parts stay visible."
+  return <Page className="case" title="Code map" description="What depends on what in this snapshot, read from imports, routes and models. Unresolved parts stay visible."
     actions={<><Link to={link('impact')}>Analyse impact</Link><Link to={link('claims')}>Check a claim</Link></>}>
     <ReadView query={status} loading="Checking the architecture model…" errorTitle="The architecture model could not be read.">{value => {
       if (value.freshness !== 'fresh') {

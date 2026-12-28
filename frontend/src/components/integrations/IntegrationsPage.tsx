@@ -11,8 +11,8 @@ import { shortDigest, useAction, useOperatorLoad } from '../operator/hooks'
 
 /** Stage 35 governed connections workspace (/integrations). */
 export default function IntegrationsPage() {
-  return <OperatorWorkspace title="Integrations"
-    intro={<>Governed, project-scoped connections to GitHub, GitHub Actions, Jira, Confluence, Grafana Cloud (read-only) and Google Cloud (read-only). Grants, catalog trust and CI approvals are terminal-only; this browser can preview and approve exact digests only.</>}>
+  return <OperatorWorkspace title="Connections"
+    intro={<>Connect this project to GitHub, GitHub Actions, Jira, Confluence, Grafana Cloud and Google Cloud. The last two are read-only. You approve each exact request here. Access itself, and approvals for CI, are granted in a terminal.</>}>
     {session => <Workspace session={session} />}
   </OperatorWorkspace>
 }
@@ -37,7 +37,7 @@ function Workspace({ session }: { session: OperatorSession }) {
         <Badge tone={s.review_publication_enabled ? 'warn' : 'muted'}>review publication {s.review_publication_enabled ? 'enabled' : 'disabled'}</Badge>
         <Badge tone={s.secret_store_available ? 'ok' : 'danger'}>secret store {s.secret_store} {s.secret_store_available ? 'available' : 'unavailable'}</Badge>
       </div>
-      <p className="note">Permits minted {s.permits.minted} · redeemed {s.permits.redeemed} · refused {s.permits.refused}. Operator trust: <code>{s.operator_trust}</code>.</p>
+      <p className="note">Permits minted {s.permits.minted}, redeemed {s.permits.redeemed}, refused {s.permits.refused}. Operator trust: <code>{s.operator_trust}</code>.</p>
     </section>
     {s.connections_enabled ? <>
       <Connections session={session} list={list} selected={selected} onSelect={item => setSelectedId(item?.id ?? null)} />
@@ -96,10 +96,10 @@ function Connections({ session, list, selected, onSelect }: {
       <thead><tr><th scope="col">Provider</th><th scope="col">Tenant / resource</th><th scope="col">Status</th><th scope="col">Grant</th><th scope="col">Actions</th></tr></thead>
       <tbody>{items.map(item => <tr key={item.id} aria-selected={selected?.id === item.id}>
         <td>{item.provider} <span className="note">({item.protocol})</span></td>
-        <td><code>{item.tenant}</code> · {item.resource}</td>
+        <td><code>{item.tenant}</code>, {item.resource}</td>
         <td><Badge tone={item.status === 'active' ? 'ok' : item.status === 'revoked' ? 'muted' : 'warn'}>{item.status}</Badge>
           {item.remote_revocation === 'unconfirmed' ? <> <Badge tone="danger">remote revocation unconfirmed</Badge></> : null}</td>
-        <td>gen {item.grant_generation} · rev {item.revision}</td>
+        <td>gen {item.grant_generation}, rev {item.revision}</td>
         <td className="g-actions">
           <button type="button" onClick={() => onSelect(item)}>Catalog</button>
           {item.status === 'active' ? <button type="button" disabled={action.busy} onClick={() => void discover(item)}>Discover</button> : null}
@@ -135,7 +135,7 @@ function CatalogPanel({ session, connection }: { session: OperatorSession; conne
   }
 
   return <section className="card" aria-labelledby="int-catalog">
-    <h2 id="int-catalog">Catalog · {connection.provider} <code>{connection.tenant}</code></h2>
+    <h2 id="int-catalog">Catalog, {connection.provider} <code>{connection.tenant}</code></h2>
     <p className="note">Catalog text is untrusted. Annotations and server labels never reduce risk; new or changed entries stay quarantined until a terminal review of the exact digest.</p>
     {catalog.loading ? <p role="status">Loading catalog…</p> : null}
     <OperatorError error={catalog.error} />
@@ -205,9 +205,9 @@ function PreviewPanel({ session, connection }: { session: OperatorSession; conne
     {parseError ? <p role="alert" className="error">{parseError}</p> : null}
     <OperatorError error={action.error} />
     {preview ? <div className="g-detail" aria-live="polite">
-      <p><strong>{preview.operation}</strong> · effect <Badge tone={preview.effect === 'remote_mutation' ? 'warn' : 'ok'}>{preview.effect}</Badge> · state <Badge tone={preview.state === 'open' ? 'ok' : 'muted'}>{preview.state}</Badge></p>
+      <p><strong>{preview.operation}</strong>, effect <Badge tone={preview.effect === 'remote_mutation' ? 'warn' : 'ok'}>{preview.effect}</Badge>, state <Badge tone={preview.state === 'open' ? 'ok' : 'muted'}>{preview.state}</Badge></p>
       <p>Target <code>{preview.target}</code>{preview.target_revision ? <> at <code>{preview.target_revision}</code></> : null}</p>
-      <p>Preview digest <code className="g-digest">{preview.digest}</code> · expires {new Date(preview.expires_at).toLocaleString()}</p>
+      <p>Preview digest <code className="g-digest">{preview.digest}</code>, expires {new Date(preview.expires_at).toLocaleString()}</p>
       {preview.side_effects.length ? <p>Side effects: {preview.side_effects.join(', ')}</p> : null}
       <details><summary>Exact payload and disclosure</summary><pre className="g-pre">{JSON.stringify({ payload: preview.payload, disclosure: preview.disclosure }, null, 2)}</pre></details>
       {preview.state === 'open' ? <button type="button" disabled={action.busy} onClick={() => setReviewing(true)}>Review this operation</button> : null}
@@ -225,7 +225,7 @@ function PreviewPanel({ session, connection }: { session: OperatorSession; conne
 function AttemptSummary({ value }: { value: Json }) {
   const state = typeof value.state === 'string' ? value.state : null
   const id = typeof value.id === 'string' ? value.id : typeof value.attempt === 'string' ? value.attempt : null
-  return <p>Attempt <code>{id ?? 'unknown'}</code>{state ? <> · <AttemptState state={state} /></> : null}</p>
+  return <p>Attempt <code>{id ?? 'unknown'}</code>{state ? <>, <AttemptState state={state} /></> : null}</p>
 }
 
 function AttemptState({ state }: { state: string }) {
@@ -276,8 +276,8 @@ function CIProfiles({ session }: { session: OperatorSession }) {
     <OperatorError error={list.error} />
     {!list.loading && !list.error && items.length === 0 ? <p>No CI execution profiles proposed.</p> : null}
     {items.length ? <ul className="g-list">{items.map(item => <li key={item.id}>
-      <p><strong>{item.repository}</strong> · <code>{item.workflow_path}</code> <Badge tone={item.review_status === 'approved' ? 'ok' : item.review_status === 'proposed' ? 'warn' : 'muted'}>{item.review_status}</Badge></p>
-      <p className="note">ref {item.protected_ref} @ <code>{item.resolved_commit.slice(0, 12)}</code> · runner {item.runner_class} · workflow digest <code>{shortDigest(item.workflow_digest)}</code></p>
+      <p><strong>{item.repository}</strong>, <code>{item.workflow_path}</code> <Badge tone={item.review_status === 'approved' ? 'ok' : item.review_status === 'proposed' ? 'warn' : 'muted'}>{item.review_status}</Badge></p>
+      <p className="note">ref {item.protected_ref} @ <code>{item.resolved_commit.slice(0, 12)}</code>, runner {item.runner_class}, workflow digest <code>{shortDigest(item.workflow_digest)}</code></p>
       <div className="g-badges">
         {(['production_secrets', 'cloud_identity', 'privileged_followup', 'deploy_path'] as const).map(flag =>
           <Badge key={flag} tone={item[flag] ? 'danger' : 'ok'}>{flag.replace('_', ' ')} {item[flag] ? 'present' : 'none'}</Badge>)}

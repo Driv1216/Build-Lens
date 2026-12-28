@@ -15,12 +15,12 @@ export const lastProject = () => read(KEYS.project)
 export const rememberProject = (id: string | null) => write(KEYS.project, id)
 
 export type Theme = 'system' | 'light' | 'dark'
+/** Dark until the owner chooses. */
 export function storedTheme(): Theme {
   const value = read(KEYS.theme)
-  return value === 'light' || value === 'dark' ? value : 'system'
+  return value === 'light' || value === 'system' ? value : 'dark'
 }
 export function applyTheme(theme: Theme): void {
-  if (theme === 'system') delete document.documentElement.dataset.theme
-  else document.documentElement.dataset.theme = theme
-  write(KEYS.theme, theme === 'system' ? null : theme)
+  document.documentElement.dataset.theme = theme
+  write(KEYS.theme, theme)
 }

@@ -21,9 +21,10 @@ CAPTURED_AREAS = frozenset(
     }
 )
 # Trace, evaluation and media administration, and durable jobs and routing records that keep their
-# own history.
+# own history. Conversations hold a person's own words, and the work they start is captured there.
 UNCAPTURED_AREAS = frozenset(
     {
+        "chats",
         "evaluations",
         "failures",
         "jobs",

@@ -5,7 +5,7 @@ import { PROJECT, job, ledger, pipelinePlan } from '../test/data'
 import { renderApp } from '../test/render'
 import { reply } from '../test/server'
 
-const home = `/p/${PROJECT}`
+const home = `/p/${PROJECT}/setup`
 const LEDGER = 'GET /projects/:project/pipeline'
 const JOBS = 'GET /projects/:project/jobs'
 const enabled = {
@@ -20,7 +20,7 @@ describe('background jobs', () => {
     ['are absent', { [LEDGER]: reply(404, { detail: 'Not Found' }) }],
   ])('show no control when they %s', async (_name, routes) => {
     const { server } = renderApp(home, routes)
-    await screen.findByRole('heading', { name: 'Readiness' })
+    await screen.findByRole('heading', { name: 'Setup' })
     await waitFor(() => expect(server.called('GET', /pipeline$/)).toHaveLength(1))
     expect(screen.queryByRole('button', { name: /^Jobs/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Run the pipeline' })).not.toBeInTheDocument()

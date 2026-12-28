@@ -104,7 +104,7 @@ it('shows no trace when verification fails or the model is out of date', async (
   failed.unmount()
   show('', { [`GET ${base}`]: { ...flowStatus, freshness: 'stale', freshness_reasons: ['STRUCTURAL_AUTHORITY_CHANGED'] } })
   expect(await screen.findByText('The flow model is out of date.')).toBeInTheDocument()
-  expect(screen.getByRole('link', { name: 'Rebuild it from Readiness' })).toHaveAttribute('href', `/p/${PROJECT}`)
+  expect(screen.getByRole('link', { name: 'Rebuild it in Setup' })).toHaveAttribute('href', `/p/${PROJECT}/setup`)
 })
 
 it('never shows one entry’s trace under another', async () => {

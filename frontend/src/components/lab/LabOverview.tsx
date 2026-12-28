@@ -23,7 +23,7 @@ export function LabOverview() {
         <dt>Written answers</dt><dd>{value.generation.enabled ? value.generation.state : 'No model writes them. Pipelines that need an answer copy text from the evidence, to test the mechanics.'}</dd>
         <dt>Lab database</dt><dd>{value.lab_database_configured ? 'Configured. It is separate from the project database.' : 'Not configured. Pipelines that store vectors in Postgres need it.'}</dd>
         {(['embedding', 'reranker'] as const).map(name => { const model = value.models[name]; return [<dt key={`${name}-t`}>{name === 'embedding' ? 'Embedding model' : 'Reranking model'}</dt>,
-          <dd key={name}>{!model ? 'Not set up.' : model.available ? <>Ready{model.contract ? <> · <code>{model.contract}</code></> : null}</> : 'Not downloaded, or not usable.'}</dd>] })}
+          <dd key={name}>{!model ? 'Not set up.' : model.available ? <>Ready{model.contract ? <>, <code>{model.contract}</code></> : null}</> : 'Not downloaded, or not usable.'}</dd>] })}
         <dt>Python</dt><dd>{value.python}</dd>
       </dl>
       <Disclosure label="Installed packages"><DataTable caption="Packages the lab uses" empty="No packages are listed."

@@ -21,7 +21,7 @@ export function StructureRecord({ projectId, snapshotId }: { projectId: string; 
   const status = useQuery({ queryKey: keys.stage(projectId, snapshotId, 'structure'), queryFn: ({ signal }) => http.get<StructureStatus>(`${base}/status`, { signal }) })
   const [history, setHistory] = useState<Structure | null>(null)
   return <AsyncView query={status} loading="Loading structure…" empty={{ when: value => !value.active_run && !value.latest_attempt,
-    view: <EmptyState title="Structure has not been analysed for this snapshot."><p>Start it from Readiness.</p></EmptyState> }}>{value => {
+    view: <EmptyState title="Structure has not been analysed for this snapshot."><p>Start it in Setup.</p></EmptyState> }}>{value => {
     const run = history ?? value.active_run
     return <div className="record-section">
       {history ? <div className="notice notice-warn"><p>Showing historical run #{history.revision}, not the current structure.</p><Button onClick={() => setHistory(null)}>Show the current run</Button></div> : null}

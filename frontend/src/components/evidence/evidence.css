@@ -3,7 +3,7 @@
   .split { container-type: inline-size; min-width: 0; }
   .split-grid { display: grid; gap: var(--s5); grid-template-columns: clamp(13rem, 28cqi, 18rem) minmax(0, 1fr); align-items: start; }
   .split-list { display: grid; gap: var(--s3); align-content: start; min-width: 0; }
-  .split-scroll { max-height: max(16rem, calc(100dvh - var(--topbar) - 16rem)); overflow: auto; border-top: 1px solid var(--line); }
+  .split-scroll { max-height: max(16rem, calc(100dvh - var(--topbar) - 16rem)); overflow: auto; }
   .split-detail { display: grid; gap: var(--s4); align-content: start; min-width: 0; }
   .split-detail > * { min-width: 0; }
   .case { overflow-wrap: anywhere; }
@@ -18,9 +18,9 @@
   /* Rows that select something */
   .pick-list { list-style: none; padding: 0; }
   .pick-list ul { list-style: none; padding: 0; }
-  .pick { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: start; gap: 0 var(--s2); width: 100%; min-height: 1.75rem; padding: var(--s1) var(--s2); border: 0; border-left: 3px solid transparent; border-radius: 0; background: transparent; font-weight: 400; text-align: left; overflow-wrap: anywhere; }
-  .pick:hover:not(:disabled) { background: var(--sunken); border-color: transparent; }
-  .pick[aria-current='true'] { background: var(--selected); border-left-color: var(--accent); }
+  .pick { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: start; gap: 0 var(--s2); width: 100%; min-height: 1.875rem; padding: .3125rem .625rem; border: 0; border-radius: var(--radius); background: transparent; font-weight: 400; text-align: left; overflow-wrap: anywhere; }
+  .pick:hover:not(:disabled) { background: var(--hover); }
+  .pick[aria-current='true'] { background: var(--on); }
   .pick:focus-visible { outline-offset: -2px; }
   .pick-kind { font: var(--type-meta); color: var(--muted); }
   .pick-group { padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
@@ -77,7 +77,7 @@
   .disclosure > summary:hover { color: var(--text); }
   .disclosure-body { display: grid; gap: var(--s2); padding: var(--s1) 0 var(--s2); min-width: 0; }
 
-  .gap-note { display: grid; gap: var(--s1); padding: 0 0 0 var(--s3); border-left: 3px solid var(--warn); }
+  .gap-note { display: grid; gap: var(--s1); padding: .625rem var(--s4); border-radius: var(--box); background: var(--warn-bg); }
   .gap-note > * { min-width: 0; }
   .gap-note p { max-width: 96ch; }
 

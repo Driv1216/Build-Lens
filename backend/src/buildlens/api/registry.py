@@ -40,6 +40,7 @@ ROUTERS: tuple[tuple[str, str], ...] = (
     ("context_routes", "runtime_router"),
     ("ask_routes", "router"),
     ("ask_routes", "runtime_router"),
+    ("chat_routes", "router"),
     ("routing_routes", "router"),
     ("lab_routes", "router"),
     ("lab_routes", "runtime_router"),

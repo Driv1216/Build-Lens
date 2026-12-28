@@ -96,6 +96,8 @@ and `GET /impact/analyses/{result_digest}?verify=true` for saved-report verifica
 These paths share the same project prefix. Report identity excludes attempt duration and ID.
 An explicitly saved patch report retains the candidate and pre/postimage digests and the
 screened analytical output. Reconstructing the candidate requires the original inputs.
+An analysis stops after three seconds. When it is to be saved, storing it has one further second, so a wide
+result that used all of its time is kept too. `retained` in the response says whether it was.
 
 The request digest binds the project, normalized selection, resolved authorities, contracts,
 and the exact patch digest when applicable. The execution-attempt ID identifies one run.

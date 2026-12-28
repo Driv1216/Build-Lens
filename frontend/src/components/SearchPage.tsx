@@ -31,7 +31,7 @@ export default function SearchPage() {
     query: params.get('q') ?? '', mode: mode && mode in MODES ? mode as RetrievalMode : 'lexical',
     top: Math.min(50, Math.max(1, Number(params.get('top')) || 10)), filters: filtersOf(narrow),
   }
-  return <Page className="case" title="Search" description="Find source in this snapshot. No model writes anything here.">
+  return <Page className="case" title="Search text" description="Find source in this snapshot. No model writes anything here.">
     <SearchForm key={params.toString().replace(/&?evidence=[^&]*/, '')} submitted={submitted} narrow={narrow} fresh={!mode} retrieval={retrieval} />
     <MissingEmbeddings retrieval={retrieval} />
     {submitted.query ? <><Results key={`${projectId}/${snapshotId}`} submitted={submitted} /><Context submitted={submitted} retrieval={retrieval} /></>

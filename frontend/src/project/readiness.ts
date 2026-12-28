@@ -90,14 +90,14 @@ function own(id: StageId, input: Statuses): Own {
       if (value === undefined) return { state: 'unknown', detail: '' }
       if (value === null) return { state: 'missing', detail: 'None taken' }
       const files = count(value.summary.included_regular_files, 'file')
-      return { state: 'ready', detail: `#${value.sequence}, ${value.scan_status === 'partial' ? 'partial' : 'complete'} · ${files}${value.warnings.length ? ` · ${count(value.warnings.length, 'warning')}` : ''}` }
+      return { state: 'ready', detail: `#${value.sequence}, ${value.scan_status === 'partial' ? 'partial' : 'complete'}, ${files}${value.warnings.length ? `, ${count(value.warnings.length, 'warning')}` : ''}` }
     }
     case 'structure': {
       const value = published(input.structure, 'fresh', [])
       const summary = input.structure?.active_run?.summary
       if (input.structure?.active_run?.quarantined) return { state: 'stale', detail: value.detail, reasons: ['The published run is quarantined.'] }
       if (!summary || value.state !== 'ready') return value
-      return { ...value, detail: `${count(summary.symbols, 'declaration')} in ${count(summary.modules, 'module')}${summary.failed ? ` · ${count(summary.failed, 'file')} not parsed` : ''}` }
+      return { ...value, detail: `${count(summary.symbols, 'declaration')} in ${count(summary.modules, 'module')}${summary.failed ? `, ${count(summary.failed, 'file')} not parsed` : ''}` }
     }
     case 'processing': return published(input.processing, input.processing?.active_freshness, input.processing?.freshness_reasons)
     case 'catalog': return published(input.catalog, input.catalog?.freshness, input.catalog?.freshness_reasons)
@@ -147,12 +147,12 @@ function ledgerDetail(entry: LedgerStage, ledger: Ledger): string {
   const gaps = Object.entries(entry.gaps).map(([name, value]) => `${value.toLocaleString()} ${GAP_WORDS[name] ?? name.replaceAll('_', ' ')}`)
   if (entry.stage === 'snapshot') {
     if (!ledger.snapshot) return 'None taken'
-    return [`#${ledger.snapshot.sequence}, ${ledger.snapshot.scan_status}`, ...gaps].join(' · ')
+    return [`#${ledger.snapshot.sequence}, ${ledger.snapshot.scan_status}`, ...gaps].join(', ')
   }
   if (entry.stage === 'embeddings' && entry.reasons.includes('EMBEDDING_MODEL_UNAVAILABLE')) return 'Model not installed (optional)'
   const base = entry.run_id === null ? (entry.outcome === 'failed' ? 'The last run failed. Nothing was published.' : 'Not built')
     : entry.outcome === 'partial' ? 'Partial' : entry.outcome === 'failed' ? 'The last run failed' : 'Complete'
-  return [entry.optional ? `${base} (optional)` : base, ...gaps].join(' · ')
+  return [entry.optional ? `${base} (optional)` : base, ...gaps].join(', ')
 }
 
 /** The same model from the server's ledger, which covers the latest snapshot and knows about jobs. */

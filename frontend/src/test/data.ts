@@ -1,4 +1,5 @@
 /** One small invented repository, used by every stub. Types keep it in step with the API modules. */
+import type { Chat, ChatSummary } from '../api/chats'
 import type { BuildRun, ObligationView, OperatorSession } from '../api/build'
 import type { AskResponse, GenerationStatus } from '../api/ask'
 import type { ContextEvidence, ContextResponse, EmbeddingStatus, RerankerStatus, RetrievalHit, RetrievalResponse } from '../api/embeddings'
@@ -392,3 +393,12 @@ export const obligations: ObligationView = {
   generation: 2, checkpoint: 'a'.repeat(64),
   obligations: [{ id: 'o1', property: 'duplicate requests return the first order', target: 'POST /api/orders', setup: 'two identical requests', expected: 'one row', mandatory: true, critical: true, required_tier: 3, outcome: 'unresolved' }],
 }
+
+export const CHAT = '88888888-8888-4888-8888-888888888888'
+export const chat: Chat = {
+  id: CHAT, title: investigation.intent.question, created_at: at, updated_at: at, turns: [{
+    id: investigationId, message: investigation.intent.question, mode: 'auto', kind: 'investigation', record: investigationId, created_at: at,
+    detail: { snapshot: snapshot.id, locators: [], names: ['create_order'], profile: 'local' },
+  }],
+}
+export const chatSummary: ChatSummary = { ...chat, turns: chat.turns.map(({ kind, record }) => ({ kind, record })) }

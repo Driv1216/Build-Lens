@@ -4,6 +4,7 @@
   form { display: grid; gap: var(--s3); }
   form > button { justify-self: start; }
   .card { border-top: 1px solid var(--line); padding-top: var(--s3); display: grid; gap: var(--s3); align-content: start; min-width: 0; }
+  .page-head + .stack > .card:first-child, .page-head + .card { border-top: 0; padding-top: 0; }
   .card > * { min-width: 0; }
   .card > button, .card > a, .page > button { justify-self: start; }
   .card .card { padding-left: 0; }

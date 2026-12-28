@@ -368,6 +368,8 @@ export function readCode(value: string): { code: string | null; sentence: string
 }
 
 export function inWords(code: string): string {
+  const limit = /^(?:WORK_LIMIT_(\w+)|(\w+?)(?:_PAGE)?_LIMIT(?:_REACHED)?)$/.exec(code)
+  if (limit) return `The limit for ${(limit[1] ?? limit[2]).replaceAll('_', ' ').toLowerCase()} was reached.`
   const text = code.replaceAll('_', ' ').toLowerCase()
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`
 }

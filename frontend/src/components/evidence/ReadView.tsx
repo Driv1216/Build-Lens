@@ -14,7 +14,7 @@ const NOT_BUILT = /_(REQUIRED|STALE|NOT_READY|NOT_PREPARED)$/
 export function NeedsBuild({ stale, title, children }: { stale: boolean; title: string; children?: ReactNode }) {
   const { projectId, pinned, snapshotId } = useProject()
   return <EmptyState title={title}
-    action={<Link to={pageHref(projectId, 'home', { snapshot: pinned ? snapshotId : null })}>{stale ? 'Rebuild it from Readiness' : 'Build it from Readiness'}</Link>}>{children}</EmptyState>
+    action={<Link to={pageHref(projectId, 'setup', { snapshot: pinned ? snapshotId : null })}>{stale ? 'Rebuild it in Setup' : 'Build it in Setup'}</Link>}>{children}</EmptyState>
 }
 
 export function ReadError({ error, title, onRetry }: { error: unknown; title?: string; onRetry?: () => void }) {
@@ -27,7 +27,7 @@ export function ReadError({ error, title, onRetry }: { error: unknown; title?: s
   return <ErrorNotice error={error} title={title} onRetry={onRetry} />
 }
 
-/** `AsyncView` for analysis results: a missing or stale stage leads to Readiness. */
+/** `AsyncView` for analysis results: a missing or stale stage leads to Setup. */
 export function ReadView<T>(props: {
   query: Pick<UseQueryResult<T>, 'data' | 'error' | 'isPending' | 'refetch'>
   loading: string; errorTitle?: string

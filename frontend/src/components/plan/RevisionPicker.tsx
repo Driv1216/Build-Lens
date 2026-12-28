@@ -15,6 +15,6 @@ export function RevisionPicker({ plan, revision, onRevision }: { plan: string; r
   return <div className="controls"><SelectField label="Showing" className="wide" value={revision} onChange={event => onRevision(event.target.value || null)}>
     <option value="">Working draft</option>
     {known ? null : <option value={revision}>An older revision</option>}
-    {history.data.map((item, index) => <option key={item.id} value={item.id}>Revision of {when(item.created_at)}{index === 0 ? ' (latest)' : ''} · {item.digest.slice(0, 8)}</option>)}
+    {history.data.map((item, index) => <option key={item.id} value={item.id}>Revision of {when(item.created_at)}{index === 0 ? ' (latest)' : ''}, {item.digest.slice(0, 8)}</option>)}
   </SelectField>{revision && history.data[0].id !== revision ? <Button variant="quiet" onClick={() => onRevision(history.data[0].id)}>Show the latest</Button> : null}</div>
 }

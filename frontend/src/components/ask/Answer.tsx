@@ -20,7 +20,7 @@ function numberEvidence(result: AskResponse): { source: AskEvidence; number: num
   return [...cited, ...rest].map((source, index) => ({ source, number: index + 1, cited: index < cited.length }))
 }
 
-export function Answer({ result, question, replaced }: { result: AskResponse; question: string; replaced: boolean }) {
+export function Answer({ result, question, replaced }: { result: AskResponse; question?: string; replaced: boolean }) {
   const { open, show, close } = useExhibit()
   const link = useLink()
   const numbered = numberEvidence(result)
@@ -32,7 +32,7 @@ export function Answer({ result, question, replaced }: { result: AskResponse; qu
     open={selected === item} onOpen={() => show(`ask:${item.source.evidence_id}`)} />
   return <Panel title={result.status === 'answered' ? 'Answer' : 'Not enough evidence to answer'}>
     <div className="stack" aria-live="polite">
-      <p className="asked">{visible(question)}</p>
+      {question ? <p className="asked">{visible(question)}</p> : null}
       {replaced ? <div className="notice notice-warn"><p className="notice-title">The evidence has changed since this answer.</p><p>Content or embeddings were rebuilt. Ask again to use what is current.</p></div> : null}
       {result.status === 'answered' ? <ModelText source={result.returned_model ?? String(result.model_contract.model_id ?? 'model not recorded')}>
         <ol className="answer">{result.answer.statements.map((statement, index) => <li key={index}>

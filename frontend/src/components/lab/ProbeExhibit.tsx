@@ -9,7 +9,7 @@ export function ProbeExhibit({ id, name, item, text, onClose }: { id: string; na
     freshness="Found just now in this snapshot" gaps={item.anchored ? [] : ['The framework changed the text, or joined it from several places.']}
     statement={<div className="stack-tight">{item.locator ? <p><code>{visible(item.locator)}</code></p> : <p className="muted">No file is recorded.</p>}
       {text === undefined ? <p className="muted">The server did not return this text.</p> : <pre className="lab-record" tabIndex={0} role="region" aria-label="Text of the result">{visible(text)}</pre>}</div>}>
-    <dl className="record exhibit-record"><dt>Score</dt><dd>{item.score === null ? 'not recorded' : `${item.score.toFixed(4)}${item.score_kind ? ` · ${sentence(item.score_kind)}` : ''}`}</dd>
+    <dl className="record exhibit-record"><dt>Score</dt><dd>{item.score === null ? 'not recorded' : `${item.score.toFixed(4)}${item.score_kind ? `, ${sentence(item.score_kind)}` : ''}`}</dd>
       <dt>Size</dt><dd>{item.text_bytes.toLocaleString()} bytes</dd></dl>
   </Exhibit>
 }

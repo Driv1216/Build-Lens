@@ -1,6 +1,8 @@
 import { createContext, useContext } from 'react'
 
 export type ShellValue = {
+  /** Where the heading of the page renders: the bar above it. */
+  head: HTMLElement | null
   /** Where an open EvidenceRail renders. */
   rail: HTMLElement | null
   setRailOpen: (open: boolean) => void

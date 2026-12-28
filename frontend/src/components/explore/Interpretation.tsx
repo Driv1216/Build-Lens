@@ -57,7 +57,7 @@ function Recorded({ entry, detail }: { entry: Entry; detail: EntityDetail }) {
   </li>
   return <>
     {value.integrity_errors.length ? <div className="notice notice-fail" role="alert"><p className="notice-title">Some quotations failed verification.</p><CodeList codes={value.integrity_errors} /></div> : null}
-    <ModelText source={<>{value.provider}, {value.returned_model ?? value.requested_model} · {when(value.created_at)}{entry.state === 'stale' ? <> · <StatusWord tone="warn">Out of date</StatusWord></> : null}</>}>
+    <ModelText source={<>{value.provider}, {value.returned_model ?? value.requested_model}, {when(value.created_at)}{entry.state === 'stale' ? <>, <StatusWord tone="warn">Out of date</StatusWord></> : null}</>}>
       <p className="muted">A cited statement quotes real code. That does not make the statement true.</p>
       {entry.stale_reasons.length ? <CodeList codes={entry.stale_reasons} /> : null}
       <div className="for-against">

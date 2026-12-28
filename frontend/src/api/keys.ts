@@ -17,6 +17,8 @@ export const keys = {
   ledger: (project: Id) => ['project', project, 'readiness', 'ledger'] as const,
   inventory: (project: Id, snapshot: Id, kind: 'artifacts' | 'changes', offset: number) =>
     ['project', project, 'inventory', snapshot, kind, offset] as const,
+  chats: (project: Id) => ['project', project, 'chats'] as const,
+  chat: (project: Id, chat: Id) => ['project', project, 'chats', chat] as const,
   plans: (project: Id) => ['project', project, 'plans'] as const,
   entities: (project: Id, snapshot: Id, filters: Record<string, string | undefined>) =>
     ['project', project, 'entities', snapshot, filters] as const,

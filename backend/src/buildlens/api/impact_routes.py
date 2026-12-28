@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from buildlens.application.impact import (
     INTERACTIVE_SECONDS,
     PREPARATION_SECONDS,
+    SAVE_SECONDS,
     AnalysisRequest,
     Deadline,
     ImpactError,
@@ -54,9 +55,10 @@ async def _run(
     call: Callable[..., dict[str, Any]],
     model: type[BaseModel] | None = None,
     max_bytes: int = 8192,
+    spare: float = 0,
 ) -> dict[str, Any]:
     canceled = Event()
-    deadline = Deadline(seconds, canceled)
+    deadline = Deadline(seconds, canceled, spare)
     payload = None
 
     async def watch() -> None:
@@ -147,6 +149,7 @@ async def analyze(request: Request, project_id: UUID) -> dict[str, Any]:
         lambda payload, deadline: service.analyze(project_id, payload, deadline),
         AnalysisRequest,
         12 * 1024 * 1024,
+        SAVE_SECONDS,
     )
 
 

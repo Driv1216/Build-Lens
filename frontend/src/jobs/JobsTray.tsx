@@ -32,7 +32,7 @@ function JobList({ project, jobs, loaded, error, retry }: { project: string; job
       return <li key={job.id} className="job">
         <span><strong>{jobName(job)}</strong> <StatusWord tone={status.tone}>{status.word}</StatusWord>
           {job.error_code ? <> <code>{job.error_code}</code></> : null}
-          {job.attempt > 1 ? <span className="muted"> · attempt {job.attempt} of {job.max_attempts}</span> : null}</span>
+          {job.attempt > 1 ? <span className="muted">, attempt {job.attempt} of {job.max_attempts}</span> : null}</span>
         {unfinished(job) && !job.cancel_requested ? <Button variant="quiet" onClick={() => actions.mutate({ action: 'cancel', job })} aria-label={`Cancel ${jobName(job)}`}>Cancel</Button> : null}
         {job.state === 'dead' ? <Button variant="quiet" onClick={() => actions.mutate({ action: 'retry', job })} aria-label={`Try ${jobName(job)} again`}>Try again</Button> : null}
       </li>

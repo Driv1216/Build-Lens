@@ -50,7 +50,7 @@ function Teacher({ session, target, title }: Props & { target: object; title: st
   function reset() { setReviewing(false); setLesson(undefined); setPreview(undefined) }
   return <section className="card">
     <h2>{title}</h2>
-    <p className="note">Optional model interpretation · No provider request until you approve the exact preview.</p>
+    <p className="note">A model may interpret the evidence. Nothing is sent until you approve the exact request.</p>
     <form onSubmit={e => { e.preventDefault(); void perform(async () => {
       reset()
       setPreview(await operatorRequest(session,'knowledge/teach',{ body: { ...target, question, depth } }))
@@ -77,8 +77,8 @@ function Teacher({ session, target, title }: Props & { target: object; title: st
         setLesson(result.interpretation)
         setPreview(preview)
       })} /></>}
-    {lesson && <article className="interpretation"><p className="eyebrow">Model interpretation · {lesson.relationship}</p>
-      <p>{lesson.explanation}</p><p>Observations {lesson.citations.join(', ')} · {lesson.caveat}</p>
+    {lesson && <article className="interpretation"><p className="eyebrow">Model interpretation: {lesson.relationship}</p>
+      <p>{lesson.explanation}</p><p>Observations {lesson.citations.join(', ')}, {lesson.caveat}</p>
       <h3>Check your understanding</h3><p>{lesson.comprehension_question}</p>
       <button onClick={() => { setQuestion(lesson.comprehension_question); reset() }}>Explore this question</button>
     </article>}
@@ -112,9 +112,9 @@ function Claims({session}:Props) {
         const id=e.target.value
         void perform(async () => { setPrior(undefined); setPrior(await operatorRequest(session,'knowledge/claims/'+id)) })
       }}><option value="" disabled>Choose a retained statement</option>
-        {retained.map(c => <option key={c.id} value={c.id}>{c.text} · {new Date(c.at).toLocaleString()}</option>)}
+        {retained.map(c => <option key={c.id} value={c.id}>{c.text}, {new Date(c.at).toLocaleString()}</option>)}
       </select></label>}
-      {prior && <article><strong>{prior.original.status} → {prior.assessment.status}</strong> · evidence {prior.freshness}
+      {prior && <article><strong>{prior.original.status} → {prior.assessment.status}</strong>, evidence {prior.freshness}
         <Details label="Prior and current assessments" value={prior} /></article>}
       <form onSubmit={e => { e.preventDefault(); clear(); void perform(async () => {
         const records = await operatorRequest<Witness[]>(session,'knowledge/search', { body: {snapshot,query} })
@@ -126,11 +126,11 @@ function Claims({session}:Props) {
         <Button type="submit" variant="primary" disabled={!snapshot || busy}>Find evidence</Button>
       </form>{notice}
       {sources.map(w => <article key={w.ref.id}><strong>{w.excerpt}</strong>
-        {w.facts.map(atom => <p key={atom.predicate}><button className="disclosure" disabled={busy} onClick={() => { setSelected({w,atom}); setExtra([]); setResult(undefined); setSaved(undefined) }}>{atom.predicate} · {atom.value}</button></p>)}
+        {w.facts.map(atom => <p key={atom.predicate}><button className="disclosure" disabled={busy} onClick={() => { setSelected({w,atom}); setExtra([]); setResult(undefined); setSaved(undefined) }}>{atom.predicate}, {atom.value}</button></p>)}
       </article>)}
     </section>
     {selected && <section className="card">
-      <p className="eyebrow">Structured proposition · snapshot only</p>
+      <p className="eyebrow">Structured proposition, snapshot only</p>
       <h2>{claim}</h2>
       {extra.map(({atom},i) => <p key={i}>{join==='all'?'AND':'OR'} {atom.subject} {atom.predicate} {atom.value}</p>)}
       {extra.length>0 && <button className="disclosure" disabled={busy} onClick={() => {setExtra([]);setResult(undefined);setSaved(undefined)}}>Remove additional premises</button>}
@@ -152,7 +152,7 @@ function Claims({session}:Props) {
         <label><input type="checkbox" disabled={busy} checked={selected.atom.negative} onChange={e => { setSelected({...selected,atom:{...selected.atom,negative:e.target.checked}}); setResult(undefined); setSaved(undefined) }} /> Test the negative</label>
         <button disabled={busy}>Assess and retain</button>
       </form>
-      {result && <article><h2>{result.assessment.status} · {result.assessment.root_count} evidence root</h2>
+      {result && <article><h2>{result.assessment.status}, {result.assessment.root_count} evidence root</h2>
         <p>Applies to the selected predicates and snapshot. Evidence roots may be correlated.</p>
         <p>Claim <code>{result.claim}</code></p>
         <Details label="Inspect support, contradiction and provenance" value={result} />
@@ -200,9 +200,9 @@ function Memory({session}: Props) {
         ? <Loading>Loading memory…</Loading> : !rows.length ? <p>No matching memory entries.</p> : null}
       {details !== undefined && <Details label="Inspect history or assessment" value={details} />}
     </section>
-    {rows.map(row => <article key={row.head} className="card"><p className="eyebrow">{row.item.category} · {row.status} · {row.fresh ? 'Evidence unchanged' : 'Recheck required'}</p>
-      <h2>{row.item.text}</h2><p>{row.item.anchor} · version {row.generation} · {row.item.share ? 'Project previews' : 'Private'}</p>
-      <p className="note">{row.reason} · {new Date(row.effective_at).toLocaleString()}</p>
+    {rows.map(row => <article key={row.head} className="card"><p className="eyebrow">{row.item.category}, {row.status}, {row.fresh ? 'Evidence unchanged' : 'Recheck required'}</p>
+      <h2>{row.item.text}</h2><p>{row.item.anchor}, version {row.generation}, {row.item.share ? 'Project previews' : 'Private'}</p>
+      <p className="note">{row.reason}, {new Date(row.effective_at).toLocaleString()}</p>
       <button disabled={busy} className="disclosure" onClick={() => void perform(async () => setDetails(await operatorRequest(session,'knowledge/claims/'+row.item.claim)))}>Evidence</button>
       <button disabled={busy} className="disclosure" onClick={() => void perform(async () => setDetails(await operatorRequest(session,'knowledge/memory/'+row.entry)))}>Version history</button>
       {!['superseded','retired','rejected'].includes(row.status) && <form onSubmit={e => {
@@ -255,7 +255,7 @@ function Explain({session}: Props) {
         setRuns(page); setOffset(offset+20)
       })}>{offset ? 'Older runs' : 'Browse history'}</button>
       {runs.length>0 && <label>Retained work<select disabled={busy} value="" onChange={e => open(runs[Number(e.target.value)])}>
-        <option value="" disabled>Choose a run</option>{runs.map((r,i) => <option key={r.kind+r.id} value={i}>{r.kind} · {new Date(r.at).toLocaleString()} · {r.id.slice(0,8)}</option>)}
+        <option value="" disabled>Choose a run</option>{runs.map((r,i) => <option key={r.kind+r.id} value={i}>{r.kind}, {new Date(r.at).toLocaleString()}, {r.id.slice(0,8)}</option>)}
       </select></label>}
       {notice}
     </section>
@@ -272,30 +272,30 @@ function Explain({session}: Props) {
       </select></label>
       <div className="learning-grid">
         <nav aria-label="Engineering steps">
-          {trace.timeline.map((s,i) => <button className="disclosure" key={i} disabled={busy} aria-current={i===focus?'step':undefined} onClick={() => move(i)}>{i+1} · {s.title}</button>)}
+          {trace.timeline.map((s,i) => <button className="disclosure" key={i} disabled={busy} aria-current={i===focus?'step':undefined} onClick={() => move(i)}>{i+1}, {s.title}</button>)}
         </nav>
         <article className="card">
-          <p className="eyebrow">{step.ref.kind} · {focus+1} / {trace.timeline.length}</p>
+          <p className="eyebrow">{step.ref.kind}, {focus+1} / {trace.timeline.length}</p>
           <h2>{step.title}</h2><p>{step.summary}</p>
           {step.at && <time>{new Date(step.at).toLocaleString()}</time>}
           {step.recorded_rationale ? <blockquote><strong>Recorded rationale</strong><p>{step.recorded_rationale}</p></blockquote> : <p className="note">No rationale recorded for this step.</p>}
-          {step.refuter && <p>What could refute it · {step.refuter}</p>}
-          {mode!=='overview' && step.tasks?.map(t => <p key={t.id}><strong>{t.title}</strong> · {t.depends.length ? 'Requires '+t.depends.join(', ') : 'No recorded prerequisites'}</p>)}
-          {mode!=='overview' && step.changes?.map((c,i) => <p key={i}>Proposed change · {c}</p>)}
-          {step.tradeoffs?.map((t,i) => <p key={i}>Tradeoff · {t}</p>)}
-          {step.recorded_status && <p>Retained verification report · {step.recorded_status}</p>}
+          {step.refuter && <p>What could refute it, {step.refuter}</p>}
+          {mode!=='overview' && step.tasks?.map(t => <p key={t.id}><strong>{t.title}</strong>, {t.depends.length ? 'Requires '+t.depends.join(', ') : 'No recorded prerequisites'}</p>)}
+          {mode!=='overview' && step.changes?.map((c,i) => <p key={i}>Proposed change, {c}</p>)}
+          {step.tradeoffs?.map((t,i) => <p key={i}>Tradeoff, {t}</p>)}
+          {step.recorded_status && <p>Retained verification report, {step.recorded_status}</p>}
           {step.limits?.map((l,i) => <p key={i} className="notice notice-warn">{l.replaceAll('_',' ')}</p>)}
-          {step.assertions?.map((a,i) => <p key={i}><strong>{a.classification}</strong> · {a.text}</p>)}
-          {step.obligations?.map(o => <p key={o.obligation}><strong>{step.authenticated ? 'Reauthenticated' : 'Recorded only'}</strong> · {o.obligation} · {o.outcome} · {o.reason.replaceAll('_',' ')}</p>)}
+          {step.assertions?.map((a,i) => <p key={i}><strong>{a.classification}</strong>, {a.text}</p>)}
+          {step.obligations?.map(o => <p key={o.obligation}><strong>{step.authenticated ? 'Reauthenticated' : 'Recorded only'}</strong>, {o.obligation}, {o.outcome}, {o.reason.replaceAll('_',' ')}</p>)}
           <Details label="Native record and evidence" value={step} />
           <button className="disclosure" disabled={busy} onClick={() => void perform(async () => {
             const view=await operatorRequest<{evidence:Witness[]}>(session,'knowledge/claims', { body: {evidence:[step.ref]} })
             setObserved(view.evidence[0])
           })}>Inspect observed facts</button>
-          {observed && <><p>{observed.excerpt}</p>{observed.facts.map((a,i) => <p key={i}><code>{a.subject}</code> {a.predicate} · {a.value}</p>)}
+          {observed && <><p>{observed.excerpt}</p>{observed.facts.map((a,i) => <p key={i}><code>{a.subject}</code> {a.predicate}, {a.value}</p>)}
             <Details label="Scope and provenance" value={observed}/></>}
           {trace.explanations?.filter(e => e.focus===focus).map((e,i) => <details key={i}>
-            <summary>Retained model interpretation · {e.depth}</summary>
+            <summary>Retained model interpretation, {e.depth}</summary>
             <p>{e.interpretation.explanation}</p><p>{e.interpretation.caveat}</p>
             {e.evidence.map(c => c.step!=null && <button key={c.index} disabled={busy} onClick={() => move(c.step!)}>View step {c.step+1}</button>)}
           </details>)}
@@ -307,7 +307,7 @@ function Explain({session}: Props) {
       {diff && <section className="card">
         <label>Changed file<select disabled={busy} value={diff.path} onChange={e => compare(e.target.value)}>{diff.paths.map(p => <option key={p}>{p}</option>)}</select></label>
         {mode!=='overview' && diff.walkthrough.map((h,i) => <article key={i}>
-          <h3>{h.operation} · {h.before?.join('–') ?? 'new'} → {h.after?.join('–') ?? 'removed'}</h3>
+          <h3>{h.operation}, {h.before?.join('–') ?? 'new'} → {h.after?.join('–') ?? 'removed'}</h3>
           {mode==='algorithm' && <><p className="eyebrow">Study questions based on the changed lines</p>
             {h.questions.map(q => <p key={q}>{q}</p>)}<p className="note">These prompts describe possible behavior. Execution requires separate evidence.</p></>}
         </article>)}
@@ -316,7 +316,7 @@ function Explain({session}: Props) {
         <details><summary>Unified diff</summary><pre>{diff.diff}</pre></details>
       </section>}
       <Teacher key={trace.manifest+focus+(includeCode ? diff?.path : "")} target={{manifest:trace.manifest,focus,path:includeCode ? diff?.path : undefined}} session={session} title="Ask about this step" />
-      {trace.links.map(r => <button className="disclosure" key={r.kind+r.id} disabled={busy} onClick={() => open(r)}>Related {r.kind} · {r.id.slice(0,8)}</button>)}
+      {trace.links.map(r => <button className="disclosure" key={r.kind+r.id} disabled={busy} onClick={() => open(r)}>Related {r.kind}, {r.id.slice(0,8)}</button>)}
     </>}
   </>
 }

@@ -19,7 +19,7 @@ export function SnapshotRequired({ page, children }: { page: PageId; children: R
   return <Page title={title}>
     <EmptyState title="This project has no snapshot yet." action={<div className="row">
       <Button variant="primary" busy={running.has('snapshot')} onClick={() => run.mutate({ stage: 'snapshot', snapshot: '' })}>Take a snapshot</Button>
-      <Link to={pageHref(projectId, 'home')}>See what comes next</Link></div>}>
+      <Link to={pageHref(projectId, 'setup')}>See what comes next</Link></div>}>
       <p>This page describes one recorded state of the repository.</p>
     </EmptyState>
     {failed ? <ErrorNotice title="The snapshot was not taken." error={failed.error} /> : null}

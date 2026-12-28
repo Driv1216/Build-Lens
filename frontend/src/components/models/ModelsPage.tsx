@@ -28,7 +28,7 @@ export default function ModelsPage() {
   const { projectId } = useProject()
   const models = useQuery({ queryKey: key(projectId, 'catalog'), queryFn: ({ signal }) => catalog(signal) })
   const policies = useQuery({ queryKey: key(projectId, 'policy'), queryFn: ({ signal }) => policy(projectId, signal) })
-  return <Page title="Models" description="Inspect the installed catalog, check how this project would route a request and see what providers reported.">
+  return <Page title="Models" description="Which models are registered, which one a request would go to, and what each provider reported.">
     <AsyncView query={models} loading="Reading the catalog…">{data => <>
       <div className="notice">
         <p className="notice-title">{data.routing_enabled ? 'Routing is on.' : 'Routing is off.'}</p>
@@ -36,21 +36,21 @@ export default function ModelsPage() {
       </div>
       <Panel title="Model catalog">
         <DataTable caption={'Revision ' + data.revision} rows={data.models} rowKey={item => item.key} empty="No models registered. Import a catalog in the terminal." columns={[
-          { id: 'model', header: 'Model', cell: item => <><code>{item.key}</code><p>{item.provider} · {item.model} · {item.enabled ? 'Enabled' : 'Disabled'}</p></> },
+          { id: 'model', header: 'Model', cell: item => <><code>{item.key}</code><p>{item.provider}, {item.model}, {item.enabled ? 'Enabled' : 'Disabled'}</p></> },
           { id: 'where', header: 'Location', cell: item => item.locality_label },
           { id: 'context', header: 'Context / output tokens', cell: item => item.context_tokens.toLocaleString() + ' / ' + item.max_output_tokens.toLocaleString() },
           { id: 'features', header: 'Capabilities', cell: item => item.capabilities.map(phrase).join(', ') || 'None listed' },
           { id: 'price', header: 'Price today', cell: item => item.priced_today ? <Raw label="Recorded prices" value={item} /> : 'Unknown' },
         ]} />
         <p className="muted">{data.note} Locality is operator-attested. A loopback server can forward requests.</p>
-        {data.ask ? <Rules title="Ask · installation rule" rules={[data.ask]} /> : null}
+        {data.ask ? <Rules title="Ask, installation rule" rules={[data.ask]} /> : null}
       </Panel>
     </>}</AsyncView>
     <Panel title="Project policy">
       <AsyncView query={policies} loading="Reading routing rules…">{data => <>
         <p>{data.note}</p>
         {data.active ? <PolicyRules policy={data.active} title="Project rules" /> : <p>No project policy recorded.</p>}
-        {data.shadow ? <PolicyRules policy={data.shadow} title="Shadow rules · comparison only" /> : null}
+        {data.shadow ? <PolicyRules policy={data.shadow} title="Shadow rules, comparison only" /> : null}
       </>}</AsyncView>
     </Panel>
     {models.data?.models.length ? <TryRoute project={projectId} tasks={models.data.routed_tasks} /> : null}
@@ -61,15 +61,15 @@ export default function ModelsPage() {
 function PolicyRules({ policy, title }: { policy: Policy; title: string }) {
   return <>
     {policy.catalog_changed ? <p className="notice notice-warn">Inactive. The catalog changed. Review this policy in the terminal.</p> : null}
-    <Rules title={title + ' · revision ' + policy.revision} rules={policy.rules} inactive={policy.inactive_tasks} />
+    <Rules title={title + ', revision ' + policy.revision} rules={policy.rules} inactive={policy.inactive_tasks} />
   </>
 }
 function Rules({ title, rules, inactive = [] }: { title: string; rules: Rule[]; inactive?: string[] }) {
   return <DataTable caption={title} rows={rules} rowKey={rule => rule.task} empty="No rules." columns={[
-    { id: 'task', header: 'Task', cell: rule => phrase(rule.task) + (inactive.includes(rule.task) ? ' · inactive' : '') },
+    { id: 'task', header: 'Task', cell: rule => phrase(rule.task) + (inactive.includes(rule.task) ? ', inactive' : '') },
     { id: 'allowed', header: 'Allowed', cell: rule => rule.allowed.join(', ') || 'None' },
-    { id: 'choice', header: 'Selection', cell: rule => rule.pinned ? rule.pinned + (rule.allow_unqualified ? ' · allows unqualified' : ' · requires qualification') : 'Cheapest qualified' },
-    { id: 'limit', header: 'Per request', cell: rule => (rule.max_usd == null ? 'No cost limit' : money(rule.max_usd)) + (rule.require_local ? ' · local only' : '') },
+    { id: 'choice', header: 'Selection', cell: rule => rule.pinned ? rule.pinned + (rule.allow_unqualified ? ', allows unqualified' : ', requires qualification') : 'Cheapest qualified' },
+    { id: 'limit', header: 'Per request', cell: rule => (rule.max_usd == null ? 'No cost limit' : money(rule.max_usd)) + (rule.require_local ? ', local only' : '') },
   ]} />
 }
 
@@ -98,13 +98,13 @@ function TryRoute({ project, tasks }: { project: string; tasks: string[] }) {
     </form>
     {preview.error ? <ErrorNotice error={preview.error} /> : null}
     {result ? <div className="stack" aria-live="polite">
-      <p><strong>{result.selected ?? 'No selection'}</strong> · {reason(result.reason)}</p>
+      <p><strong>{result.selected ?? 'No selection'}</strong>, {reason(result.reason)}</p>
       <p>{result.note}</p>
       <DataTable caption="All candidates" rows={result.candidates} rowKey={item => item.key} empty="No candidates considered." columns={[
         { id: 'key', header: 'Model', cell: item => <code>{item.key}</code> },
         { id: 'choice', header: 'Decision', cell: item => <StatusWord tone={item.eligible ? 'none' : 'warn'}>{item.key === result.selected ? 'Selected' : item.eligible ? 'Eligible' : 'Rejected'}</StatusWord> },
-        { id: 'reasons', header: 'Reasons', cell: item => item.reasons.map(reason).join(' · ') || 'No exclusions' },
-        { id: 'evidence', header: 'Evidence', cell: item => phrase(item.qualification) + ' · ' + phrase(item.locality) },
+        { id: 'reasons', header: 'Reasons', cell: item => item.reasons.map(reason).join(', ') || 'No exclusions' },
+        { id: 'evidence', header: 'Evidence', cell: item => phrase(item.qualification) + ', ' + phrase(item.locality) },
         { id: 'cost', header: 'Ceiling', cell: item => money(item.ceiling_usd) },
       ]} />
     </div> : null}
@@ -118,10 +118,10 @@ function Recorded({ project }: { project: string }) {
     <p className="muted">A decision alone does not show that a request was sent. Ask spending is excluded.</p>
     <AsyncView query={query} loading="Reading recorded decisions…">{page => <>
       <DataTable caption="Routing decisions, newest first" rows={page.items} rowKey={item => item.id} empty="No decisions on this page." columns={[
-        { id: 'task', header: 'Task', cell: item => <>{phrase(item.task)}{item.shadow_of ? ' · shadow' : ''}<p>{when(item.created_at)}</p></> },
+        { id: 'task', header: 'Task', cell: item => <>{phrase(item.task)}{item.shadow_of ? ', shadow' : ''}<p>{when(item.created_at)}</p></> },
         { id: 'route', header: 'Route', cell: item => <>{item.selected ?? 'No selection'}<p>{reason(item.reason)}</p>{item.qualification}</> },
         { id: 'cost', header: 'Ceiling', cell: item => money(item.ceiling_usd) },
-        { id: 'usage', header: 'Reported use', cell: item => item.usage.length ? <>{item.usage.map((usage, i) => <p key={i}>{phrase(usage.outcome)} · Input {usage.input_tokens ?? 'not measured'} · Output {usage.output_tokens ?? 'not measured'} · Cost {money(usage.actual_usd)}</p>)}<Raw label="Usage details" value={item.usage} /></> : 'No usage recorded' },
+        { id: 'usage', header: 'Reported use', cell: item => item.usage.length ? <>{item.usage.map((usage, i) => <p key={i}>{phrase(usage.outcome)}, Input {usage.input_tokens ?? 'not measured'}, Output {usage.output_tokens ?? 'not measured'}, Cost {money(usage.actual_usd)}</p>)}<Raw label="Usage details" value={item.usage} /></> : 'No usage recorded' },
       ]} />
       <div className="row">
         {offset ? <Button onClick={() => setOffset(offset - page.limit)}>Previous decisions</Button> : null}

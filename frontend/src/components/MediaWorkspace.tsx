@@ -40,8 +40,8 @@ const api = <T,>(s: Session, path: string, body?: object, signal?: AbortSignal) 
 const base = (s: Session) => '/api/v1/projects/' + encodeURIComponent(s.project) + '/media'
 
 export default function MediaWorkspace({visual}: {visual: boolean}) {
-  return <Page title={visual ? 'Visual' : 'Artifacts'} className="obs media"
-    description={visual ? 'Compare protected observations of the interface and inspect the source behind them.' : 'Private documents and images for this project: their structure, and the evidence found in them.'}>
+  return <Page title={visual ? 'Screens' : 'Documents'} className="obs media"
+    description={visual ? 'Compare pictures of a screen, and see the source behind it.' : 'Documents and images you added to this project, and the evidence found in them. They stay private.'}>
     <SessionGate>{session => <Library session={session} visual={visual} key={String(visual)} />}</SessionGate>
   </Page>
 }
@@ -66,18 +66,18 @@ function Library({session, visual}: {session: Session; visual: boolean}) {
     {!visual && rows?.some(r=>r.state==='staged') && <details><summary>Incomplete imports</summary>
       {rows.filter(r=>r.state==='staged').map(r=><button key={r.id} disabled={update.isPending} onClick={()=>{
         update.mutate('/artifacts/' + r.id + '/process')
-      }}>Retry processing · {r.id.slice(0,8)}</button>)}
+      }}>Retry processing: {r.id.slice(0,8)}</button>)}
       <button className="disclosure" disabled={update.isPending} onClick={() => setConfirm({ kind: 'reconcile' })}>Reconcile interrupted imports</button></details>}
     <div className="obs-grid"><aside className="card">
       <div className="section-heading"><h2>{visual ? 'Observations' : 'Revisions'}</h2><button className="disclosure" onClick={reload}>Refresh</button></div>
       {list.isPending && <p role="status">Loading…</p>}
       {rows?.length === 0 && <p className="note">{visual ? 'A completed protected capture will appear here.' : 'Admit an image or PDF to begin.'}</p>}
       {rows?.map(r => <button key={r.id} disabled={!visual && r.state !== 'available'} onClick={() => select(r.id)} aria-pressed={r.id === row?.id}>
-        {r.profile ? r.profile.width + ' × ' + r.profile.height + ' · ' + r.profile.state : r.purpose + ' · ' + r.state}
-        <small>{new Date(r.created).toLocaleString()} · {r.id.slice(0,8)}</small></button>)}
+        {r.profile ? r.profile.width + ' × ' + r.profile.height + ', ' + r.profile.state : r.purpose + ', ' + r.state}
+        <small>{new Date(r.created).toLocaleString()}, {r.id.slice(0,8)}</small></button>)}
       <h3>Approved references</h3>
       {references.error ? <ErrorNotice error={references.error} onRetry={() => void references.refetch()} /> : references.isPending ? <Loading>Reading references…</Loading> : !refs.length ? <p>No references recorded.</p> : null}
-      {refs.map(ref => <div className="media-ref" key={ref.id}><code>{ref.id}</code><small>Revision {ref.revision.slice(0,8)} · Page {ref.page}</small>
+      {refs.map(ref => <div className="media-ref" key={ref.id}><code>{ref.id}</code><small>Revision {ref.revision.slice(0,8)}, Page {ref.page}</small>
         {ref.revoked ? 'Revoked' : <button className="disclosure" disabled={update.isPending} onClick={() => setConfirm({ kind: 'revoke', id: ref.id })}>Revoke</button>}</div>)}
     </aside>
     {row && (visual ? <Observation key={row.id} session={session} row={row} rows={rows ?? []} /> :
@@ -118,7 +118,7 @@ function Upload({session, done}: {session:Session; done:(id:string)=>void}) {
       form.reset(); done(result.revision)
     } catch (err) { setError(message(err)) } finally { setBusy(false) }
   }}>
-    <label>PNG, JPEG or PDF · up to 8 MiB<input name="file" type="file" required accept="image/png,image/jpeg,application/pdf"/></label>
+    <label>PNG, JPEG or PDF, up to 8 MiB<input name="file" type="file" required accept="image/png,image/jpeg,application/pdf"/></label>
     <label>Purpose<select name="purpose">{['observation','specification','design','diagram'].map(t => <option key={t}>{t}</option>)}</select></label>
     <label>Parent revision for a derivative<input name="parent" /></label>
     <label>Disclosure<select name="classification"><option value="local_only">Local only</option><option value="approval_required">Require approval for each external request</option></select></label>
@@ -152,7 +152,7 @@ function Artifact({session,row,reload}:{session:Session;row:Row;reload:()=>void}
         {active && <svg aria-hidden="true" viewBox={'0 0 '+detail.page.width+' '+detail.page.height}><rect x={active.box[0]} y={active.box[1]} width={active.box[2]-active.box[0]} height={active.box[3]-active.box[1]} /></svg>}</div>
       <p className="note">{detail.trace.map(e => e.stage).join(' → ')}</p>
       <h3>Reading order</h3><div className="media-regions">{detail.regions.map(r => <button key={r.order} aria-pressed={r===active} onClick={() => focus(r)}>
-        {r.page}.{r.order} · {r.kind} {r.text}<small>{r.links.map(l => l.join(' → ')).join(' · ')}</small></button>)}</div>
+        {r.page}.{r.order}, {r.kind} {r.text}<small>{r.links.map(l => l.join(' → ')).join(', ')}</small></button>)}</div>
       {['design','specification'].includes(row.purpose) && <div className="obs-line">
         <Button busy={reviewing} onClick={() => reference.mutate(undefined)}>Review as reference</Button>
         <ApprovalSheet request={preview?.confirmation ? {
@@ -225,13 +225,13 @@ function Ask({session, row, page}: {session: Session; row: Row; page: number}) {
     {request.isPending && <Loading>Reading evidence…</Loading>}
     {request.error && <WriteError error={request.error} title={request.error instanceof ApiError ? failures[request.error.code] : undefined} />}
     {result && <>
-      <p>Missing evidence roles · {result.evidence.missing.join(', ') || 'None'}</p>
-      {result.evidence.items.map((item, i) => <p key={i}>Page {item.page} · {item.text}</p>)}
-      {result.interpretation && <p className="interpretation">Model interpretation · {result.interpretation}</p>}
+      <p>Missing evidence roles: {result.evidence.missing.join(', ') || 'None'}</p>
+      {result.evidence.items.map((item, i) => <p key={i}>Page {item.page}, {item.text}</p>)}
+      {result.interpretation && <p className="interpretation">Model interpretation: {result.interpretation}</p>}
     </>}
     {preview && <>
       <Raw label="Exact request" value={preview.plan} />
-      <p>Disclosure · {preview.disclosure.classification.replaceAll('_', ' ')}</p>
+      <p>Disclosure: {preview.disclosure.classification.replaceAll('_', ' ')}</p>
       {allowed ? <Button onClick={() => setReviewing(true)}>Review request</Button> : <p>This preview lacks eligible evidence or a permitted destination, or exceeds the size limit.</p>}
       <ApprovalSheet request={reviewing ? {
         title: 'Send this vision request', digest: preview.review,
@@ -259,11 +259,11 @@ function Observation({session,row,rows}:{session:Session;row:Row;rows:Row[]}) {
   const query = useQuery({ queryKey: keys.paired(session.project, 'media', path),
     queryFn: ({ signal }) => api<Measurement>(session, path, undefined, signal) })
   const data = query.data
-  return <section className="card"><h2>{row.profile?.policy} · {row.profile?.state}</h2>
+  return <section className="card"><h2>{row.profile?.policy}, {row.profile?.state}</h2>
     {query.error ? <ErrorNotice error={query.error} onRetry={() => void query.refetch()} /> : query.isPending ? <Loading>Reading the observation…</Loading> : null}
     <code>{row.scope?.checkpoint}</code>
     <label>Compare another state or viewport<select disabled={busy} value={other} onChange={e=>{compare(e.target.value);setDelta(undefined)}}>
-      <option value="">Single capture</option>{rows.filter(r=>r.id!==row.id).map(r=><option key={r.id} value={r.id}>{r.profile?.width} × {r.profile?.height} · {r.profile?.state} · {r.id.slice(0,8)}</option>)}</select></label>
+      <option value="">Single capture</option>{rows.filter(r=>r.id!==row.id).map(r=><option key={r.id} value={r.id}>{r.profile?.width} × {r.profile?.height}, {r.profile?.state}, {r.id.slice(0,8)}</option>)}</select></label>
     <div className="media-pair"><img alt="Selected observation" src={base(session)+path+'/image'}/>
       {other && <img alt="Comparison observation" src={base(session)+'/observations/'+other+'/image'}/>}</div>
     {other && <button disabled={busy} onClick={async()=>{
@@ -272,10 +272,10 @@ function Observation({session,row,rows}:{session:Session;row:Row;rows:Row[]}) {
     }}>Compare target and geometry</button>}
     {delta!==undefined&&<pre>{pretty(delta)}</pre>}
     {data && <><h3>{data.coherent?'Stable capture':'Diagnostic or unstable capture'}</h3>
-      <p>Changed pixels · {data.pixel.changed??'No comparable reference'}</p>
-      <p>Approved predicate · {data.specification.matched===null?'Unresolved':data.specification.matched?'Satisfied':'Violated'}</p>
+      <p>Changed pixels: {data.pixel.changed??'No comparable reference'}</p>
+      <p>Approved predicate: {data.specification.matched===null?'Unresolved':data.specification.matched?'Satisfied':'Violated'}</p>
       <div className="media-props">{Object.entries(data.browser).map(([name,value])=><div key={name}>{name}<strong>{value===null?'Unverified':String(value)}</strong></div>)}</div>
-      <p className="note">Interpretation · {data.semantic}. Functional guards and owner acceptance remain separate.</p></>}
+      <p className="note">Interpretation: {data.semantic}. Functional guards and owner acceptance remain separate.</p></>}
     <label>Candidate CSS or component paths, one per line<textarea rows={3} value={paths} onChange={e=>setPaths(e.target.value)}/></label>
     <button disabled={!paths.trim()} onClick={async()=>{try { setReport(await api(session,path+'/debug',{paths:paths.trim().split('\n')})) } catch(e){setError(message(e))}}}>Inspect hypotheses</button>
     {report!==undefined && <pre>{pretty(report)}</pre>}{error && <p role="alert">{error}</p>}</section>

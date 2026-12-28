@@ -18,7 +18,7 @@ export default function SnapshotRecord() {
   const { projectId, snapshotId } = useProject()
   const query = useQuery({ queryKey: keys.snapshot(projectId, snapshotId), queryFn: ({ signal }) => getSnapshot(projectId, snapshotId, signal), ...pinned })
   const scope = { projectId, snapshotId }
-  return <Page title="Snapshot record" description="What was read from the repository, and what was left out.">
+  return <Page title="Snapshots" description="What was read from the repository, and what was left out.">
     <AsyncView query={query} loading="Loading the snapshot…">{snapshot =>
       <Tabs label="Snapshot record" tabs={[
         { id: 'observation', label: 'Observation', content: () => <Observation snapshot={snapshot} /> },
@@ -43,7 +43,7 @@ function Observation({ snapshot }: { snapshot: Snapshot }) {
       <dt>Folder</dt><dd><code>{shownPath(snapshot.canonical_root)}</code></dd>
       <dt>Read</dt><dd>{time.format(new Date(snapshot.scan_started_at))} to {time.format(new Date(snapshot.scan_completed_at))}</dd>
       <dt>Git</dt><dd>{git.state === 'available'
-        ? <>{git.branch ?? 'detached'} · <code>{git.head_commit?.slice(0, 12) ?? 'no commit'}</code> · {git.dirty === null ? 'uncommitted changes not known' : git.dirty ? 'uncommitted changes' : 'no uncommitted changes'}</>
+        ? <>{git.branch ?? 'detached'}, <code>{git.head_commit?.slice(0, 12) ?? 'no commit'}</code>, {git.dirty === null ? 'uncommitted changes not known' : git.dirty ? 'uncommitted changes' : 'no uncommitted changes'}</>
         : git.state === 'not_repository' ? 'Not a Git repository' : 'Git data could not be read'}</dd>
       <dt>Files</dt><dd>{snapshot.summary.included_regular_files.toLocaleString()} included, {snapshot.summary.excluded_regular_files.toLocaleString()} excluded, {snapshot.summary.included_bytes.toLocaleString()} bytes</dd>
       <dt>Languages</dt><dd>{countList(snapshot.summary.language_counts)}</dd>

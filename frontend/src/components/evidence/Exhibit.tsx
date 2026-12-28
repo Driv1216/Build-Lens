@@ -56,7 +56,7 @@ export function Exhibit({ id, title, tier, basis, statement, source, reasons = [
     <section className="exhibit-part"><h3>What limits it</h3>
       {gaps.length ? <CodeList codes={gaps} /> : <p className="muted">No limiting gap is recorded.</p>}</section>
     <dl className="record exhibit-record">
-      <dt>Snapshot</dt><dd>{snapshot ? <>#{snapshot.sequence}{pinned ? '' : ' (latest)'} · {when(snapshot.scan_completed_at)}<br /><span className="muted">{snapshotRevision(snapshotSummary(snapshot))}</span></> : 'not recorded'}</dd>
+      <dt>Snapshot</dt><dd>{snapshot ? <>#{snapshot.sequence}{pinned ? '' : ' (latest)'}, {when(snapshot.scan_completed_at)}<br /><span className="muted">{snapshotRevision(snapshotSummary(snapshot))}</span></> : 'not recorded'}</dd>
       <dt>Freshness</dt><dd>{freshness ?? (reasons.length ? <><StatusWord tone="warn">Out of date</StatusWord><CodeList codes={reasons} /></> : <StatusWord tone="ok">Current for this snapshot</StatusWord>)}</dd>
     </dl>
     {children}

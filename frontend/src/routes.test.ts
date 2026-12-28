@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { GROUPS, LEGACY_PATHS, PAGES, legacyTarget, pageHref, pageOf } from './routes'
+import { LEGACY_PATHS, PAGES, TOOLS, legacyTarget, pageHref, pageOf, toolOf } from './routes'
 
 describe('addresses', () => {
   it('encodes every value', () => {
@@ -11,13 +11,16 @@ describe('addresses', () => {
   it('recognises project pages and nothing else', () => {
     expect(pageOf('/p/one')).toBe('home')
     expect(pageOf('/p/one/lab/runs')).toBe('lab')
+    expect(pageOf('/p/one/chat/3f')).toBe('chat')
     expect(pageOf('/p/one/nothing')).toBeNull()
     expect(pageOf('/')).toBeNull()
   })
 
-  it('lists every page once', () => {
+  it('lists every page once, and every tool in one group', () => {
     expect(new Set(PAGES.map(page => page.id)).size).toBe(PAGES.length)
-    expect(GROUPS.map(group => group.label)).toEqual(['Overview', 'Ask', 'Understand', 'Change', 'Assure', 'Records', 'Setup'])
+    expect(TOOLS.map(group => group.label)).toEqual(['Code', 'Checks', 'Knowledge', 'Project'])
+    expect(toolOf('search')?.label).toBe('Browse code')
+    expect(toolOf('plan')).toBeNull()
   })
 })
 

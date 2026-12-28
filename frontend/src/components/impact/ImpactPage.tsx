@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
-import { analyzeImpact, loadImpact, type ImpactInput, type ImpactReport, type ImpactSelection } from '../../api/impact'
+import { analyzeImpact, keepImpact, loadImpact, type ImpactInput, type ImpactReport, type ImpactSelection } from '../../api/impact'
 import { ApiError, isAbort } from '../../api/http'
 import { keys } from '../../api/keys'
 import { pinned } from '../../api/query'
@@ -48,7 +48,13 @@ export function ImpactPage() {
     },
     onSuccess: report => remember(report, false),
   })
-  const keep = useMutation({ mutationFn: (input: ImpactInput) => analyzeImpact(projectId, input, true), onSuccess: report => remember(report, true) })
+  const keep = useMutation({
+    mutationFn: async (input: ImpactInput) => {
+      const { report, kept } = await keepImpact(projectId, input)
+      if (!kept) throw new Error('The analysis used all its time, so there was none left to store it. Try again, or describe a smaller change.')
+      return report
+    },
+    onSuccess: report => remember(report, true) })
   const saved = useQuery({ queryKey: ['project', projectId, 'impact-report', reportId], enabled: Boolean(reportId), ...pinned, queryFn: ({ signal }) => loadImpact(projectId, reportId, signal) })
   const entityInput: ImpactInput = { mode: 'entity', before, entity }
   const exposure = useQuery({
@@ -68,7 +74,7 @@ export function ImpactPage() {
   const runner = { busy: analysis.isPending, onRun: run, onCancel: cancel }
   const input = analysis.variables?.input
 
-  return <Page className="case" title="Impact" description="What a change could affect. Every result holds only for the change you describe."
+  return <Page className="case" title="Check impact" description="What a change could affect. Every result holds only for the change you describe."
     actions={<Link to={link('claims')}>Check a claim</Link>}>
     <h2 className="visually-hidden">Describe the change</h2>
     <Tabs label="Start from" param="from" tabs={[

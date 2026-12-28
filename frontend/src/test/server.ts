@@ -23,6 +23,8 @@ export const defaultRoutes: StubRoutes = {
   'GET /projects/:project/snapshots/latest': data.snapshot,
   'GET /projects/:project/snapshots': { items: [data.snapshotSummary, data.earlierSummary], next_cursor: null },
   [`GET ${SNAPSHOT}`]: ({ params }: StubRequest) => params.snapshot === data.snapshot.id ? data.snapshot : params.snapshot === data.earlier.id ? data.earlier : refuse(404, 'SNAPSHOT_NOT_FOUND'),
+  'GET /projects/:project/chats': [data.chatSummary],
+  'GET /projects/:project/chats/:chat': ({ params }: StubRequest) => params.chat === data.CHAT ? data.chat : refuse(404, 'CHAT_NOT_FOUND'),
   'GET /projects/:project/pipeline': data.ledger,
   'GET /build-sessions/current': refuse(401, 'BUILD_OPERATOR_REQUIRED'),
   [`GET ${SNAPSHOT}/semantic/catalog`]: data.catalogStatus,

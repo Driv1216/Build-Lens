@@ -18,8 +18,8 @@ const OPENS: Partial<Record<StageId, { page: PageId; label: string; query?: Reco
   snapshot: { page: 'snapshot', label: 'Open record' },
   structure: { page: 'snapshot', label: 'Open record', query: { tab: 'structure' } },
   processing: { page: 'snapshot', label: 'Open record', query: { tab: 'content' } },
-  catalog: { page: 'explore', label: 'Open entities' },
-  architecture: { page: 'architecture', label: 'Open architecture' },
+  catalog: { page: 'explore', label: 'Browse code' },
+  architecture: { page: 'architecture', label: 'Open code map' },
   flow: { page: 'flows', label: 'Open flows' },
   embeddings: { page: 'search', label: 'Open search' },
 }
@@ -41,7 +41,7 @@ export default function ProjectHome() {
     return <Page title="Project not found"><EmptyState title="No project with this ID is registered here."
       action={<Link to="/">See all projects</Link>}><p>It may belong to another BuildLens database.</p></EmptyState></Page>
   }
-  return <Page title={project?.name ?? 'Project'} description={project ? <code>{project.root_path}</code> : null}
+  return <Page title="Setup" description={project ? <>What BuildLens has read of <code>{project.root_path}</code>, and what comes next.</> : null}
     actions={ledger && !scope.pinned && status === 'ready' ? <Button onClick={() => setPipeline(true)}>Check for changes</Button> : null}>
     {status === 'error' ? <ErrorNotice title="The snapshot could not be read." error={scope.error} onRetry={scope.retry} /> : null}
     {status === 'loading' ? <Loading>Loading the latest snapshot…</Loading> : null}
@@ -49,7 +49,7 @@ export default function ProjectHome() {
       <NextAction live={live} project={projectId} pinned={scope.pinned} onStage={start} onPipeline={jobs && !scope.pinned ? () => setPipeline(true) : null} />
       {failures.map(failure => <StageError key={failure.stage} failure={failure} onRetry={() => start(failure.stage)} />)}
       {live.errors.length ? <ErrorNotice title={`Not loaded: ${live.errors.map(item => STAGES[item.stage].label).join(', ')}.`} error={live.errors[0].error} onRetry={live.refetch} /> : null}
-      <Panel title="Readiness" actions={snapshot ? <span className="muted">Snapshot #{snapshot.sequence}, taken {time.format(new Date(snapshot.scan_completed_at))} · {snapshotRevision(snapshotSummary(snapshot))}</span> : null}>
+      <Panel title="What is ready" actions={snapshot ? <span className="muted">Snapshot #{snapshot.sequence}, taken {time.format(new Date(snapshot.scan_completed_at))}, {snapshotRevision(snapshotSummary(snapshot))}</span> : null}>
         <ol className="ledger">{live.stages.map(stage => <LedgerRow key={stage.id} stage={stage} project={projectId}
           snapshot={scope.pinned ? scope.snapshotId : undefined} recommended={!busy && stage.id === live.next} onRun={() => start(stage.id)} />)}</ol>
       </Panel>
@@ -69,8 +69,8 @@ function NextAction({ live, project, pinned, onStage, onPipeline }: {
   }
   if (!live.settled && !live.next) return <section className="next" aria-label="Next step"><Loading>Reading what is ready…</Loading></section>
   if (!live.next || live.next === 'embeddings') {
-    return <section className="next" aria-label="Next step"><p className="next-title">Everything needed is ready. Ask about this snapshot.</p>
-      <div className="row"><Link className="next-link" to={pageHref(project, 'ask')}>Ask a question</Link>
+    return <section className="next" aria-label="Next step"><p className="next-title">Everything needed is ready.</p>
+      <div className="row"><Link className="next-link" to={pageHref(project, 'home')}>Start a task</Link>
         {live.next ? <Button onClick={() => onStage('embeddings')}>Prepare embeddings (optional)</Button> : null}</div></section>
   }
   const stage = STAGES[live.next]
@@ -119,7 +119,7 @@ function detailText(stage: Stage): string {
     return names.length ? `Waiting for ${names.join(' and ')}` : stage.detail
   }
   if (stage.state === 'missing' && stage.detail === 'Not built') return ''
-  return stage.completedAt ? `${stage.detail} · ${time.format(new Date(stage.completedAt))}` : stage.detail
+  return stage.completedAt ? `${stage.detail}, ${time.format(new Date(stage.completedAt))}` : stage.detail
 }
 
 function StageError({ failure, onRetry }: { failure: StageFailure; onRetry: () => void }) {

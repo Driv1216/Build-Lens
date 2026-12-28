@@ -43,6 +43,7 @@ from buildlens.domain.impact_patch import (
 from buildlens.domain.source import ContentRejectedError, digest, screen_content
 
 INTERACTIVE_SECONDS = 3.0
+SAVE_SECONDS = 1.0
 PREPARATION_SECONDS = 300.0
 PREPARATION_ARTIFACTS = 64
 PREPARATION_BYTES = 32 * 1024 * 1024
@@ -272,8 +273,9 @@ class ImpactSource(Protocol):
 
 
 class Deadline:
-    def __init__(self, seconds: float, canceled: Event | None = None) -> None:
+    def __init__(self, seconds: float, canceled: Event | None = None, spare: float = 0) -> None:
         self.expires = time.monotonic() + seconds
+        self.spare = spare
         self.canceled = canceled or Event()
 
     def remaining(self) -> float:
@@ -286,6 +288,10 @@ class Deadline:
 
     def near(self, reserve: float = 0.2) -> bool:
         return self.canceled.is_set() or time.monotonic() + reserve >= self.expires
+
+    def use_spare(self) -> None:
+        """Add the time that was set aside for storing the result, once."""
+        self.expires, self.spare = self.expires + self.spare, 0
 
 
 def _safe_locator(locator: str) -> bool:
@@ -644,6 +650,9 @@ class ImpactService:
             base["status"] = _status(gaps)
             self._limit_size(base)
             base["result_digest"] = digest(base)
+            if request.save:
+                # A wide analysis uses all of its time. Without a spare it would never be stored.
+                deadline.use_spare()
             if request.save and not deadline.near(0.05):
                 db.save(base)
                 retained = True

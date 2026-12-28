@@ -11,6 +11,7 @@ import pytest
 from buildlens.application.ask import (
     AskBudgetExceededError,
     AskService,
+    AskTimeoutError,
     GenerationCitationInvalidError,
     GenerationOutputInvalidError,
 )
@@ -88,6 +89,39 @@ def question(
             AskRequest(UUID(int=500), UUID(int=400), "What is shown?", "lexical", "retrieval_order")
         )
     )
+
+
+class LoopWithItsOwnClock(asyncio.SelectorEventLoop):
+    """Like uvloop on a Mac that has slept: its clock is far ahead of ``time.monotonic()``."""
+
+    def time(self) -> float:
+        return super().time() + 3_800_000
+
+
+@pytest.mark.parametrize("seconds", [30, 0.01])
+def test_deadlines_do_not_depend_on_the_clock_of_the_event_loop(seconds: float) -> None:
+    class Slow(FakeProvider):
+        async def generate(
+            self, prompt: GroundedPrompt, policy: GenerationPolicy, deadline: float
+        ) -> GenerationResponse:
+            await asyncio.sleep(0.2)
+            return await super().generate(prompt, policy, deadline)
+
+    ask = AskService(
+        service([chunk(1, "Shown.", start=100)], FakeReranker()),
+        Slow(),
+        enabled=True,
+        policy=replace(GenerationPolicy(), generation_timeout_seconds=seconds),
+    )
+    request = AskRequest(
+        UUID(int=500), UUID(int=400), "What is shown?", "lexical", "retrieval_order"
+    )
+    with asyncio.Runner(loop_factory=LoopWithItsOwnClock) as runner:
+        if seconds > 1:
+            assert runner.run(ask.ask(request)).status == "answered"
+        else:
+            with pytest.raises(AskTimeoutError):
+                runner.run(ask.ask(request))
 
 
 def test_empty_context_never_contacts_provider() -> None:

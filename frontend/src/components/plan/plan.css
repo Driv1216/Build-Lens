@@ -15,5 +15,5 @@
   .plan-tasks { display: grid; gap: var(--s3); padding-left: 1.5rem; }
   .plan-tasks > li > * + * { margin-top: var(--s1); }
   .plan-tools { padding-left: 1.5rem; }
-  .plan-record { max-height: 24rem; overflow: auto; padding: var(--s2); background: var(--sunken); font: var(--type-code); white-space: pre; }
+  .plan-record { max-height: 24rem; overflow: auto; padding: var(--s3) var(--s4); border-radius: 9px; background: var(--sunken); font: var(--type-code); white-space: pre; }
 }

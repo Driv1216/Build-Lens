@@ -12,8 +12,8 @@ const SECTIONS = [
 /** Records are readable without a snapshot. Each section says so when it needs one. */
 export function LabLayout() {
   const link = useLabLink()
-  return <Page className="case" title="Retrieval lab" description="Compare how BuildLens, LangChain and LlamaIndex find evidence in the same code. Nothing here changes how Ask and Search work.">
-    <nav className="lab-nav" aria-label="Retrieval lab">{SECTIONS.map(([id, label]) => <NavLink key={id} end={!id} to={link(id)}>{label}</NavLink>)}</nav>
+  return <Page className="case" title="Retrieval lab" description="Compare how BuildLens, LangChain and LlamaIndex find evidence in the same code. Nothing here changes how questions are answered.">
+    <nav className="tablist" aria-label="Parts of the retrieval lab">{SECTIONS.map(([id, label]) => <NavLink key={id} end={!id} to={link(id)}>{label}</NavLink>)}</nav>
     <Outlet />
   </Page>
 }

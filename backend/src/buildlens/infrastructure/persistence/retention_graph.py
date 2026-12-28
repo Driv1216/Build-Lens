@@ -48,7 +48,7 @@ SOFT = set(
     """
     background_jobs background_job_dependencies background_job_events
     build_agent_returns build_candidate_facts build_events build_runs build_verification_events
-    build_verification_receipts build_verifications
+    build_verification_receipts build_verifications chat_turns chats
     claim_assessments claim_evidence_links claim_exceptions claim_relations engineering_claims
     engineering_plan_approvals engineering_plan_revisions engineering_plans
     evaluation_archives evaluation_experiments evaluation_media_groups evaluation_members
@@ -153,7 +153,7 @@ def classify(db: Connection) -> Graph:
     )
     edges = sorted(Edge(s, t, tuple(a), tuple(b), act) for s, t, a, b, act in rows)
     signature = digest([columns, [[e.source, e.target, e.fields, e.keys, e.action] for e in edges]])
-    if signature != "018a10d87f1c5f498074329b26c0e6d085f3ff60c3c50154d0d495cc5af44ede":
+    if signature != "4ca278ee4f8152b27ae048b04238f0dad621167da2f84a93168ca43b522ab965":
         raise RetentionError(f"UNCLASSIFIED_SCHEMA: {signature}")
     if db.scalar(
         text("""

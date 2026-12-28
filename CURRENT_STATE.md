@@ -1,5 +1,12 @@
 # BuildLens current state
 
+**Chat interface · IMPLEMENTED (2026-12-28).** The interface now starts from a message box, and conversations are
+stored (migration `0054`). See [the interface](docs/INTERFACE.md). Two faults were fixed on the way: wide impact
+reports are now saved, and Ask no longer times out at once on a Mac that has slept.
+
+Open: Gemini was called on 28 December, but it was overloaded and answered none of the project questions, so answer
+quality is still unmeasured. A full Build was not run from the new interface.
+
 **December 2026 architecture overhaul, with Stages 34, 38 and 39 · IMPLEMENTED (2026-12-24).**
 
 An audit of the whole system, its repairs, model routing, a multi-agent experiment harness and background

@@ -40,6 +40,8 @@ export type ImpactFinding = {
   priority?: { level: string; reasons: string[] }
 }
 export type ImpactReport = {
+  /** Whether this answer was also stored. A report read back does not say. */
+  retained?: boolean
   contract: string
   mode?: string
   authority?: { old: { snapshot_id: string } | null; new: { snapshot_id: string } | null }
@@ -89,6 +91,11 @@ export const prepareImpact = (project: string, selection: ImpactSelection, locat
 /** A fixed grammar reads the sentence. No model is asked. */
 export const interpretImpact = (project: string, selection: ImpactSelection, proposal: string, signal?: AbortSignal) =>
   http.post<Interpretation>(`${base(project)}/proposals/interpret`, { selection, text: proposal }, { signal })
+/** The server skips the save when no time is left for it. */
+export async function keepImpact(project: string, input: ImpactInput, signal?: AbortSignal): Promise<{ report: ImpactReport; kept: boolean }> {
+  const report = await analyzeImpact(project, input, true, signal)
+  return { report, kept: report.retained !== false }
+}
 /** The newest fifty saved reports of the project. */
 export const listImpacts = (project: string, signal?: AbortSignal) =>
   http.get<{ items: SavedImpact[] }>(`${base(project)}/analyses`, { signal })

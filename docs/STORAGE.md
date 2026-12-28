@@ -49,6 +49,7 @@ Additionally, if any `background_jobs` row is in state `blocked`, `ready`, or `r
 - Active or latest flow runs, failed or quarantined runs, integrity-failed runs, and runs with a missing or damaged flow reference index.
 - Any evidence or run cited by a retained record: approvals, engineering plans and revisions, Builds, verifications, verification receipts, investigations, reviews and audit events, evaluations, experiments, frozen evaluation members/labels, memory entries, skill packages/links, trace pins/anchors/exports, observability exports, native tool receipts, and every other table classified under `SOFT`.
 - `background_jobs` history, `background_job_dependencies`, and `background_job_events`.
+- Conversations (`chats` and `chat_turns`). A person deletes these in the interface.
 - Append-only retention ledger tables: `retention_plans` and `retention_tombstones` (triggers reject `UPDATE`, `DELETE`, and `TRUNCATE`; migration `0053_retention` downgrade also refuses if either table has rows).
 - **Files on disk.** `storage report` measures regular files below known project/run keys in `skill_artifact_root` and `build_workspace_root` (without opening files or following symlinks, skipping `.env` and `.buildlens-eval`), and lists unmeasured private areas explicitly. `storage apply` never touches files.
 - Anything unclassified by the schema guard.

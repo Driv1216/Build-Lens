@@ -22,7 +22,7 @@ coding or review quality from a real provider.
 | Evaluation | Paired noninferiority estimators that state the smallest difference they can detect; holdout reuse is flagged | [EVALUATION.md](EVALUATION.md) |
 | Reviews | Repaired detectors, coverage of unread files, advisory outcomes only | [MILESTONE_G_IMPLEMENTATION.md](MILESTONE_G_IMPLEMENTATION.md) |
 | Storage | Verified backup, retention plans and a reviewed delete | [STORAGE.md](STORAGE.md), migration `0053` |
-| Interface | React 19 and Vite 8, one design system, named evidence states, and approval sheets that show what is *not* proven | `frontend/src/ui` |
+| Interface | React 19 and Vite 8, one design system, named evidence states, and approval sheets that show what is *not* proven | `frontend/src/ui`. The layout was replaced on 27 December: [INTERFACE.md](INTERFACE.md) |
 
 ## Research behind the main choices
 

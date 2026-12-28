@@ -55,7 +55,7 @@ describe('readiness from the ledger', () => {
     expect(value.next).toBe('catalog')
     expect(state(value, 'architecture')).toMatchObject({ state: 'blocked', waitingFor: ['catalog'] })
     expect(state(value, 'embeddings')).toMatchObject({ state: 'optional', detail: 'Model not installed (optional)' })
-    expect(state(value, 'structure')).toMatchObject({ state: 'ready', detail: 'Partial · 2 failed' })
+    expect(state(value, 'structure')).toMatchObject({ state: 'ready', detail: 'Partial, 2 failed' })
     expect(state(value, 'catalog')?.reasons).toEqual(['Processing authority changed'])
   })
 

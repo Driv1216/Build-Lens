@@ -107,6 +107,15 @@ class ModelProvider(Protocol):
     async def close(self) -> None: ...
 
 
+def _until(deadline: float) -> asyncio.Timeout:
+    """Stop at a ``time.monotonic()`` deadline.
+
+    ``asyncio.timeout_at`` would compare it with the clock of the event loop. On macOS the clock of
+    uvloop also counts the time asleep, so every deadline would already be over.
+    """
+    return asyncio.timeout(deadline - time.monotonic())
+
+
 def _digest(value: object) -> str:
     encoded = json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
@@ -198,7 +207,7 @@ class AskService:
         _screen_outbound(prompt)
         call_deadline = min(deadline, time.monotonic() + self._policy.count_call_timeout_seconds)
         try:
-            async with asyncio.timeout_at(call_deadline):
+            async with _until(call_deadline):
                 value = await self._provider.count_prompt(prompt, call_deadline)
         except TimeoutError as error:
             raise TokenCountTimeoutError from error
@@ -226,7 +235,7 @@ class AskService:
         except ContentRejectedError as error:
             raise AskInputError from error
         try:
-            async with asyncio.timeout_at(min(deadline, started + 120)):
+            async with _until(min(deadline, started + 120)):
                 context = await asyncio.to_thread(
                     self._context.build,
                     request.project_id,
@@ -330,7 +339,7 @@ class AskService:
         _screen_outbound(full_prompt)
         generation_started = time.monotonic()
         try:
-            async with asyncio.timeout_at(
+            async with _until(
                 min(deadline, generation_started + self._policy.generation_timeout_seconds)
             ):
                 generated = await self._provider.generate(
@@ -438,7 +447,7 @@ class AskService:
 
         assert isinstance(context, ContextResult)
         try:
-            async with asyncio.timeout_at(
+            async with _until(
                 min(deadline, time.monotonic() + self._policy.verification_timeout_seconds)
             ):
                 await asyncio.to_thread(

@@ -33,7 +33,7 @@ export function ExplorePage() {
   const structure = structureCoverage(catalog.data?.active_run?.coverage)
   const select = (key: string) => change({ entity: key, evidence: null })
 
-  return <Page className="case" title="Entities" description="Files, declarations and recognised patterns in this snapshot. Model interpretations are kept apart."
+  return <Page className="case" title="Browse code" description="Files, declarations and recognised patterns in this snapshot. Model interpretations are kept apart."
     actions={selected ? <><Link to={link('impact', { entity: selected })}>Analyse impact</Link><Link to={link('claims')}>Check a claim</Link></> : null}>
     <StructureGaps value={structure} effect="Missing relations in these files are unknown, not absent." />
     <div className="split"><div className={`split-grid${selected ? ' split-open' : ''}`}>

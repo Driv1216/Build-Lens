@@ -1,10 +1,11 @@
 import { useContext, useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link } from 'react-router'
 import { useQueries } from '@tanstack/react-query'
 import { createBuild, previewBuild, type BuildBudget, type GrantRequest, type OperatorSession } from '../../api/build'
 import { ApiError } from '../../api/http'
 import { keys } from '../../api/keys'
 import type { Retained, Strategy } from '../../api/planning'
+import { useOpenRecord } from '../../chat/context'
 import { pageHref } from '../../routes'
 import { SessionContext, useDraft } from '../../session/context'
 import { ApprovalSheet, Button, ErrorNotice, Loading, Panel, SelectField, TextArea } from '../../ui'
@@ -84,10 +85,10 @@ function Prepare({ session, project, plan, retained, strategy, onRequestChanges 
   const [effects, setEffects] = useState<string[]>(['replace', 'create'])
   const [small, setSmall] = useState(false)
   const [problem, setProblem] = useState('')
-  const navigate = useNavigate()
+  const openRecord = useOpenRecord()
   const preview = useWrite((body: GrantRequest) => previewBuild(session, body), { changed: [] })
   const create = useWrite((value: NonNullable<typeof preview.data>) => createBuild(session, value.grant), {
-    changed: [keys.paired(project, 'builds')], onSuccess: state => { void navigate(pageHref(project, 'build', { run: state.grant.run })) },
+    changed: [keys.paired(project, 'builds')], onSuccess: state => { openRecord('build', state.grant.run, `Build “${strategy.title}”`) },
   })
   const close = () => preview.reset()
   const busy = create.error instanceof ApiError && create.error.code === 'BUILD_PROJECT_BUSY'

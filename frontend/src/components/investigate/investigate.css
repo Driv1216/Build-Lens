@@ -10,5 +10,5 @@
   .investigate-evidence > li { padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
   .investigate-handoff { margin-top: var(--s2); }
   .investigate-handoff > legend { font: var(--type-section); padding: 0; }
-  .investigate-record { max-height: 24rem; overflow: auto; padding: var(--s2); background: var(--sunken); font: var(--type-code); white-space: pre; }
+  .investigate-record { max-height: 24rem; overflow: auto; padding: var(--s3) var(--s4); border-radius: 9px; background: var(--sunken); font: var(--type-code); white-space: pre; }
 }

@@ -16,7 +16,7 @@ export function ContentRecord({ projectId, snapshotId }: { projectId: string; sn
   const status = useQuery({ queryKey: keys.stage(projectId, snapshotId, 'processing'), queryFn: ({ signal }) => http.get<ProcessingStatus>(base, { signal }) })
   const [history, setHistory] = useState<ProcessingRun | null>(null)
   return <AsyncView query={status} loading="Loading content…" empty={{ when: value => !value.active_run && !value.latest_attempt,
-    view: <EmptyState title="Content has not been processed for this snapshot."><p>Start it from Readiness.</p></EmptyState> }}>{value => {
+    view: <EmptyState title="Content has not been processed for this snapshot."><p>Start it in Setup.</p></EmptyState> }}>{value => {
     const run = history ?? value.active_run ?? value.latest_attempt!
     const current = !history && value.active_run !== null
     const readable = history ? !history.quarantined : value.active_freshness === 'fresh'

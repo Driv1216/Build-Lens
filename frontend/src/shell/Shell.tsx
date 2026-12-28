@@ -1,78 +1,62 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Link, NavLink, useLocation, useNavigationType } from 'react-router'
+import { useLocation, useNavigationType } from 'react-router'
 import { JobsTray } from '../jobs/JobsTray'
 import { useProject } from '../project/context'
 import { useLedger } from '../project/stages'
-import { GROUPS, pageHref } from '../routes'
 import { Button, Loading } from '../ui'
 import { onAnnounce } from '../ui/announce'
 import { CommandPalette } from './CommandPalette'
 import { ShellContext, type ShellValue } from './context'
 import { ErrorBoundary } from './ErrorBoundary'
 import { Icon } from './icons'
-import { ScopeBar } from './ScopeBar'
+import { SnapshotMenu } from './ScopeBar'
 import { ExpiryWarning, SessionChip } from './SessionChip'
-import { ThemeMenu } from './ThemeMenu'
+import { Sidebar } from './Sidebar'
+import { MAC } from './platform'
 
-const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+const narrow = () => window.matchMedia?.('(max-width: 820px)').matches ?? false
 
-/** The frame around every project page: scope, navigation, one sheet, and the evidence rail. */
+/** The frame around every project page: tasks and tools on the left, one page, and the evidence beside it. */
 export function Shell({ children }: { children: ReactNode }) {
   const [palette, setPalette] = useState(false)
-  const [nav, setNav] = useState(false)
-  const menu = useRef<HTMLButtonElement>(null)
+  // On a wide window the sidebar is a preference; on a narrow one it is a drawer that starts closed.
+  const [side, setSide] = useState(() => !narrow())
+  const toggle = useRef<HTMLButtonElement>(null)
   const { projectId, newer, choose } = useProject()
   const { pathname } = useLocation()
   const ledger = useLedger(projectId)
   const [shownPath, setShownPath] = useState(pathname)
-  if (shownPath !== pathname) { setShownPath(pathname); setNav(false) }
+  if (shownPath !== pathname) { setShownPath(pathname); if (narrow()) setSide(false) }
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() === 'k' && (MAC ? event.metaKey : event.ctrlKey) && !event.altKey && !event.shiftKey) {
-        event.preventDefault()
-        setPalette(value => !value)
-      }
+      if (!(MAC ? event.metaKey : event.ctrlKey) || event.altKey || event.shiftKey) return
+      const key = event.key.toLowerCase()
+      if (key === 'k') { event.preventDefault(); setPalette(value => !value) }
+      if (key === 'b') { event.preventDefault(); setSide(value => !value) }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  return <Frame className={nav ? 'nav-open' : ''} top={<>
-    <button ref={menu} type="button" className="icon-button nav-toggle" aria-expanded={nav} aria-controls="navigation" aria-label="Navigation" onClick={() => setNav(value => !value)}><Icon name={nav ? 'close' : 'menu'} /></button>
-    <Link to="/" className="brand">BuildLens</Link>
-    <ScopeBar />
-    <div className="tools">
-      <button type="button" className="search-button" aria-keyshortcuts={MAC ? 'Meta+K' : 'Control+K'} onClick={() => setPalette(true)}>
-        <Icon name="search" /><span className="search-text">Go to</span><kbd aria-hidden="true">{MAC ? '⌘K' : 'Ctrl K'}</kbd></button>
-      {ledger.data?.jobs_enabled ? <JobsTray key={projectId} project={projectId} /> : null}
-      <SessionChip />
-    </div>
-  </>} side={<nav id="navigation" className="nav" aria-label="Project pages" onKeyDown={event => {
-    if (event.key === 'Escape' && nav) { setNav(false); menu.current?.focus() }
-  }}><Navigation /></nav>} notices={<>
-    <ExpiryWarning />
-    {newer ? <div className="shell-notice" role="status"><p>Snapshot #{newer.sequence} is available. This page still shows the earlier one.</p>
-      <Button onClick={() => choose(null)}>Show snapshot #{newer.sequence}</Button></div> : null}
-  </>}>
+  return <Frame side={side ? <Sidebar onHide={() => { setSide(false); window.setTimeout(() => toggle.current?.focus()) }} onSearch={() => setPalette(true)} /> : null}
+    start={side ? null : <button ref={toggle} type="button" className="icon-button" aria-label="Show the sidebar" onClick={() => setSide(true)}><Icon name="sidebar" /></button>}
+    end={<><SnapshotMenu />{ledger.data?.jobs_enabled ? <JobsTray key={projectId} project={projectId} /> : null}<SessionChip /></>}
+    notices={<>
+      <ExpiryWarning />
+      {newer ? <div className="shell-notice" role="status"><p>Snapshot #{newer.sequence} is available. This page still shows the earlier one.</p>
+        <Button onClick={() => choose(null)}>Show snapshot #{newer.sequence}</Button></div> : null}
+    </>}>
     {children}
     <CommandPalette open={palette} onClose={() => setPalette(false)} />
   </Frame>
 }
 
-function Navigation() {
-  const { projectId, pinned, snapshotId } = useProject()
-  return <>{GROUPS.map(group => <section key={group.label} aria-labelledby={`nav-${group.label}`}>
-    <h2 id={`nav-${group.label}`}>{group.label}</h2>
-    <ul>{group.pages.map(page => <li key={page.id}><NavLink end={page.id === 'home'} to={pageHref(projectId, page.id, { snapshot: pinned ? snapshotId : undefined })}>{page.label}</NavLink></li>)}</ul>
-  </section>)}
-    <ThemeMenu /></>
-}
-
 /** Skip link, live region, focus after navigation, and one error boundary per address. */
-export function Frame({ top, side, notices, children, className = '' }: { top: ReactNode; side?: ReactNode; notices?: ReactNode; children: ReactNode; className?: string }) {
+export function Frame({ side, start, end, notices, children }: { side?: ReactNode; start?: ReactNode; end?: ReactNode; notices?: ReactNode; children: ReactNode }) {
   const { pathname } = useLocation()
   const type = useNavigationType()
+  const [head, setHead] = useState<HTMLElement | null>(null)
   const [rail, setRail] = useState<HTMLElement | null>(null)
   const [railOpen, setRailOpen] = useState(false)
   const [message, setMessage] = useState('')
@@ -84,16 +68,18 @@ export function Frame({ top, side, notices, children, className = '' }: { top: R
     focused.current = path
     return moved
   }, [])
-  const value = useMemo<ShellValue>(() => ({ rail, setRailOpen, takeFocusRequest }), [rail, takeFocusRequest])
+  const value = useMemo<ShellValue>(() => ({ head, rail, setRailOpen, takeFocusRequest }), [head, rail, takeFocusRequest])
   return <ShellContext value={value}>
     <a className="skip-link" href="#content" onClick={event => { event.preventDefault(); document.getElementById('content')?.focus() }}>Skip to content</a>
-    <div className={['shell-frame', side ? 'has-nav' : '', railOpen ? 'rail-open' : '', className].filter(Boolean).join(' ')}>
-      <header className="topbar">{top}</header>
+    <div className={['shell-frame', side ? 'has-side' : '', railOpen ? 'rail-open' : ''].filter(Boolean).join(' ')}>
       {side}
-      <main id="content" tabIndex={-1} className="sheet">
-        {notices}
-        <ErrorBoundary key={pathname}><Suspense fallback={<div className="page"><Loading>Opening the page…</Loading></div>}>{children}</Suspense></ErrorBoundary>
-      </main>
+      <div className="workspace">
+        <header className="topbar">{start}<div ref={setHead} className="topbar-title" /><div className="topbar-tools">{end}</div></header>
+        <main id="content" tabIndex={-1} className="sheet">
+          {notices}
+          <ErrorBoundary key={pathname}><Suspense fallback={<div className="page"><Loading>Opening the page…</Loading></div>}>{children}</Suspense></ErrorBoundary>
+        </main>
+      </div>
       <aside ref={setRail} className="rail" aria-label="Evidence" hidden={!railOpen} />
     </div>
     <p className="visually-hidden" role="status" aria-live="polite">{message}</p>

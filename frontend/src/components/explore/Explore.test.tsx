@@ -40,9 +40,9 @@ describe('entity list', () => {
     expect(screen.getByText('first')).toBeInTheDocument()
   })
 
-  it('leads to Readiness when the catalog is missing, instead of loading forever', async () => {
+  it('leads to Setup when the catalog is missing, instead of loading forever', async () => {
     renderApp(root, { [`GET ${S}/entities`]: refuse(409, 'SEMANTIC_CATALOG_REQUIRED', { message: 'Build a semantic catalog first.' }) })
-    expect(await screen.findByRole('link', { name: 'Build it from Readiness' })).toHaveAttribute('href', `/p/${PROJECT}`)
+    expect(await screen.findByRole('link', { name: 'Build it in Setup' })).toHaveAttribute('href', `/p/${PROJECT}/setup`)
     expect(screen.queryByText('Loading entities…')).toBeNull()
   })
 

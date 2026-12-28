@@ -1,3 +1,4 @@
+import { createContext, useContext } from 'react'
 import { useSearchParams } from 'react-router'
 
 export type Changes = Record<string, string | null>
@@ -15,14 +16,21 @@ export function useAddress(): [URLSearchParams, (changes: Changes, options?: { r
   }, options)]
 }
 
+/** Several records on one page may number their evidence alike. Each gets a scope, so only one opens. */
+const Scope = createContext('')
+export const ExhibitScope = Scope.Provider
+
 /** The one open exhibit. Its key is in the address under `evidence`. Older links may use `alias`. */
 export function useExhibit(alias?: string): { open: string | null; show: (key: string) => void; close: () => void } {
   const [params, change] = useAddress()
-  const open = params.get('evidence') ?? (alias ? params.get(alias) : null)
+  const scope = useContext(Scope)
+  const prefix = scope && `${scope}/`
+  const raw = params.get('evidence') ?? (alias && !scope ? params.get(alias) : null)
+  const open = raw?.startsWith(prefix) ? raw.slice(prefix.length) : null
   const clear: Changes = alias ? { evidence: null, [alias]: null } : { evidence: null }
   return {
     open,
-    show: key => change(key === open ? clear : { ...clear, evidence: key }),
+    show: key => change(key === open ? clear : { ...clear, evidence: prefix + key }),
     close: () => change(clear),
   }
 }

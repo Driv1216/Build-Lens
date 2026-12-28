@@ -1,3 +1,5 @@
+import { Route, Routes } from 'react-router'
+import { ProjectProvider } from '../../project/ProjectProvider'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
@@ -27,7 +29,7 @@ test('an approved plan previews the scope and creates only the reviewed grant', 
   })
   vi.stubGlobal('fetch', server.fetch)
   const change = vi.fn()
-  render(<Providers><PrepareBuild project={PROJECT} plan={PLAN} retained={retained} onRequestChanges={change} /></Providers>)
+  render(<Providers path={'/p/' + PROJECT + '/plan'}><Routes><Route path="/p/:project/*" element={<ProjectProvider projectId={PROJECT}><PrepareBuild project={PROJECT} plan={PLAN} retained={retained} onRequestChanges={change} /></ProjectProvider>} /></Routes></Providers>)
   await userEvent.click(await screen.findByText('Prepare a Build'))
   await userEvent.type(await screen.findByLabelText('Requested changes'), 'Narrow scope{Enter}')
   expect(server.called('POST', /builds$/)).toHaveLength(0)

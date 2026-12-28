@@ -59,8 +59,8 @@ export function Registration({send, id, replay, family, regression, resolution}:
   return <details>
     <summary>Register an experiment</summary>
     {resolution && <div className="notice" role="status">
-      <p className="notice-title">Design resolution · {resolution.clusters} independent {resolution.clusters === 1 ? 'cluster' : 'clusters'}</p>
-      <p>Smallest resolvable margin: {marginText(resolution.single_trial)} (single trial){replay.length ? '' : ` · ${marginText(resolution.repeated_trials)} (repeated trials)`}.</p>
+      <p className="notice-title">Design resolution: {resolution.clusters} independent {resolution.clusters === 1 ? 'cluster' : 'clusters'}</p>
+      <p>Smallest resolvable margin: {marginText(resolution.single_trial)} (single trial){replay.length ? '' : `, ${marginText(resolution.repeated_trials)} (repeated trials)`}.</p>
       {resolvable === null && <p className="muted">This dataset cannot rule out a noninferiority loss by ties alone.</p>}
     </div>}
     <form onSubmit={event => {
@@ -70,7 +70,7 @@ export function Registration({send, id, replay, family, regression, resolution}:
       send('register',{dataset:id,request,arms,relevance_threshold:f.get('threshold') ? Number(f.get('threshold')) : null,environment:f.get('environment'),cutoff:Number(f.get('cutoff')),
         repeats:replay.length ? 1 : Number(f.get('repeats')),margin:Number(f.get('margin')),seed:Number(f.get('seed'))})
     }}>
-      {replay.length ? <p>Retained evidence · {names.join(' vs ')} · one scoring pass per arm</p> : <>
+      {replay.length ? <p>Retained evidence: {names.join(' vs ')}, one scoring pass per arm</p> : <>
         <label><input type="checkbox" checked={paired} onChange={e=>setPaired(e.target.checked)} /> Paired comparison</label>
         {names.map((name,i) => <div key={name} className="obs-fields"><label>{name} retrieval
           <select name={'mode'+i} defaultValue={i ? 'hybrid':'lexical'}>
@@ -154,7 +154,7 @@ function MechanicsView({ report }: { report: MechanicsReport }) {
     <div className="row"><h2>Mechanics only</h2><StatusWord tone="none">Not a quality result</StatusWord></div>
     <p className="notice" role="status"><strong>{report.qualification}</strong></p>
     <div className="obs-fields">
-      {counts.map(([label, n]) => <div key={label}>{label} · {n ?? 'not reported'}</div>)}
+      {counts.map(([label, n]) => <div key={label}>{label}: {n ?? 'not reported'}</div>)}
     </div>
   </section>
 }
@@ -164,30 +164,30 @@ function PairedView({ report }: { report: PairedReport }) {
   const reasonLabel = report.reason ? (reasonText[report.reason] ?? report.reason.replaceAll('_', ' ')) : 'not reported'
   return <section className="obs-compare">
     <h2>{report.decision}</h2>
-    <p>Reason · {reasonLabel}</p>
-    <p>{report.expected} trial slots · {report.unresolved} unresolved · {report.paired_clusters ?? 'not reported'} paired clusters</p>
+    <p>Reason: {reasonLabel}</p>
+    <p>{report.expected} trial slots, {report.unresolved} unresolved, {report.paired_clusters ?? 'not reported'} paired clusters</p>
     <p className="muted">
       Estimator {report.estimator ? <code>{report.estimator}</code> : 'not reported'}
-      {' · '}Smallest resolvable margin · {marginReportText(report.smallest_resolvable_margin)}
+      {', '}Smallest resolvable margin: {marginReportText(report.smallest_resolvable_margin)}
     </p>
     {qualifiers == null ? (
-      <p className="muted">Decision qualifiers · not reported</p>
+      <p className="muted">Decision qualifiers: not reported</p>
     ) : qualifiers.length > 0 ? (
       <div className="notice notice-warn" role="status">
         <p className="notice-title">Decision qualifiers</p>
         <ul>{qualifiers.map(q => <li key={q}>{qualifierText[q] ?? q.replaceAll('_', ' ')}</li>)}</ul>
       </div>
     ) : (
-      <p className="muted">Decision qualifiers · none</p>
+      <p className="muted">Decision qualifiers: none</p>
     )}
     <div className="obs-fields">{Object.entries(report.arms).map(([name,arm]) => <article key={name}>
       <h3>{name}</h3>
-      {Object.entries(arm.counts).map(([label,n]) => <div key={label}>{label} · {n}</div>)}
-      <p>Any trial passed · {percentage(arm.any_pass)}<br/>Every trial passed · {percentage(arm.all_pass)}</p>
-      {arm.zero_failure_upper_95 != null && <p>95% upper failure bound · {percentage(arm.zero_failure_upper_95)}</p>}
+      {Object.entries(arm.counts).map(([label,n]) => <div key={label}>{label}: {n}</div>)}
+      <p>Any trial passed: {percentage(arm.any_pass)}<br/>Every trial passed: {percentage(arm.all_pass)}</p>
+      {arm.zero_failure_upper_95 != null && <p>95% upper failure bound: {percentage(arm.zero_failure_upper_95)}</p>}
     </article>)}</div>
-    {report.delta != null && <p>Mean difference · {(report.delta*100).toFixed(2)} percentage points
-      {report.ci95 && ' · 95% interval '+report.ci95.map(n => (n*100).toFixed(2)).join(' to ')}</p>}
+    {report.delta != null && <p>Mean difference: {(report.delta*100).toFixed(2)} percentage points
+      {report.ci95 && ', 95% interval '+report.ci95.map(n => (n*100).toFixed(2)).join(' to ')}</p>}
     <p className="note">{report.qualification}</p>
   </section>
 }

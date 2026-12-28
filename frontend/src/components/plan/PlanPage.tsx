@@ -43,7 +43,7 @@ function Start() {
         void client.invalidateQueries({ queryKey: keys.plans(projectId) })
         change({ plan: value.id })
         return value
-      }} /> : <EmptyState title="No snapshot yet." action={<Link to={link('home')}>Take a snapshot from Readiness</Link>}><p>A plan is made for one exact state of the code.</p></EmptyState>}
+      }} /> : <EmptyState title="No snapshot yet." action={<Link to={link('setup')}>Take a snapshot in Setup</Link>}><p>A plan is made for one exact state of the code.</p></EmptyState>}
     </Panel>
     <Panel title="Plans in this project">
       <AsyncView query={plans} loading="Loading plans…" errorTitle="The plans could not be read." empty={{ when: value => !value.length, view: <p className="muted">No plan has been made yet.</p> }}>{value => <>

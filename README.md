@@ -175,6 +175,7 @@ Run `npm ci` in `frontend` too. [Upgrading](docs/UPGRADING.md) covers older inst
 
 ## Learn more
 
+- [The interface](docs/INTERFACE.md): how a message is handled and what is saved
 - [Security](docs/SECURITY_MODEL.md): what is protected, and what is not
 - [Architecture](docs/ARCHITECTURE.md): how the parts fit together
 - [HTTP API](docs/API.md): use BuildLens from your own scripts

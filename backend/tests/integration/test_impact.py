@@ -415,3 +415,37 @@ def test_route_shape_and_column_change_have_directional_exposure(
         )
     with pytest.raises(ImpactError, match="IMPACT_ARCHITECTURE_WITNESS_INTEGRITY_FAILED"):
         service.show(stack.project_id, report["result_digest"], verify=True)
+
+
+def test_an_analysis_that_used_all_its_time_is_still_stored(
+    pg_engine: Engine, tmp_path: Path
+) -> None:
+    class Used(Deadline):
+        """Has no time left until the spare is used, whatever the machine does."""
+
+        def near(self, reserve: float = 0.2) -> bool:
+            return self.expires == self.first
+
+        def __init__(self, spare: float) -> None:
+            super().__init__(30, spare=spare)
+            self.first = self.expires
+
+    stack = FlowStack(pg_engine, tmp_path, FLOW_REPOSITORY)
+    run = stack.build()
+    service = ImpactService(
+        SqlAlchemyImpactStore(pg_engine), SupervisedSourceReader, syntax_contract()
+    )
+    target = next(e.target_key for e in stack.edges(run) if e.relation == "invokes")
+    request = AnalysisRequest(
+        mode="entity",
+        before=SnapshotSelection(snapshot_id=stack.snapshot_id),
+        entity=target,
+        save=True,
+    )
+    lost = service.analyze(stack.project_id, request, Used(0))
+    assert lost["status"] == "deadline" and not lost["retained"]
+    assert service.history(stack.project_id) == []
+
+    kept = service.analyze(stack.project_id, request, Used(1))
+    assert kept["status"] == "deadline" and kept["retained"]
+    assert service.show(stack.project_id, kept["result_digest"])["findings"] == kept["findings"]

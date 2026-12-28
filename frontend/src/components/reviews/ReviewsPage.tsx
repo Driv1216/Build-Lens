@@ -2,12 +2,14 @@ import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { OperatorSession } from '../../api/build'
 import { ApiError } from '../../api/http'
+import { listSnapshots } from '../../api/jobs'
 import { keys } from '../../api/keys'
 import type { Json } from '../../api/operator'
 import {
   PATH_STATUSES, reviews, type Coverage, type DeclarationMatch, type Finding, type MatcherMode,
   type Origin, type PathStatus, type Policy, type Publication, type Recommendation, type ReviewRun,
 } from '../../api/reviews'
+import { useProject } from '../../project/context'
 import { SessionGate } from '../../session/SessionGate'
 import { Page } from '../../shell/Page'
 import {
@@ -21,8 +23,8 @@ import '../operator/paired.css'
 
 /** Stage 37 semantic review workspace (/reviews). Reviews are advisory, never a blocking gate. */
 export default function ReviewsPage() {
-  return <Page title="Reviews" className="g-shell"
-    description="Advisory semantic review of one frozen comparison under a project policy. Reviews never block work by themselves; partial or truncated coverage never yields a clean result. Policy activation and exceptions require a terminal.">
+  return <Page title="Review" className="g-shell"
+    description="Check one change against the rules of this project. A review advises and never blocks work. When part of the change was not covered, the result says so and is never called clean. Rules and exceptions are approved in a terminal.">
     <SessionGate>{session => <Workspace session={session} />}</SessionGate>
   </Page>
 }
@@ -39,9 +41,9 @@ function Workspace({ session }: { session: OperatorSession }) {
     <Panel title="Reviews" actions={<Button variant="quiet" busy={list.isFetching} onClick={() => void list.refetch()}>Refresh</Button>}>
       <CursorTable query={list} loading="Loading reviews…" caption="Frozen reviews, newest first" empty="No reviews for this project yet."
         rowKey={item => item.id} selectedKey={selected ?? undefined} columns={[
-          { id: 'origin', header: 'Origin', cell: item => <Button variant="quiet" aria-pressed={selected === item.id} onClick={() => setSelected(item.id)}>{phrase(item.origin)} · {when(item.created_at)}</Button> },
+          { id: 'origin', header: 'Origin', cell: item => <Button variant="quiet" aria-pressed={selected === item.id} onClick={() => setSelected(item.id)}>{phrase(item.origin)}, {when(item.created_at)}</Button> },
           { id: 'state', header: 'State', cell: item => <StatusWord tone={item.state === 'completed' ? 'ok' : item.state === 'failed' ? 'fail' : 'warn'}>{phrase(item.state)}</StatusWord> },
-          { id: 'matcher', header: 'Matcher', cell: item => <>{item.matcher_mode}{item.series ? <span className="muted"> · {item.series}</span> : null}</> },
+          { id: 'matcher', header: 'Matcher', cell: item => <>{item.matcher_mode}{item.series ? <span className="muted">, {item.series}</span> : null}</> },
           { id: 'outcome', header: 'Outcome', cell: item => item.recommendation ? phrase(item.recommendation.outcome) : 'Not recorded' },
         ]} />
     </Panel>
@@ -54,9 +56,15 @@ function Workspace({ session }: { session: OperatorSession }) {
   </div>
 }
 
-function CreateReview({ session, onCreated }: { session: OperatorSession; onCreated: (run: ReviewRun) => void }) {
-  const [kind, setKind] = useState<Origin['kind']>('snapshots')
-  const [fields, setFields] = useState<Record<string, string>>({})
+export function CreateReview({ session, onCreated, start = {} }: {
+  session: OperatorSession; onCreated: (run: ReviewRun) => void
+  /** Fields that are already known. A patch chooses the patch origin. */
+  start?: Record<string, string>
+}) {
+  const [kind, setKind] = useState<Origin['kind']>(start.patch ? 'patch' : 'snapshots')
+  const [fields, setFields] = useState<Record<string, string>>(start)
+  const { projectId } = useProject()
+  const snapshots = useQuery({ queryKey: [...keys.snapshotList(projectId), 'recent'], queryFn: ({ signal }) => listSnapshots(projectId, null, signal) })
   const [series, setSeries] = useState('')
   const [mode, setMode] = useState<MatcherMode | ''>('')
   const [problem, setProblem] = useState('')
@@ -69,7 +77,7 @@ function CreateReview({ session, onCreated }: { session: OperatorSession; onCrea
 
   function buildOrigin(): Origin | null {
     if (kind === 'snapshots') {
-      if (!value('base') || !value('head')) { setProblem('Enter both snapshot IDs.'); return null }
+      if (!value('base') || !value('head')) { setProblem('Choose both snapshots.'); return null }
       return { kind, base: value('base'), head: value('head') }
     }
     if (kind === 'build') {
@@ -77,7 +85,7 @@ function CreateReview({ session, onCreated }: { session: OperatorSession; onCrea
       return { kind, run: value('run'), checkpoint: value('checkpoint') }
     }
     if (kind === 'patch') {
-      if (!value('base') || !(fields.patch ?? '').trim()) { setProblem('Enter the base snapshot and a unified patch.'); return null }
+      if (!value('base') || !(fields.patch ?? '').trim()) { setProblem('Choose the base snapshot and paste a patch.'); return null }
       return { kind, base: value('base'), patch: fields.patch ?? '' }
     }
     const pullNumber = Number(value('pull_number'))
@@ -102,6 +110,16 @@ function CreateReview({ session, onCreated }: { session: OperatorSession; onCrea
   const input = (name: string, label: string, extra: { required?: boolean; max?: number } = {}) =>
     <TextField key={name} label={label} evidence value={fields[name] ?? ''} onChange={set(name)} required={extra.required !== false} maxLength={extra.max ?? 200} />
 
+  // The newest twenty can be picked. A snapshot that was handed over stays chosen.
+  const snapshot = (name: string, label: string, required = true) => {
+    const items = snapshots.data?.items ?? []
+    const other = value(name) && !items.some(item => item.id === value(name))
+    return <SelectField key={name} label={label} value={fields[name] ?? ''} required={required} onChange={set(name)}>
+      <option value="">{required ? 'Choose a snapshot' : 'None'}</option>
+      {items.map(item => <option key={item.id} value={item.id}>#{item.sequence}, {when(item.scan_completed_at)}</option>)}
+      {other ? <option value={value(name)}>{value(name).slice(0, 8)}</option> : null}</SelectField>
+  }
+
   return <Panel title="Create a review">
     <form className="form" onSubmit={submit}>
       <div className="form-row">
@@ -119,16 +137,16 @@ function CreateReview({ session, onCreated }: { session: OperatorSession; onCrea
         <TextField label="Series" value={series} onChange={event => setSeries(event.target.value)} maxLength={200} hint="Optional, e.g. pr:42" />
       </div>
       <div className="form-row">
-        {kind === 'snapshots' ? <>{input('base', 'Base snapshot', { max: 36 })}{input('head', 'Head snapshot', { max: 36 })}</> : null}
+        {kind === 'snapshots' ? <>{snapshot('base', 'Base snapshot')}{snapshot('head', 'Head snapshot')}</> : null}
         {kind === 'build' ? <>{input('run', 'Build run', { max: 36 })}{input('checkpoint', 'Checkpoint digest', { max: 64 })}</> : null}
-        {kind === 'patch' ? input('base', 'Base snapshot', { max: 36 }) : null}
+        {kind === 'patch' ? snapshot('base', 'Base snapshot') : null}
         {kind === 'github_pr' ? <>
           {input('connection', 'Connection', { max: 36 })}
           {input('pull_number', 'Pull number', { max: 10 })}
           {input('pull_request', 'github.pull_request attempt', { max: 36 })}
           {input('files', 'github.pull_request_files attempts', { max: 2000 })}
-          {input('base_snapshot', 'Base snapshot (optional)', { required: false, max: 36 })}
-          {input('head_snapshot', 'Head snapshot (optional)', { required: false, max: 36 })}
+          {snapshot('base_snapshot', 'Base snapshot (optional)', false)}
+          {snapshot('head_snapshot', 'Head snapshot (optional)', false)}
         </> : null}
       </div>
       {kind === 'patch' ? <TextArea label="Unified patch" evidence rows={5} value={fields.patch ?? ''} onChange={set('patch')} required /> : null}
@@ -145,14 +163,14 @@ export function CoverageBadges({ coverage }: { coverage: Coverage }) {
   const unassessed = coverage.unassessed_paths ?? 0
   return <div className="g-badges" aria-label="Coverage">
     <StatusWord tone={coverage.manifest === 'complete' && !coverage.unknown_paths ? 'ok' : 'warn'}>
-      manifest {coverage.manifest}{coverage.unknown_paths ? ' · unknown paths' : ''}
+      manifest {coverage.manifest}{coverage.unknown_paths ? ', unknown paths' : ''}
     </StatusWord>
     <StatusWord tone={semanticTone}>
       semantic {coverage.analyzed}/{coverage.eligible} ({Math.round(coverage.semantic_ratio * 100)}%)
     </StatusWord>
     {unassessed > 0 ? <StatusWord tone="warn">{unassessed} unassessed {unassessed === 1 ? 'path' : 'paths'}</StatusWord> : null}
     <StatusWord tone={coverage.impact === 'complete' ? 'ok' : 'warn'}>
-      impact {coverage.impact}{coverage.impact_frontier ? ` · frontier ${coverage.impact_frontier}` : ''}
+      impact {coverage.impact}{coverage.impact_frontier ? `, frontier ${coverage.impact_frontier}` : ''}
     </StatusWord>
     <StatusWord tone={coverage.execution === 'observed' ? 'ok' : 'none'}>
       execution {coverage.execution}
@@ -191,11 +209,11 @@ export function Outcome({ recommendation, coverage }: { recommendation: Recommen
       </p>
     ) : (
       <p role="status">
-        Outcome <StatusWord tone={tone}>{phrase(recommendation.outcome)}</StatusWord> · clearance{' '}
+        Outcome <StatusWord tone={tone}>{phrase(recommendation.outcome)}</StatusWord>, clearance{' '}
         <StatusWord tone={recommendation.clearance === 'cleared' && !partial ? 'ok' : 'none'}>{partial ? 'withheld' : recommendation.clearance}</StatusWord>
-        {unassessed > 0 ? <> · <StatusWord tone="warn">{unassessed} unassessed {unassessed === 1 ? 'path' : 'paths'}</StatusWord></> : null}
-        {advisory ? <> · <StatusWord tone="none">Advisory only</StatusWord></> : null}
-        {withheld.length ? <span className="muted"> · withheld: {withheld.join(', ')}</span> : null}
+        {unassessed > 0 ? <>, <StatusWord tone="warn">{unassessed} unassessed {unassessed === 1 ? 'path' : 'paths'}</StatusWord></> : null}
+        {advisory ? <>, <StatusWord tone="none">Advisory only</StatusWord></> : null}
+        {withheld.length ? <span className="muted">, withheld: {withheld.join(', ')}</span> : null}
       </p>
     )}
     {advisory && wouldBlock.length > 0 ? (
@@ -207,7 +225,7 @@ export function Outcome({ recommendation, coverage }: { recommendation: Recommen
   </div>
 }
 
-function ReviewDetail({ session, id }: { session: OperatorSession; id: string }) {
+export function ReviewDetail({ session, id }: { session: OperatorSession; id: string }) {
   const run = useQuery({ queryKey: keys.paired(session.project, 'reviews', 'get', id), queryFn: () => reviews.get(session, id) })
   if (run.isPending) return <Loading>Loading review…</Loading>
   if (run.error || !run.data) return <ErrorNotice error={run.error} onRetry={() => void run.refetch()} />
@@ -215,15 +233,15 @@ function ReviewDetail({ session, id }: { session: OperatorSession; id: string })
   const gaps = [...(Array.isArray(r.comparison?.gaps) ? r.comparison.gaps : []), ...(Array.isArray(r.gaps) ? r.gaps : [])]
   const unevaluated = Object.entries(r.evaluated ?? {}).filter(([, value]) => value !== 'evaluated')
   return <div className="stack">
-    <Panel title={<>Review <code>{r.id.slice(0, 12)}</code> · {phrase(r.origin)}</>}>
+    <Panel title={<>Review <code>{r.id.slice(0, 12)}</code>, {phrase(r.origin)}</>}>
       <div className="stack">
         <CoverageBadges coverage={r.coverage} />
         <Outcome recommendation={r.recommendation} coverage={r.coverage} />
         <div className="muted">
-          Matcher <code>{r.matcher_mode}</code> · comparison <Digest value={r.comparison.digest} label="comparison digest" />
-          {r.comparison.metadata_only ? ' · metadata only' : ''}
-          {!r.comparison.introduction_claims ? ' · baseline unavailable (introduction not claimed)' : ''}
-          {' · '}model pass {r.model_pass}
+          Matcher <code>{r.matcher_mode}</code>, comparison <Digest value={r.comparison.digest} label="comparison digest" />
+          {r.comparison.metadata_only ? ', metadata only' : ''}
+          {!r.comparison.introduction_claims ? ', baseline unavailable (introduction not claimed)' : ''}
+          {', '}model pass {r.model_pass}
         </div>
         {gaps.length ? <p className="muted">Gaps: {gaps.join(', ')}</p> : null}
         {r.coverage.continuation ? <p className="muted">More paths remain. Continue with the next slice of this frozen comparison from the CLI (<code>--cursor</code>).</p> : null}
@@ -253,7 +271,7 @@ function Paths({ session, id }: { session: OperatorSession; id: string }) {
         { id: 'path', header: 'Path', cell: item => <code>{item.previous_path ? `${item.previous_path} → ` : ''}{item.path}</code> },
         { id: 'change', header: 'Change', cell: item => item.change },
         { id: 'status', header: 'Status', cell: item => item.status },
-        { id: 'eligibility', header: 'Eligibility', cell: item => <>{item.eligibility}{item.gap_reason ? <span className="muted"> · {item.gap_reason}</span> : null}</> },
+        { id: 'eligibility', header: 'Eligibility', cell: item => <>{item.eligibility}{item.gap_reason ? <span className="muted">, {item.gap_reason}</span> : null}</> },
         { id: 'parse', header: 'Parse', cell: item => item.parse_status },
         { id: 'proof', header: 'Proof coverage', cell: item => <StatusWord tone={item.proof_coverage === 'analyzed' ? 'ok' : item.proof_coverage === 'not_applicable' ? 'none' : 'warn'}>{item.proof_coverage}</StatusWord> },
       ]} />
@@ -313,7 +331,7 @@ function Findings({ session, id }: { session: OperatorSession; id: string }) {
             <StatusWord tone={item.severity === 'critical' || item.severity === 'high' ? 'fail' : 'warn'}>{item.severity}</StatusWord>
             <strong><code>{item.rule}</code></strong>
             <StatusWord tone={item.evidence_class === 'demonstrated' ? 'fail' : item.evidence_class === 'supported_risk' ? 'warn' : 'none'}>{phrase(item.evidence_class)}</StatusWord>
-            <span className="muted">match <code>{item.match_confidence}</code> · history <code>{item.history}</code> · {item.introduced}</span>
+            <span className="muted">match <code>{item.match_confidence}</code>, history <code>{item.history}</code>, {item.introduced}</span>
             {item.decision ? <StatusWord tone={item.decision.disposition === 'blocking' ? 'fail' : 'none'}>{phrase(item.decision.disposition)}</StatusWord> : null}
           </div>
           {anchor ? <p className="muted"><code>{anchor.path}{anchor.line ? `:${anchor.line}` : ''}</code></p> : null}
@@ -321,7 +339,7 @@ function Findings({ session, id }: { session: OperatorSession; id: string }) {
           <p className="muted">Expected: {item.expected}</p>
           {counter.length ? <p className="muted">Counterevidence ({counter.length}): {counter.map(c => c.kind).join(', ')}</p> : null}
           {uncertainty.length ? <p className="muted">Uncertainty: {uncertainty.join(', ')}</p> : null}
-          <details><summary>Correction and verification</summary><p>{item.correction}</p><p>{item.verification}</p><p className="muted">Finding ID <code>{item.id}</code> · independent roots {item.independent_roots}</p></details>
+          <details><summary>Correction and verification</summary><p>{item.correction}</p><p>{item.verification}</p><p className="muted">Finding ID <code>{item.id}</code>, independent roots {item.independent_roots}</p></details>
         </li>
       })}</ul>
     )}
@@ -372,8 +390,8 @@ function Publications({ session, review, onChanged }: { session: OperatorSession
     </div>
     <WriteError error={failure} title={publicationErrorTitle(failure)} />
     {items.length ? <ul className="g-list">{items.map(item => <li key={item.id} className="stack">
-      <p>{item.repository}#{item.pull_number} @ <code>{item.commit.slice(0, 12)}</code> · {item.event} · <PublicationState item={item} /></p>
-      <div className="muted">Digest <Digest value={item.digest} label="publication digest" /> · {item.findings.length} finding(s) · head clearance {item.current_head_clearance}{item.code ? ` · ${item.code}` : ''}</div>
+      <p>{item.repository}#{item.pull_number} @ <code>{item.commit.slice(0, 12)}</code>, {item.event}, <PublicationState item={item} /></p>
+      <div className="muted">Digest <Digest value={item.digest} label="publication digest" />, {item.findings.length} finding(s), head clearance {item.current_head_clearance}{item.code ? `, ${item.code}` : ''}</div>
       {item.body ? <Raw label="Exact body" value={item.body} /> : null}
       <div className="g-actions">
         {item.state === 'previewed' ? <Button disabled={busy} onClick={() => setReviewing(item)}>Review exact digest</Button> : null}
@@ -428,7 +446,7 @@ function Policies({ session }: { session: OperatorSession }) {
       <div className="row">Active: {data.data?.active ? <>revision {data.data.active.revision} <Digest value={data.data.active.digest} label="active policy digest" /></> : <span className="muted">none (the BuildLens proposed default applies)</span>}</div>
     )}
     {items.length ? <ul className="g-list">{items.map(item => <li key={item.id} className="stack">
-      <div className="row">Revision {item.revision} · <StatusWord tone={item.state === 'active' ? 'ok' : item.state === 'proposed' ? 'warn' : 'none'}>{item.state}</StatusWord> · by {item.author} · digest <Digest value={item.digest} label="policy digest" /></div>
+      <div className="row">Revision {item.revision}, <StatusWord tone={item.state === 'active' ? 'ok' : item.state === 'proposed' ? 'warn' : 'none'}>{item.state}</StatusWord>, by {item.author}, digest <Digest value={item.digest} label="policy digest" /></div>
       <div className="g-actions">
         <Button disabled={busy} busy={preview.isPending} onClick={() => preview.mutate(item)}>Dry-run preview</Button>
         {item.state === 'proposed' ? <Button disabled={busy} onClick={() => {
@@ -465,8 +483,8 @@ function Exceptions({ session }: { session: OperatorSession }) {
     <p className="muted">An exception is scoped to one cause fingerprint and rule under the active policy, expires, and is approved only from a terminal.</p>
     {data.isPending ? <Loading>Loading exceptions…</Loading> : data.error ? <ErrorNotice error={data.error} onRetry={() => void data.refetch()} /> : !items.length ? <p className="muted">No exceptions.</p> : (
       <ul className="g-list">{items.map(item => <li key={item.id} className="stack">
-        <p><code>{item.rule}</code> · <StatusWord tone={item.in_force ? 'warn' : 'none'}>{item.state}{item.in_force ? ' · in force' : ''}</StatusWord> · expires {when(item.expires_at)}</p>
-        <div className="muted">{item.reason} · owner {item.owner} · digest <Digest value={item.digest} label="exception digest" /></div>
+        <p><code>{item.rule}</code>, <StatusWord tone={item.in_force ? 'warn' : 'none'}>{item.state}{item.in_force ? ', in force' : ''}</StatusWord>, expires {when(item.expires_at)}</p>
+        <div className="muted">{item.reason}, owner {item.owner}, digest <Digest value={item.digest} label="exception digest" /></div>
         {item.state === 'proposed' ? <Button disabled={busy} onClick={() => {
           setCli(`buildlens review exception approve ${session.project} ${item.id} --digest ${item.digest} --revision ${item.record_revision} --request {request} --confirmation {digest}`)
           activate.mutate(item)

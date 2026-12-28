@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { askBuildLens, getGeneration } from '../api/ask'
+import { askBuildLens, getGeneration, type AskResponse } from '../api/ask'
 import type { RankingPolicy, RetrievalMode } from '../api/embeddings'
 import { ApiError } from '../api/http'
 import { keys } from '../api/keys'
@@ -45,12 +45,6 @@ function Ask() {
   const known = retrieval.embeddings.data !== undefined && retrieval.reranker.data !== undefined
   const ready = generation.data?.configured && known && (!needsEmbeddings(chosenMode) || retrieval.semantic)
     && (chosenRanking === 'retrieval_order' || retrieval.reranker.data?.available)
-  const status = retrieval.embeddings.data
-  const context = ask.data?.context
-  // The answer stays readable, but it must not look current once its evidence was rebuilt.
-  const replaced = Boolean(context && status && (status.active_processing_run_id !== context.processing_run_id
-    || (context.embedding_run_id && status.active_run?.run_id !== context.embedding_run_id)))
-
   function submit(event: FormEvent) {
     event.preventDefault()
     if (ready && text.trim() && !ask.isPending) ask.mutate({ text: text.trim(), mode: chosenMode, ranking: chosenRanking, narrow })
@@ -82,11 +76,20 @@ function Ask() {
     {retrieval.reranker.error ? <ErrorNotice error={retrieval.reranker.error} title="The state of the ranking model could not be read." onRetry={() => void retrieval.reranker.refetch()} /> : null}
     {ask.isPending ? <Loading>Finding evidence and writing an answer…</Loading> : null}
     {ask.error ? <AskError error={ask.error} /> : null}
-    {ask.data ? <Answer key={ask.data.request_id} result={ask.data} question={ask.variables.text} replaced={replaced} /> : null}
+    {ask.data ? <Replaceable key={ask.data.request_id} result={ask.data} question={ask.variables.text} /> : null}
   </>
 }
 
-function AskError({ error }: { error: unknown }) {
+/** The answer stays readable, but it must not look current once its evidence was rebuilt. */
+export function Replaceable({ result, question }: { result: AskResponse; question?: string }) {
+  const status = useRetrieval().embeddings.data
+  const { context } = result
+  const replaced = Boolean(status && (status.active_processing_run_id !== context.processing_run_id
+    || (context.embedding_run_id && status.active_run?.run_id !== context.embedding_run_id)))
+  return <Answer result={result} question={question} replaced={replaced} />
+}
+
+export function AskError({ error }: { error: unknown }) {
   if (error instanceof ApiError && error.code === 'ASK_SENSITIVE_CONTENT') {
     return <div className="notice notice-warn" role="alert"><p className="notice-title">Nothing was sent.</p>
       <p>The question or the evidence found for it contains text that looks like a credential. Reword the question, or narrow the path so that file is not included.</p>

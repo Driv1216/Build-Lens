@@ -10,5 +10,5 @@ export function SnapshotNotice({ children }: { children: string }) {
   if (status === 'ready') return null
   if (status === 'loading') return <Loading>Loading the snapshot…</Loading>
   if (status === 'error') return <ErrorNotice error={error} title="The snapshot could not be read." onRetry={retry} />
-  return <EmptyState title="This project has no snapshot yet." action={<Link to={link('home')}>Take a snapshot from Readiness</Link>}><p>{children}</p></EmptyState>
+  return <EmptyState title="This project has no snapshot yet." action={<Link to={link('setup')}>Take a snapshot in Setup</Link>}><p>{children}</p></EmptyState>
 }

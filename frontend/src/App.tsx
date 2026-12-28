@@ -3,10 +3,12 @@ import { QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 import { keys } from './api/keys'
 import { createQueryClient } from './api/query'
+import { ChatProvider } from './chat/ChatProvider'
 import { ProjectProvider } from './project/ProjectProvider'
 import { SnapshotRequired } from './project/SnapshotRequired'
 import { LEGACY_PATHS, legacyTarget, pageInfo, type PageId } from './routes'
 import { SessionProvider } from './session/SessionProvider'
+import { Mark } from './shell/icons'
 import { Page } from './shell/Page'
 import { Frame, Shell } from './shell/Shell'
 import { lastProject } from './shell/storage'
@@ -16,6 +18,8 @@ const named = <T extends Record<string, unknown>, K extends keyof T>(load: () =>
   lazy(async () => ({ default: (await load())[name] as ComponentType }))
 
 const ProjectList = lazy(() => import('./project/ProjectList'))
+const NewTask = lazy(() => import('./chat/NewTask'))
+const ChatPage = lazy(() => import('./chat/ChatPage'))
 const ProjectHome = lazy(() => import('./project/ProjectHome'))
 const SnapshotRecord = lazy(() => import('./project/SnapshotRecord'))
 const AskPage = lazy(() => import('./components/AskPage'))
@@ -43,7 +47,8 @@ const RunsBrowser = named(() => import('./components/lab/RunsBrowser'), 'RunsBro
 const LoaderLab = named(() => import('./components/lab/LoaderLab'), 'LoaderLab')
 
 /** One entry per page. `routes.ts` decides which of them need a snapshot. */
-const ELEMENTS: Record<Exclude<PageId, 'home' | 'lab'>, ReactNode> = {
+const ELEMENTS: Record<Exclude<PageId, 'home' | 'chat' | 'lab'>, ReactNode> = {
+  setup: <ProjectHome />,
   snapshot: <SnapshotRecord />,
   ask: <AskPage />,
   search: <SearchPage />,
@@ -78,9 +83,10 @@ function ProjectArea() {
   }, [client, project])
   return <SessionProvider project={project}>
     <ProjectProvider key={project} projectId={project}>
-      <Shell>
+      <ChatProvider><Shell>
         <Routes>
-          <Route index element={<ProjectHome />} />
+          <Route index element={<NewTask />} />
+          <Route path="chat/:chat" element={<ChatPage />} />
           {Object.entries(ELEMENTS).map(([id, element]) => <Route key={id} path={id}
             element={pageInfo(id as PageId).snapshot ? <SnapshotRequired key={id} page={id as PageId}>{element}</SnapshotRequired> : <div key={id}>{element}</div>} />)}
           <Route path="lab" element={<LabLayout />}>
@@ -93,7 +99,7 @@ function ProjectArea() {
           </Route>
           <Route path="*" element={<NotFound />} />
         </Routes>
-      </Shell>
+      </Shell></ChatProvider>
     </ProjectProvider>
   </SessionProvider>
 }
@@ -104,7 +110,7 @@ function NotFound() {
     <p><code>{pathname}</code></p></EmptyState></Page>
 }
 
-const brand = <Link to="/" className="brand">BuildLens</Link>
+const brand = <Link to="/" className="brand"><Mark />BuildLens</Link>
 
 function LegacyRedirect() {
   const { pathname, search } = useLocation()
@@ -113,10 +119,10 @@ function LegacyRedirect() {
 
 export function AppRoutes() {
   return <Routes>
-    <Route path="/" element={<SessionProvider><Frame top={brand}><ProjectList /></Frame></SessionProvider>} />
+    <Route path="/" element={<SessionProvider><Frame start={brand}><ProjectList /></Frame></SessionProvider>} />
     <Route path="/p/:project/*" element={<ProjectArea />} />
     {LEGACY_PATHS.map(id => <Route key={id} path={`/${id}/*`} element={<LegacyRedirect />} />)}
-    <Route path="*" element={<Frame top={brand}><NotFound /></Frame>} />
+    <Route path="*" element={<Frame start={brand}><NotFound /></Frame>} />
   </Routes>
 }
 

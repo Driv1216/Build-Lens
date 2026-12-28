@@ -150,7 +150,7 @@ export function CompareForm({ fields, onFields, flowRun, busy, onRun, onCancel }
       before: earlier ? { snapshot_id: other!.id } : selected, after: earlier ? selected : { snapshot_id: other!.id }, locators: files,
       ...(fields.rules ? { architecture_rule_version: Number(fields.rules) } : {}) }))}>
       <SelectField label={`Compare snapshot #${snapshot?.sequence ?? ''} with`} className="impact-other" required value={other?.id ?? ''} onChange={event => set({ other: event.target.value })}>
-        <option value="">Choose a snapshot</option>{others.map(item => <option key={item.id} value={item.id}>#{item.sequence} · {when(item.scan_completed_at)} · {snapshotRevision(item)}</option>)}</SelectField>
+        <option value="">Choose a snapshot</option>{others.map(item => <option key={item.id} value={item.id}>#{item.sequence}, {when(item.scan_completed_at)}, {snapshotRevision(item)}</option>)}</SelectField>
       <TextArea label="Only these files" evidence rows={2} value={fields.files} hint="One path on each line. Leave it empty to compare every file, up to the limit." onChange={event => set({ files: event.target.value })}
         error={missing ? 'A comparison of architecture rules needs 1 to 16 files.' : undefined} />
       <Disclosure label="Compare an architecture rule set too" open={Boolean(fields.rules)}><TextField label="Architecture rule version" type="number" min="1" max="2147483647" step="1" value={fields.rules} onChange={event => set({ rules: event.target.value })} /></Disclosure>

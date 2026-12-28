@@ -9,6 +9,7 @@ from buildlens.infrastructure.persistence import build_agent as agent_records
 from buildlens.infrastructure.persistence import build_intelligence as candidate_records
 from buildlens.infrastructure.persistence import build_verification as verification_records
 from buildlens.infrastructure.persistence import (
+    chats_schema,
     external_schema,
     jobs_schema,
     knowledge_schema,
@@ -45,6 +46,7 @@ assert reviews_schema.RUNS.metadata is target_metadata
 assert jobs_schema.JOBS.metadata is target_metadata
 assert retention_schema.PLANS.metadata is target_metadata
 assert routing_schema.CATALOGS.metadata is target_metadata
+assert chats_schema.CHATS.metadata is target_metadata
 
 
 def run_migrations_offline() -> None:

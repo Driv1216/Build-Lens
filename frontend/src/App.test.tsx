@@ -7,6 +7,10 @@ import { address, renderApp } from './test/render'
 import { refuse, reply, type StubRequest } from './test/server'
 
 const home = `/p/${PROJECT}`
+const openTool = async (name: string) => {
+  await userEvent.click(screen.getByRole('button', { name: 'Tools' }))
+  await userEvent.click(await screen.findByRole('menuitemradio', { name }))
+}
 const heading = (name: string | RegExp) => screen.findByRole('heading', { level: 1, name })
 
 describe('projects', () => {
@@ -43,7 +47,7 @@ describe('projects', () => {
 
 describe('readiness', () => {
   it('recommends exactly one next action and runs only that stage', async () => {
-    const { server } = renderApp(home, { 'POST /projects/:project/snapshots/:snapshot/semantic/catalog': {} })
+    const { server } = renderApp(`${home}/setup`, { 'POST /projects/:project/snapshots/:snapshot/semantic/catalog': {} })
     const next = await screen.findByRole('region', { name: 'Next step' })
     expect(await within(next).findByText('Next: build the catalog.')).toBeInTheDocument()
     expect(document.querySelectorAll('.btn-primary')).toHaveLength(1)
@@ -54,7 +58,7 @@ describe('readiness', () => {
 
   it('does not cancel a running stage when another one starts and finishes', async () => {
     let finish: (value: unknown) => void = () => undefined
-    const { server } = renderApp(home, {
+    const { server } = renderApp(`${home}/setup`, {
       'GET /projects/:project/pipeline': { ...ledger, stages: stages({ catalog: { state: 'stale' }, flow_evidence: { state: 'stale' } }) },
       'POST /projects/:project/snapshots/:snapshot/semantic/catalog': () => new Promise(resolve => { finish = resolve }),
       'POST /projects/:project/snapshots/:snapshot/flow/evidence': {},
@@ -76,7 +80,7 @@ describe('readiness', () => {
 
   it('goes from a new snapshot to flows without a reload', async () => {
     let taken = false
-    const { server } = renderApp(home, {
+    const { server } = renderApp(`${home}/setup`, {
       'GET /projects/:project/snapshots/latest': () => taken ? snapshot : refuse(404, 'SNAPSHOT_NOT_FOUND'),
       'GET /projects/:project/pipeline': () => taken ? readyLedger : { ...ledger, snapshot: null, stages: stages(Object.fromEntries(readyLedger.stages.map(item => [item.stage, { state: 'missing', run_id: null, outcome: null, waiting_on: item.requires }]))) },
       'POST /projects/:project/snapshots': () => { taken = true; return reply(201, snapshot) },
@@ -90,7 +94,7 @@ describe('readiness', () => {
   })
 
   it('reads each stage when the server has no ledger', async () => {
-    const { server } = renderApp(home, { 'GET /projects/:project/pipeline': reply(404, { detail: 'Not Found' }) })
+    const { server } = renderApp(`${home}/setup`, { 'GET /projects/:project/pipeline': reply(404, { detail: 'Not Found' }) })
     await waitFor(() => expect(server.called('GET', /structure\/status$/).length).toBeGreaterThan(0))
     expect(screen.queryByRole('button', { name: 'Check for changes' })).not.toBeInTheDocument()
   })
@@ -111,9 +115,9 @@ describe('shell', () => {
 
   it('sets the title and moves focus to the heading after navigation, not on load', async () => {
     renderApp(home)
-    const first = await heading('Orders service')
+    const first = await heading('New task')
     expect(first).not.toHaveFocus()
-    await userEvent.click(screen.getByRole('link', { name: 'Flows' }))
+    await openTool('Flows')
     const next = await heading('Flows')
     await waitFor(() => expect(next).toHaveFocus())
     expect(document.title).toBe('Flows · Orders service · BuildLens')
@@ -123,8 +127,8 @@ describe('shell', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     renderApp(`${home}/flows`, { 'GET /projects/:project/snapshots/:snapshot/flow/entries': { items: 'not a list' } })
     expect(await screen.findByRole('heading', { name: 'This page stopped working' })).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('link', { name: 'Readiness' }))
-    expect(await heading('Orders service')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('link', { name: 'New task' }))
+    expect(await heading('New task')).toBeInTheDocument()
   })
 
   it('offers a newer snapshot and never switches by itself', async () => {
@@ -145,7 +149,8 @@ describe('shell', () => {
     await userEvent.click(await screen.findByRole('button', { name: /#11/ }))
     expect(await screen.findByRole('button', { name: /^Snapshot #11 \(latest is #12\)/ })).toBeInTheDocument()
     expect(address()).toBe(`${home}?snapshot=${earlier.id}`)
-    expect(screen.getByRole('link', { name: 'Flows' })).toHaveAttribute('href', `${home}/flows?snapshot=${earlier.id}`)
+    await openTool('Flows')
+    expect(address()).toBe(`${home}/flows?snapshot=${earlier.id}`)
   })
 
   it('switches project on the same page', async () => {
@@ -157,11 +162,11 @@ describe('shell', () => {
 
   it('opens the palette from the keyboard, goes to a page, and only ever reads', async () => {
     const { server } = renderApp(home)
-    await heading('Orders service')
+    await heading('New task')
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
-    const box = await screen.findByRole('combobox', { name: /^Page, project/ })
-    await userEvent.type(box, 'archit')
-    await waitFor(() => expect(within(screen.getByRole('listbox')).getAllByRole('option')[0]).toHaveTextContent('Architecture'))
+    const box = await screen.findByRole('combobox', { name: 'Search tasks, tools and code' })
+    await userEvent.type(box, 'code map')
+    await waitFor(() => expect(within(screen.getByRole('listbox')).getAllByRole('option')[0]).toHaveTextContent('Code map'))
     await userEvent.keyboard('{Enter}')
     await waitFor(() => expect(address()).toBe(`${home}/architecture`))
     expect(server.calls.every((call: StubRequest) => call.method === 'GET')).toBe(true)

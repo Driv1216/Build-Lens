@@ -2,58 +2,74 @@
    legacy stylesheet can never restyle a primitive. */
 @layer tokens, base, legacy, ui, shell, page;
 
-/* Every colour is `light-dark(light, dark)`. tokens.test.ts checks the contrast of each pair. */
+/* Greys carry the interface. Colour appears only where it means something: blue opens a source, amber
+   waits for you, red and green are changes and results.
+   Every colour is `light-dark(light, dark)`. tokens.test.ts checks the contrast of each pair. */
 @layer tokens {
   :root {
-    color-scheme: light dark;
+    color-scheme: dark;
 
-    --bg: light-dark(#F3F4F1, #121614);
-    --surface: light-dark(#FFFFFF, #1A1F1C);
-    --sunken: light-dark(#E9EBE6, #0D100F);
-    --selected: light-dark(#DDEBE8, #1E3532);
-    --line: light-dark(#D3D7CF, #313933);
-    --control: light-dark(#7C857B, #76827A);
-    --text: light-dark(#1B211D, #E6EAE4);
-    --muted: light-dark(#525B54, #A3ADA5);
-    --accent: light-dark(#0B6259, #6CC7B9);
-    --focus: light-dark(#B4430A, #FF9D5C);
-    --ok: light-dark(#24663A, #86CC98);
-    --ok-bg: light-dark(#E1F0E4, #1B3322);
-    --warn: light-dark(#7F4A00, #E8B565);
-    --warn-bg: light-dark(#F9EBD0, #382B12);
-    --fail: light-dark(#A32A22, #F59A8F);
-    --fail-bg: light-dark(#F9E2DF, #40201D);
-    --mark: light-dark(#F6E3A1, #4A3D12);
-    --data-1: light-dark(#0B6259, #6CC7B9);
-    --data-2: light-dark(#2C5A8C, #92BAE8);
-    --data-3: light-dark(#7A4B00, #E3B25A);
-    --scrim: light-dark(rgb(27 33 29 / .35), rgb(0 0 0 / .6));
+    --bg: light-dark(#F7F7F8, #151516);
+    --surface: light-dark(#FFFFFF, #1B1B1C);
+    --sunken: light-dark(#F1F1F3, #242426);
+    --float: light-dark(#FFFFFF, #2A2A2C);
+    --selected: light-dark(#E8E8EB, #313134);
+    --line: light-dark(#E6E6E9, #2F2F32);
+    /* The soft edge of buttons and boxes that also have text. Fields use the stronger `control`. */
+    --edge: light-dark(#CFCFD4, #454549);
+    --control: light-dark(#85858B, #747479);
+    --text: light-dark(#1F1F21, #EBEBEC);
+    --muted: light-dark(#5A5A5F, #ABABAF);
+    --accent: light-dark(#2B5CA8, #A4C0EC);
+    --focus: light-dark(#2B5CA8, #A4C0EC);
+    --ok: light-dark(#256B40, #84C79A);
+    --ok-bg: light-dark(#EDF5F0, #20292A);
+    --warn: light-dark(#865008, #E3A94F);
+    --warn-bg: light-dark(#FBF3E6, #2D271D);
+    --fail: light-dark(#AE3226, #EE9086);
+    --fail-bg: light-dark(#FBEFED, #322322);
+    --mark: light-dark(#E6EDF8, #263041);
+    --data-1: light-dark(#2B5CA8, #8FB1E6);
+    --data-2: light-dark(#6A6A70, #A6A6AB);
+    --data-3: light-dark(#9A5F0C, #E3A94F);
+    --scrim: light-dark(rgb(0 0 0 / .32), rgb(0 0 0 / .55));
 
-    --shadow: light-dark(rgb(27 33 29 / .18), rgb(0 0 0 / .5));
+    --hover: light-dark(rgb(0 0 0 / .045), rgb(255 255 255 / .05));
+    --on: light-dark(rgb(0 0 0 / .075), rgb(255 255 255 / .09));
+    --shadow: light-dark(rgb(0 0 0 / .13), rgb(0 0 0 / .46));
+    --ring: light-dark(rgb(0 0 0 / .1), rgb(255 255 255 / .07));
+    --lifted: 0 0 0 1px var(--ring), 0 12px 32px var(--shadow);
+
+    /* Source code. Checked against `surface`, `sunken` and `mark`. */
+    --code-word: light-dark(#A3412A, #E0A28F);
+    --code-text: light-dark(#2B5CA8, #A3BFDC);
+    --code-name: light-dark(#735000, #E8D3A2);
+    --code-value: light-dark(#97406A, #D9A9BD);
 
     --font-ui: system-ui, -apple-system, "Segoe UI", sans-serif;
     --font-evidence: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
-    --type-title: 650 1.375rem/1.75rem var(--font-ui);
-    --type-section: 650 1rem/1.5rem var(--font-ui);
-    --type-body: 400 .875rem/1.3125rem var(--font-ui);
-    --type-dense: 400 .8125rem/1.125rem var(--font-ui);
-    --type-meta: 550 .75rem/1rem var(--font-ui);
-    --type-code: 400 .8125rem/1.25rem var(--font-evidence);
+    --type-title: 600 1.0625rem/1.5rem var(--font-ui);
+    --type-section: 600 .9375rem/1.375rem var(--font-ui);
+    --type-body: 400 .875rem/1.375rem var(--font-ui);
+    --type-dense: 400 .8125rem/1.1875rem var(--font-ui);
+    --type-meta: 400 .78125rem/1.125rem var(--font-ui);
+    --type-code: 400 .78125rem/1.25rem var(--font-evidence);
 
     --s1: .25rem; --s2: .5rem; --s3: .75rem; --s4: 1rem; --s5: 1.5rem; --s6: 2rem; --s7: 3rem;
-    --radius: 3px;
+    --radius: 7px;
+    --box: 11px;
     --control-height: 2rem;
-    --row-height: 2rem;
+    --row-height: 2.25rem;
     --fast: 120ms;
     --prose: 72ch;
 
     --topbar: 3rem;
-    --nav: 13.5rem;
-    --rail: 22.5rem;
+    --nav: 15.5rem;
+    --rail: 27rem;
   }
   :root[data-theme='light'] { color-scheme: light; }
-  :root[data-theme='dark'] { color-scheme: dark; }
+  :root[data-theme='system'] { color-scheme: light dark; }
 
   @media (pointer: coarse) { :root { --control-height: 2.5rem; } }
 }

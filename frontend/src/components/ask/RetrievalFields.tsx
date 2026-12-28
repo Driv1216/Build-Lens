@@ -30,5 +30,5 @@ export function MissingEmbeddings({ retrieval }: { retrieval: ReturnType<typeof 
   const link = useLink()
   const reason = embeddingsMissing(retrieval.embeddings.data)
   if (!reason) return null
-  return <p className="muted">{reason} Exact and word search work without it. <Link to={link('home')}>Open Readiness</Link></p>
+  return <p className="muted">{reason} Exact and word search work without it. <Link to={link('setup')}>Open Setup</Link></p>
 }

@@ -9,7 +9,7 @@ import { shortDigest, useAction, useOperatorLoad } from '../operator/hooks'
 /** Stage 36 skills workspace (/skills). */
 export default function SkillsPage() {
   return <OperatorWorkspace title="Skills"
-    intro={<>Typed, versioned engineering procedures. Imported packages stay quarantined until a terminal trust decision over the exact closure digest; scripts inside packages are inert and never run.</>}>
+    intro={<>Instructions for repeated engineering work. An imported skill cannot be used until you trust that exact version in a terminal. Scripts inside a skill never run.</>}>
     {session => <Workspace session={session} />}
   </OperatorWorkspace>
 }
@@ -95,7 +95,7 @@ function VersionPanel({ session, id, onChanged }: { session: OperatorSession; id
     <dl className="record">
       <dt>Closure digest</dt><dd><code className="g-digest">{v.closure_digest}</code></dd>
       <dt>Content digest</dt><dd><code>{shortDigest(v.content_digest)}</code></dd>
-      <dt>Provenance</dt><dd>{v.provenance.origin} · origin {v.provenance.verified_origin ? 'verified' : 'unverified'} · signer {v.provenance.signer_verification}{v.provenance.publisher_claim ? ` · publisher claim “${v.provenance.publisher_claim}” (unverified claim)` : ''}</dd>
+      <dt>Provenance</dt><dd>{v.provenance.origin}, origin {v.provenance.verified_origin ? 'verified' : 'unverified'}, signer {v.provenance.signer_verification}{v.provenance.publisher_claim ? `, publisher claim “${v.provenance.publisher_claim}” (unverified claim)` : ''}</dd>
       {v.provenance.gaps.length ? <><dt>Provenance gaps</dt><dd>{v.provenance.gaps.join(', ')}</dd></> : null}
       <dt>Operations</dt><dd>{v.requested_operations.join(', ') || '—'}</dd>
       {v.unsupported_steps.length ? <><dt>Unsupported</dt><dd>{v.unsupported_steps.join(', ')}</dd></> : null}
@@ -105,7 +105,7 @@ function VersionPanel({ session, id, onChanged }: { session: OperatorSession; id
     {v.scripts.length ? <p role="note" className="g-callout g-muted"><strong>Inert scripts.</strong> {v.scripts.join(', ')} are stored for review only. BuildLens never executes package scripts, hooks or binaries.</p> : null}
     <h3>Files</h3>
     <ul className="g-list">{v.files.map(item => <li key={item.path}><button type="button" className="link-button" onClick={() => void open(item.path)}>{item.path}</button> <span className="note">{item.role}</span></li>)}</ul>
-    {file ? <div className="g-detail"><p><code>{file.path}</code> · {file.role} · {file.bytes} bytes {file.inert ? <Badge tone="warn">inert</Badge> : null} {file.untrusted ? <Badge tone="muted">untrusted</Badge> : null}</p>
+    {file ? <div className="g-detail"><p><code>{file.path}</code>, {file.role}, {file.bytes} bytes {file.inert ? <Badge tone="warn">inert</Badge> : null} {file.untrusted ? <Badge tone="muted">untrusted</Badge> : null}</p>
       {file.text !== null ? <pre className="g-pre">{file.text}</pre> : <p className="note">Binary content is not displayed.</p>}</div> : null}
     <h3>Trust decision preview</h3>
     <p>A decision applies to closure digest <code className="g-digest">{v.closure_digest}</code> at revision {v.revision}. Approval is terminal-only.</p>
@@ -180,7 +180,7 @@ function Imports({ session, onImported }: { session: OperatorSession; onImported
       <div><h3>Upload a ZIP</h3>
         <label>Package archive<input type="file" accept=".zip,application/zip" disabled={action.busy}
           onChange={event => { const file = event.target.files?.[0]; if (file) void uploadZip(file); event.target.value = '' }} /></label>
-        {upload ? <p role="status" aria-live="polite">Session <code>{upload.id}</code> · {upload.state} · {upload.received_bytes}/{upload.expected_total_bytes} bytes in {upload.chunks} chunk(s){upload.rejection_reason ? ` · rejected: ${upload.rejection_reason}` : ''}</p> : null}
+        {upload ? <p role="status" aria-live="polite">Session <code>{upload.id}</code>, {upload.state}, {upload.received_bytes}/{upload.expected_total_bytes} bytes in {upload.chunks} chunk(s){upload.rejection_reason ? `, rejected: ${upload.rejection_reason}` : ''}</p> : null}
       </div>
       <form onSubmit={github}><h3>GitHub import</h3>
         <label>Package root<input value={root} onChange={event => setRoot(event.target.value)} required maxLength={512} /></label>
@@ -249,15 +249,15 @@ function Runs({ session, versions }: { session: OperatorSession; versions: Skill
     <OperatorError error={list.error} />
     {!list.loading && !list.error && items.length === 0 ? <p>No skill runs yet.</p> : null}
     {items.length ? <ul className="g-list">{items.map(item => <li key={item.id}>
-      <button type="button" className="link-button" onClick={() => void open(item.id)}>{item.qualified_name}</button> <RunBadge state={item.state} /> <span className="note">{new Date(item.created_at).toLocaleString()} · verification {item.verification_outcome}</span></li>)}</ul> : null}
+      <button type="button" className="link-button" onClick={() => void open(item.id)}>{item.qualified_name}</button> <RunBadge state={item.state} /> <span className="note">{new Date(item.created_at).toLocaleString()}, verification {item.verification_outcome}</span></li>)}</ul> : null}
     {run ? <div className="g-detail" aria-live="polite">
-      <p><strong>{run.qualified_name}</strong> <RunBadge state={run.state} /> · verification <code>{run.verification_outcome}</code>{run.code ? <> · code <code>{run.code}</code></> : null}{typeof run.time_remaining_seconds === 'number' ? ` · ${run.time_remaining_seconds}s remaining` : ''}</p>
+      <p><strong>{run.qualified_name}</strong> <RunBadge state={run.state} />, verification <code>{run.verification_outcome}</code>{run.code ? <>, code <code>{run.code}</code></> : null}{typeof run.time_remaining_seconds === 'number' ? `, ${run.time_remaining_seconds}s remaining` : ''}</p>
       {run.unavailable_operations?.length ? <p className="note">Unavailable operations: {run.unavailable_operations.join(', ')}</p> : null}
       {run.pending_decisions?.length ? <p role="status">Waiting on approval: {run.pending_decisions.map(item => item.name).join(', ')}. Approve the linked record in its own workspace, then advance.</p> : null}
       {run.steps?.length ? <div className="inventory-scroll"><table className="g-table">
         <thead><tr><th scope="col">#</th><th scope="col">Step</th><th scope="col">Operation</th><th scope="col">Status</th><th scope="col">Linked record</th></tr></thead>
         <tbody>{run.steps.map(item => <tr key={item.ordinal}><td>{item.ordinal}</td><td>{item.spec.name}{item.spec.mandatory ? '' : ' (optional)'}</td><td><code>{item.spec.operation}</code></td>
-          <td>{item.status}{item.code ? <> · <code>{item.code}</code></> : null}{item.gaps.length ? <span className="note"> · {item.gaps.join(', ')}</span> : null}</td>
+          <td>{item.status}{item.code ? <>, <code>{item.code}</code></> : null}{item.gaps.length ? <span className="note">, {item.gaps.join(', ')}</span> : null}</td>
           <td>{item.link ? <code>{JSON.stringify(item.link)}</code> : '—'}</td></tr>)}</tbody>
       </table></div> : null}
       <div className="g-actions">

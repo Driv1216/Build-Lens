@@ -1,12 +1,66 @@
-/** The five interface glyphs. Decorative: the control that holds one always has a name. */
+/** One icon set: a 24 unit grid, one stroke width, round joins. Always beside a name or on a named control. */
 const PATHS = {
-  menu: 'M2 4h12M2 8h12M2 12h12',
-  search: 'M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10Zm3.6-1.4L14 14',
-  down: 'm4 6 4 4 4-4',
-  close: 'm4 4 8 8m0-8-8 8',
+  plus: 'M12 5v14M5 12h14',
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14ZM20 20l-4-4',
+  up: 'M12 19V6M6.5 11.5 12 6l5.5 5.5',
+  stop: 'M8 8h8v8H8z',
+  close: 'M7 7l10 10M17 7 7 17',
+  check: 'M5 12.5l4.5 4.5L19 7.5',
+  right: 'M9.5 6l6 6-6 6',
+  down: 'M6.5 9.5l5.5 5.5 5.5-5.5',
+  sort: 'M8.5 10 12 6.5l3.5 3.5M8.5 14l3.5 3.5 3.5-3.5',
+  sidebar: 'M4.5 5h15a1.5 1.5 0 0 1 1.5 1.5v11a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-11A1.5 1.5 0 0 1 4.5 5ZM9 5v14',
+  panel: 'M4.5 5h15a1.5 1.5 0 0 1 1.5 1.5v11a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-11A1.5 1.5 0 0 1 4.5 5ZM15 5v14',
+  file: 'M13.5 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8.5l-5-5ZM13.5 3.5v5h5',
+  diff: 'M12 5v8M8 9h8M8 18h8',
+  terminal: 'M5 7l5 5-5 5M12.5 17H19',
+  flask: 'M9.5 3.5h5M10.5 3.5v6L5.4 18a1.7 1.7 0 0 0 1.5 2.5h10.2a1.7 1.7 0 0 0 1.5-2.5l-5.1-8.5v-6M8 14.5h8',
+  route: 'M6 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM18 20.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM8.5 6H15a3 3 0 0 1 0 6H9a3 3 0 0 0 0 6h6.5',
+  map: 'M9.5 3.5h5v5h-5zM3.5 15.5h5v5h-5zM15.5 15.5h5v5h-5zM12 8.5V12M6 15.5V12h12v3.5',
+  seal: 'M12 3.5l7 2.5v5.5c0 4.3-2.9 7.6-7 9-4.1-1.4-7-4.7-7-9V6l7-2.5ZM9 12l2.2 2.2L15.2 10',
+  screen: 'M4.5 4.5h15A1.5 1.5 0 0 1 21 6v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 15V6a1.5 1.5 0 0 1 1.5-1.5ZM9 20.5h6M12 16.5v4',
+  spark: 'M12 4c.6 4.6 3.4 7.4 8 8-4.6.6-7.4 3.4-8 8-.6-4.6-3.4-7.4-8-8 4.6-.6 7.4-3.4 8-8Z',
+  chat: 'M5 5h14a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 17h-7l-4.5 3.5V17H5a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 5 5Z',
+  book: 'M12 6.5C10.5 5 8 4.5 4 4.5v13.5c4 0 6.5.5 8 2 1.5-1.5 4-2 8-2V4.5c-4 0-6.5.5-8 2ZM12 6.5V20',
+  impact: 'M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM8 16.2a6 6 0 0 1 0-8.4M16 7.8a6 6 0 0 1 0 8.4M5.2 19a10 10 0 0 1 0-14M18.8 5a10 10 0 0 1 0 14',
+  list: 'M4 6.5l1.5 1.5L8 5.5M4 16l1.5 1.5L8 15M11.5 7H20M11.5 16.5H20',
+  hammer: 'M13.5 7.5l-9 9a2 2 0 0 0 3 3l9-9M11 5l3-1.5 6.5 6.5-3 3L11 6.5V5Z',
+  bug: 'M8.5 8.5a3.5 3.5 0 0 1 7 0M7.5 8.5h9v6a4.5 4.5 0 0 1-9 0v-6ZM12 12v7M4 13h3.5M16.5 13H20M4.5 7.5l3 2M19.5 7.5l-3 2M5 19.5l3-2.5M19 19.5 16 17',
+  eye: 'M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12ZM12 14.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z',
+  layers: 'M12 3.5 3.5 8l8.5 4.5L20.5 8 12 3.5ZM3.5 12.5 12 17l8.5-4.5',
+  memory: 'M7 3.5h10A1.5 1.5 0 0 1 18.5 5v15.5L12 16l-6.5 4.5V5A1.5 1.5 0 0 1 7 3.5Z',
+  camera: 'M4.5 7.5h3L9 5h6l1.5 2.5h3A1.5 1.5 0 0 1 21 9v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5V9a1.5 1.5 0 0 1 1.5-1.5ZM12 16a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z',
+  clock: 'M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17ZM12 7.5V12l3 2',
+  chart: 'M4 20h16M7 16.5v-5M12 16.5v-10M17 16.5v-7',
+  plug: 'M9 3.5v4M15 3.5v4M6.5 7.5h11v3a5.5 5.5 0 0 1-11 0v-3ZM12 16v4.5',
+  puzzle: 'M10 4.5a2 2 0 0 1 4 0V6h4v4h1.5a2 2 0 0 1 0 4H18v5H6v-5h1.5a2 2 0 0 0 0-4H6V6h4V4.5Z',
+  chip: 'M7.5 7.5h9v9h-9zM10 4v3.5M14 4v3.5M10 16.5V20M14 16.5V20M4 10h3.5M4 14h3.5M16.5 10H20M16.5 14H20',
+  sliders: 'M4 8h9M17 8h3M4 16h3M11 16h9M15 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM9 18a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z',
+  grid: 'M4.5 4.5h6v6h-6zM13.5 4.5h6v6h-6zM4.5 13.5h6v6h-6zM13.5 13.5h6v6h-6z',
+  branch: 'M7 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM7 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM17 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM7 8v8M17 10c0 4-10 2-10 6',
+  expand: 'M14 5h5v5M10 19H5v-5M19 5l-6 6M5 19l6-6',
+  shrink: 'M19 10h-5V5M5 14h5v5M14 10l5.5-5.5M10 14l-5.5 5.5',
+  dots: 'M6 12h.01M12 12h.01M18 12h.01',
+  pen: 'M5 19l1-4L16 5l3 3L9 18l-4 1ZM13.5 7.5l3 3',
+  trash: 'M5 7h14M10 7V4.5h4V7M7 7l.8 12.5h8.4L17 7',
+  folder: 'M3.5 18V6A1.5 1.5 0 0 1 5 4.5h4l2.5 2.5H19A1.5 1.5 0 0 1 20.5 8.5V18a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18Z',
+  back: 'M14.5 6l-6 6 6 6',
+  table: 'M4 5h16v14H4zM4 10h16M10 10v9',
+  hand: 'M8 12V6a1.5 1.5 0 0 1 3 0v5-6.5a1.5 1.5 0 0 1 3 0V11 6a1.5 1.5 0 0 1 3 0v8.5a6 6 0 0 1-6 6c-3 0-4.5-1.5-6-4L3.5 13.5A1.4 1.4 0 0 1 6 12l2 2.5V12Z',
+  copy: 'M9 8.5h9.5V20H9zM15 8.5V4.5H5.5V16H9',
+  minus: 'M6 12h12',
+  question: 'M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17ZM9.5 9.7a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .8-1 1.5M12 16.5v.1',
+  menu: 'M4 7h16M4 12h16M4 17h16',
+  code: 'M8.5 7.5 4 12l4.5 4.5M15.5 7.5 20 12l-4.5 4.5',
 } as const
+export type IconName = keyof typeof PATHS
 
-export function Icon({ name }: { name: keyof typeof PATHS }) {
-  return <svg className="icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-    <path d={PATHS[name]} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
+  return <svg className={name === 'dots' ? 'icon icon-dots' : 'icon'} viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" focusable="false"><path d={PATHS[name]} /></svg>
+}
+
+/** The mark is a lens over lines of code. */
+export function Mark() {
+  return <svg className="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false">
+    <circle cx="9" cy="9" r="6.25" /><path d="M13.7 13.7 17.5 17.5M6.25 7.75h5.5M6.25 10.25h3.25" /></svg>
 }

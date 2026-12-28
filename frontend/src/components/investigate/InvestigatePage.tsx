@@ -20,11 +20,11 @@ export function InvestigatePage() {
   const [params, change] = useAddress()
   const link = useLink()
   const run = params.get('run') ?? ''
-  return <Page className="case" title="Investigate" description="Follow a symptom or a question through the code. Every finding keeps what speaks against it."
+  return <Page className="case" title="Find the cause" description="Follow a symptom or a question through the code. Every finding keeps what speaks against it."
     actions={run ? <Link to={link('investigate')}>All investigations</Link> : null}>
     {run ? <Run key={run} id={run} /> : project ? <>
       <Panel title="New investigation">{snapshotId ? <StartForm locator={params.get('locator') ?? ''} onStarted={state => change({ run: state.id, locator: null })} />
-        : <EmptyState title="No snapshot yet." action={<Link to={link('home')}>Take a snapshot from Readiness</Link>}><p>An investigation reads one exact state of the code.</p></EmptyState>}</Panel>
+        : <EmptyState title="No snapshot yet." action={<Link to={link('setup')}>Take a snapshot in Setup</Link>}><p>An investigation reads one exact state of the code.</p></EmptyState>}</Panel>
       <History key={projectId} /></> : null}
   </Page>
 }

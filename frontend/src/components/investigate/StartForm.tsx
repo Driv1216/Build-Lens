@@ -50,7 +50,7 @@ export function StartForm({ locator, onStarted }: { locator: string; onStarted: 
     <div className="investigate-fields">
       <SelectField label="How much work" value={profile} hint={chosen.text} onChange={event => setProfile(event.target.value as InvestigationIntent['profile'])}>{PROFILES.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</SelectField>
       <SelectField label="It used to work in" value={baseline} disabled={!others.length} hint={others.length ? 'Compares the two snapshots.' : list.error ? 'The snapshots could not be read.' : 'This project has no other snapshot.'} onChange={event => setBaseline(event.target.value)}>
-        <option value="">Not known</option>{others.map(item => <option key={item.id} value={item.id}>#{item.sequence} · {when(item.scan_completed_at)} · {snapshotRevision(item)}</option>)}</SelectField>
+        <option value="">Not known</option>{others.map(item => <option key={item.id} value={item.id}>#{item.sequence}, {when(item.scan_completed_at)}, {snapshotRevision(item)}</option>)}</SelectField>
     </div>
     {profile !== 'local' ? <label className="check-line"><input type="checkbox" checked={model} onChange={event => setModel(event.target.checked)} />A model may be asked. You see and approve each request before it is sent.</label> : null}
     <Disclosure label="Start from files or names you know" open={Boolean(paths || names)}><div className="investigate-fields">
